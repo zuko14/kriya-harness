@@ -30,9 +30,10 @@ import { planAssembly } from "../recipes/assembly.js"
 import { planMontage } from "../recipes/montage.js"
 import { analyseMulticam, PODCAST_MULTICAM } from "../recipes/multicam.js"
 import { planProgramme, programmeRecipe } from "../recipes/programme.js"
-import { defineTerms, fetchFeatures, searchMedia } from "../runtime/fetch.js"
+import { defineTerms, fetchFeatures, LOCAL_FEATURES, searchMedia } from "../runtime/fetch.js"
 import { readDevice } from "../../store.js"
-import { models } from "../../api.js"
+import { models, unreachable } from "../../api.js"
+import { sharedLocal } from "../director/local.js"
 import { measureDraft, timelineOf, viewerReport } from "../director/viewer.js"
 import { sayWatch } from "../director/watch-fix.js"
 import { planOpenings } from "../recipes/openings.js"
@@ -116,17 +117,30 @@ const JOB_CALLS = 40
 
 // What the server has switched on, asked for at most once a minute, so turning a switch off takes effect soon
 const FEATURES_MS = 60_000
-const askServer = async () => {
+// Signed out or Kriya unreachable: Standalone Mode's local features (runtime/fetch.js LOCAL_FEATURES)
+export const askServer = async () => {
   const device = readDevice()
-  return device ? fetchFeatures(device) : { visuals: false, playbooks: false, mediaSearch: false }
+  const local = sharedLocal()
+  if (!device || local.isDown()) return { ...LOCAL_FEATURES }
+  return fetchFeatures(device, { onDown: local.markDown })
 }
 // The tiers this person's plan lists, exactly as Kriya says (GET /models): never a guess, so a slot is
 // only ever sent on one of them (EH-65). Signed out or unanswered: none, and nothing escalates
-const askTiers = async () => {
+// Standalone Mode: the tiers the person's own or local models answer (director/local.js); a refusal stays a throw
+export const askTiers = async () => {
   const device = readDevice()
-  if (!device) return null
-  const answer = await models(device.url, device.token)
-  return Array.isArray(answer?.data) ? answer.data.map((m) => m?.id).filter((id) => typeof id === "string") : null
+  const local = sharedLocal()
+  if (device && !local.isDown()) {
+    try {
+      const answer = await models(device.url, device.token)
+      return Array.isArray(answer?.data) ? answer.data.map((m) => m?.id).filter((id) => typeof id === "string") : null
+    } catch (error) {
+      if (!unreachable(error)) throw error
+      local.markDown()
+    }
+  }
+  const tiers = Object.keys(await local.routes())
+  return tiers.length ? tiers : null
 }
 const NOTHING_FOUND = { items: {}, definitions: {} }
 

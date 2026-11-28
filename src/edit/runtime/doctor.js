@@ -107,7 +107,12 @@ export async function checkRuntime({ home = kriyaHome(), platform = platformId()
   const available = free(home)
   check(available >= MIN_FREE, `disk: ${(available / 1e9).toFixed(0)} GB free`, `the runtime and its cache need about ${(MIN_FREE / 1e9).toFixed(0)} GB`)
 
-  if (!runtime || !spec) check(false, "Media Runtime", "run kriya edit setup")
+  // Without the Media Runtime, the Studio still edits on this computer's FFmpeg (fresh npm installs, or no Kriya)
+  const local = Boolean(ffmpeg) && ffprobe === ffmpeg && !older(ffmpeg, minVersion)
+  if (!runtime || !spec) {
+    check(false, "Media Runtime", "run kriya edit setup (without Kriya: kriya edit setup --manifest <signed manifest file>)")
+    if (local) say(`ok    editing on this FFmpeg ${ffmpeg}: import, cutting, captions, grading and export work now; speech-to-text (words in the transcript, dictation) needs the Media Runtime`)
+  }
   else {
     check(true, `Media Runtime ${runtime.version}`)
     for (const artifact of spec.artifacts) check(executable(join(runtime.dir, artifact.id, artifact.entry)), `${artifact.id} ${artifact.version}`, "run kriya edit setup")
@@ -118,5 +123,6 @@ export async function checkRuntime({ home = kriyaHome(), platform = platformId()
 
   const synced = syncedFolder(cwd)
   if (synced) say(`note  ${synced}`)
-  return { ok, ffmpeg, encoders, metal, tier, runtime: runtime?.version ?? null }
+  // editing: "full" with the runtime, "local" on this FFmpeg alone, "none" without a usable FFmpeg
+  return { ok, ffmpeg, encoders, metal, tier, runtime: runtime?.version ?? null, editing: !local ? "none" : runtime && spec ? "full" : "local" }
 }

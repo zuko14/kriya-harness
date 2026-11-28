@@ -1,16 +1,28 @@
 // The Director's route to a model: the person's own Kriya gateway, with the device the
 // Edit Host reads itself (STUDIO_APP §2). Tier aliases only; Kriya maps them to models
-// and meters the spend. Signed out, every call fails plainly and slots take defaults.
+// and meters the spend. Signed out, or Kriya unreachable (network, timeout, 5xx), the call
+// goes to the person's own or local model (./local.js); a refusal (401, 403, 426, any other
+// 4xx) stays a refusal. With no model at all, every call fails plainly and slots take defaults.
 
-import { call, KriyaError } from "../../api.js"
+import { call, unreachable } from "../../api.js"
 import { readDevice } from "../../store.js"
+import { sharedLocal } from "./local.js"
 
 /** @returns {(body: object, signal?: AbortSignal) => Promise<object>} */
-export function gatewaySend({ device = readDevice, timeoutMs = 120_000 } = {}) {
+export function gatewaySend({ device = readDevice, timeoutMs = 120_000, local = sharedLocal() } = {}) {
   return async (body, signal) => {
-    const signedIn = device()
-    if (!signedIn) throw new KriyaError(401, "signed_out", "This computer isn't signed in to Kriya. Run kriya login.")
     const limit = AbortSignal.timeout(timeoutMs)
-    return call(signedIn.url, "POST", "/chat/completions", { token: signedIn.token, body: { ...body, stream: false }, signal: signal ? AbortSignal.any([signal, limit]) : limit })
+    const both = signal ? AbortSignal.any([signal, limit]) : limit
+    const signedIn = device()
+    if (signedIn && !local.isDown()) {
+      try {
+        return await call(signedIn.url, "POST", "/chat/completions", { token: signedIn.token, body: { ...body, stream: false }, signal: both })
+      } catch (error) {
+        // The person stopped it, or Kriya answered and refused: as before
+        if (signal?.aborted || !unreachable(error)) throw error
+        local.markDown()
+      }
+    }
+    return local.send(body, both)
   }
 }

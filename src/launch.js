@@ -4,7 +4,7 @@ import { join } from "node:path"
 
 import { broadcastRun } from "./daemon.js"
 import { BODY_ENCODING, ORCHESTRA_ALIAS, startGatewayProxy } from "./gateway-proxy.js"
-import { BASE_PATH, KriyaError, models } from "./api.js"
+import { BASE_PATH, KriyaError, models, unreachable } from "./api.js"
 import { applyWorkforce, DEFAULT_MODE, modeEnv, SET_BY_PERSON, STANDALONE_SWITCHES } from "./modes.js"
 import { LOCAL_WORKER, localWorker } from "./local-model.js"
 import { launchOwn, ownFile, readOwn } from "./own-models.js"
@@ -67,8 +67,7 @@ export async function planTiers(device, list = models, { standalone = false } = 
 
 // Sign-in, suspension and version refusals: these stay Kriya's to decide
 const REFUSED = new Set([401, 403, 426])
-/** Kriya can't be asked at all: no connection, a timeout, or the host itself failing (5xx) */
-export const unreachable = (error) => error instanceof KriyaError && (error.status === 0 || error.status >= 500)
+export { unreachable }
 
 /**
  * Standalone Mode: no Kriya account, `--standalone`, or Kriya unreachable.

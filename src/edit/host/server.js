@@ -21,6 +21,8 @@ import { TRANSITIONS } from "../core/transitions.js"
 import { regionOf } from "../core/effects.js"
 import { EngineFailure } from "../engine/tool.js"
 import { activeRuntime } from "../runtime/setup.js"
+import { readDevice } from "../../store.js"
+import { sharedLocal } from "../director/local.js"
 import { recogniser } from "../index/layers/words.js"
 import { assemblyProblems, isAssembly } from "../director/assembly.js"
 import { FORMATS, GRADES } from "../recipes/reel.js"
@@ -179,7 +181,10 @@ const statusOf = (error) => ({ outside_project: 403, missing_file: 404, exists: 
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
-export function createHandler({ home, ipcToken = null, roots, projects, jobs, tavi, tools, tokenTtlMs, port, onActivity, onStop, onLive = () => {}, sse, log, pid, stamp = null, busy = () => 0 }) {
+// The Media Runtime comes from Kriya; without it, what still works and the two ways to get speech-to-text
+export const OFFLINE_SETUP = "Kriya isn't connected, so it can't send the Media Runtime. Cutting, captions and export already work with this computer's FFmpeg. For speech-to-text, run kriya edit setup --manifest <file> with a signed manifest, or kriya login."
+
+export function createHandler({ home, ipcToken = null, roots, projects, jobs, tavi, tools, tokenTtlMs, port, onActivity, onStop, onLive = () => {}, sse, log, pid, stamp = null, busy = () => 0, director = () => sharedLocal().status(readDevice()) }) {
   const tokens = new Map() // sha256 of a launch token → { expires, back }
   const sessions = new Set()
   const mediaSecret = randomBytes(32)
@@ -226,15 +231,22 @@ export function createHandler({ home, ipcToken = null, roots, projects, jobs, ta
     }
     let told = 0
     const run = async () => {
-      const [{ readDevice }, { fetchManifest }, { install }] = await Promise.all([import("../../store.js"), import("../runtime/fetch.js"), import("../runtime/setup.js")])
+      const [{ unreachable }, { fetchManifest }, { install }] = await Promise.all([import("../../api.js"), import("../runtime/fetch.js"), import("../runtime/setup.js")])
       const device = readDevice()
-      if (!device) throw new Error("This computer isn't signed in to Kriya. Run kriya login, then try again.")
+      if (!device) throw new Error(OFFLINE_SETUP)
       const say = (line) => ((setup.line = line), tell())
       const progress = (at) => {
         Object.assign(setup, at)
         if (Date.now() - told > 250 || at.done === at.total) ((told = Date.now()), tell())
       }
-      await install(await fetchManifest(device), { home, say, progress })
+      let manifest
+      try {
+        manifest = await fetchManifest(device)
+      } catch (error) {
+        if (unreachable(error)) throw new Error(OFFLINE_SETUP)
+        throw error
+      }
+      await install(manifest, { home, say, progress })
     }
     onActivity(1)
     run().then(
@@ -350,7 +362,8 @@ export function createHandler({ home, ipcToken = null, roots, projects, jobs, ta
 
     // The person's own screen. Never on the socket, so nothing but a Studio session can
     // say yes to a rule (ET-TST-01): no tool, no daemon, no job
-    if (parts[0] === "runtime" && parts.length === 1 && method === "GET") return say(200, runtimeView())
+    // Where the Director runs now (Kriya, the person's own model, a local one, or none), for the Studio's banner
+    if (parts[0] === "runtime" && parts.length === 1 && method === "GET") return say(200, { ...runtimeView(), director: await director().catch(() => null) })
     if (parts[0] === "runtime" && parts[1] === "setup" && parts.length === 2 && method === "POST") return say(202, startSetup())
     if (parts[0] === "taste" && parts.length === 1 && method === "GET") return say(200, projects.taste.list())
     if (parts[0] === "taste" && parts.length === 3 && method === "POST") {

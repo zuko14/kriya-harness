@@ -753,9 +753,17 @@ async function workspace(id) {
   const setupBar = h("div")
   const setupButton = h("button", { type: "button", class: "btn primary", onclick: () => api("POST", "/runtime/setup").then(showRuntime).catch((error) => (setupLine.textContent = error.message)) }, "Set up speech-to-text")
   const setupBox = h("section", { class: "panel setup", "aria-label": "Speech-to-text setup", hidden: true }, h("h2", {}, "Speech-to-text"), setupLine, setupBar, setupButton)
+  // Standalone Mode (the Host's /runtime `director`): where the Director runs when Kriya isn't connected
+  const modelLine = h("p", { class: "note", role: "status" })
+  const WHY = { signed_out: "You're not signed in to Kriya", server_unreachable: "Kriya isn't reachable right now" }
+  function showDirector(d) {
+    if (!d || d.mode === "kriya") return (modelLine.textContent = "")
+    modelLine.textContent = d.mode === "none" ? d.message : `${WHY[d.reason] ?? WHY.signed_out}, so the Director runs on ${d.label}. ${d.cloudOnly ?? ""}`.trim()
+  }
   const mb = (bytes) => (bytes / 1e6).toLocaleString(undefined, { maximumFractionDigits: 0 })
   function showRuntime(next) {
     runtime = next
+    if ("director" in next) showDirector(next.director)
     const job = runtime.setup
     const running = job && !job.finished
     setupBox.hidden = !runtime.speech && !running && !job?.error
@@ -1942,7 +1950,7 @@ async function workspace(id) {
     { class: "workspace" },
     topBar(h("span", { class: "project-name" }, project.name), modeButtons),
     // Above every mode: setup and its progress shouldn't depend on which panel is showing
-    h("div", { class: "banner" }, say, setupBox),
+    h("div", { class: "banner" }, say, modelLine, setupBox),
     h(
       "div",
       { class: "grid" },

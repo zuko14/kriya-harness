@@ -68,6 +68,9 @@ export async function call(url, method, path, { token, body, bodyText, signal, h
   return data
 }
 
+/** Kriya can't be asked at all: no connection, a timeout, or the host itself failing (5xx). A 401, 403 or 426 is an answer */
+export const unreachable = (error) => error instanceof KriyaError && (error.status === 0 || error.status >= 500)
+
 /**
  * Inside DSH: the signed-in device, from the variables the launcher sets
  * (src/launch.js), for the Kriya plugins. Null when signed out.
