@@ -1,5 +1,14 @@
 # Kriya Harness release notes
 
+## 2.2.1
+
+- **Added:** **Standalone Mode for the Editing Studio** — when signed out or
+  when Kriya is unreachable (network error, timeout, or 5xx), the Director's
+  slots route to your own models (`~/.kriya/own-models.json`) or a local
+  OpenAI-compatible server (Ollama, LM Studio, vLLM), while local Editing
+  Studio features remain enabled and explicit refusals (401, 403, 426) stay
+  refused.
+
 ## 2.2.0
 
 - **Added:** **Standalone Mode** (`--standalone`, or automatically when signed
