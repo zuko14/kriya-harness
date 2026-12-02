@@ -81,3 +81,23 @@ test("WIN-04: the CI runs the install smoke test on Windows", () => {
   assert.match(ci, /windows-smoke:\n {4}runs-on: windows-latest/)
   assert.match(ci, /- run: node scripts\/smoke\.js/)
 })
+
+test("WIN-05: no dynamic import() takes a file path (Windows reads \"D:\\\" as a URL scheme); a path goes through pathToFileURL", async () => {
+  const { readdirSync, statSync } = await import("node:fs")
+  const files = []
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name)
+      if (name === "node_modules" || name.endsWith(".bundle.js")) continue
+      if (statSync(p).isDirectory()) walk(p)
+      else if (p.endsWith(".js")) files.push(p)
+    }
+  }
+  for (const d of ["src", "plugins", "bin", "scripts"]) walk(join(ROOT, d))
+  const bad = []
+  for (const f of files) {
+    const text = readFileSync(f, "utf8")
+    for (const m of text.matchAll(/(?<![.\w])import\(\s*([^)"'`][^)]*)\)/g)) if (!/pathToFileURL|^\w+Url\b|URL\(/.test(m[1])) bad.push(`${f.slice(ROOT.length + 1)}: import(${m[1].slice(0, 60)})`)
+  }
+  assert.deepEqual(bad, [])
+})

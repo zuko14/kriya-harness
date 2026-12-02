@@ -15,6 +15,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { createRequire } from "node:module"
+import { pathToFileURL } from "node:url"
 import { dirname, join, relative, resolve } from "node:path"
 
 import { PACKAGE_ROOT, kriyaHome } from "./paths.js"
@@ -111,7 +112,8 @@ export function relinkMovedSkills() {
  */
 export async function visibleSkills(cwd, roots = {}) {
   relinkMovedSkills()
-  const { FileSystemSkillProvider } = await import(require.resolve("@deepseek-ai/dsh-skill-filesystem"))
+  // A file URL, not a path: on Windows import("D:\\…") reads "d:" as a URL scheme and fails
+  const { FileSystemSkillProvider } = await import(pathToFileURL(require.resolve("@deepseek-ai/dsh-skill-filesystem")).href)
   const warnings = []
   const note = (...args) => warnings.push(args.map(String).join(" "))
   // DSH calls both ctx.logger(name) and ctx.logger.warn(...)
