@@ -55,7 +55,29 @@ if (platform !== "darwin-arm64") {
   ok("kriya edit says it isn't for this computer, nothing else changes")
 }
 
-// 4. The Web UI, signed out (Standalone Mode), and every Kriya page's route
+// 4. Each Kriya page's route handler, called directly: a failure throws here with its full stack
+process.env.KRIYA_HOME = home
+process.env.KRIYA_STANDALONE = "on"
+{
+  const here = process.cwd()
+  process.chdir(folder)
+  try {
+    const skills = await import("../plugins/skills/index.js")
+    const page = await skills.handlers(() => folder)[skills.ROUTES.list]()
+    assert.ok(page.skills.some((s) => s.name === "kriya-plan"), "Kriya's default skills ship with the package")
+    ok("Skills route handler, called directly")
+    const { crewBoard } = await import("../src/crew.js")
+    assert.equal(crewBoard({ home }).roles.length, 16)
+    ok("Crew board, called directly")
+    const mcp = await import("../plugins/mcp-servers/index.js")
+    assert.equal((await mcp.handlers({ home, sync: async () => {}, status: () => [] }).list()).presets.length, 2)
+    ok("MCP page handler, called directly")
+  } finally {
+    process.chdir(here)
+  }
+}
+
+// 5. The Web UI, signed out (Standalone Mode), and every Kriya page's route
 const port = await new Promise((done) => {
   const s = createServer().listen(0, "127.0.0.1", () => {
     const p = s.address().port
