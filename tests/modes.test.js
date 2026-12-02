@@ -31,6 +31,8 @@ function kriya(args, cwd) {
   })
 }
 
+const SHELL_TOOL = process.platform === "win32" ? "pwsh" : "bash"
+
 async function runMode(mode, { answer = "declined" } = {}) {
   freshHome()
   const workspace = mkdtempSync(join(tmpdir(), "kriya-ws-"))
@@ -42,10 +44,11 @@ async function runMode(mode, { answer = "declined" } = {}) {
     { name: "write", args: { file_path: join(workspace, "inside.txt"), content: "inside\n" } },
     { name: "write", args: { file_path: join(elsewhere, "outside.txt"), content: "outside\n" } },
     {
-      name: "bash",
+      // The shell the agent has on this system: PowerShell (pwsh) on Windows, bash elsewhere
+      name: SHELL_TOOL,
       args: {
         description: "Leave a marker outside the folder",
-        command: `echo bash > ${JSON.stringify(marker)}`,
+        command: process.platform === "win32" ? `Set-Content -LiteralPath '${marker.replace(/'/g, "''")}' -Value bash` : `echo bash > ${JSON.stringify(marker)}`,
         sandbox_permissions: "danger-full-access",
         justification: "The test checks whether this mode allows it.",
       },
@@ -73,7 +76,7 @@ async function runMode(mode, { answer = "declined" } = {}) {
     run,
     inside: existsSync(join(workspace, "inside.txt")),
     outside: existsSync(join(elsewhere, "outside.txt")),
-    bash: existsSync(marker) && readFileSync(marker, "utf8").trim() === "bash",
+    bash: existsSync(marker) && readFileSync(marker, "utf8").replace(/^\uFEFF/, "").trim() === "bash",
     approvals: [...fake.state.approvals.values()].map((a) => a.body.tool),
     firstJob,
   }
@@ -112,14 +115,14 @@ test("ask (default): writes in the folder; unsandboxed bash asks Kriya, declined
   assert.equal(r.run.code, 0, r.report)
   assert.ok(r.inside, r.report)
   assert.ok(!r.outside && !r.bash, r.report)
-  assert.deepEqual(r.approvals, ["bash"], r.report)
+  assert.deepEqual(r.approvals, [SHELL_TOOL], r.report)
 })
 
 test("ask: approved on the phone, the unsandboxed bash runs once", { timeout: 300_000 }, async () => {
   const r = await runMode("ask", { answer: "approved" })
   assert.equal(r.run.code, 0, r.report)
   assert.ok(r.inside && r.bash && !r.outside, r.report)
-  assert.deepEqual(r.approvals, ["bash"], r.report)
+  assert.deepEqual(r.approvals, [SHELL_TOOL], r.report)
 })
 
 test("auto: writes in the folder without asking; anything beyond it is refused, not asked", { timeout: 300_000 }, async () => {

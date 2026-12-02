@@ -24,13 +24,19 @@ export function projectRoot(cwd) {
   }
 }
 
+// Windows: one folder has several spellings (8.3 short names such as RUNNER~1,
+// any letter case). The native resolver gives the one canonical spelling, so the
+// CLI and the agent's process key a project the same way. Elsewhere: as before
 function safeRealpath(path) {
   try {
-    return realpathSync(path)
+    return process.platform === "win32" ? realpathSync.native(path) : realpathSync(path)
   } catch {
     return path
   }
 }
+
+/** The saved key for `root`: on Windows, one that differs only in letter case counts as the same folder. */
+const keyFor = (projects, root) => (process.platform === "win32" ? (Object.keys(projects).find((k) => k.toLowerCase() === root.toLowerCase()) ?? root) : root)
 
 const names = (value) => (Array.isArray(value) ? value.filter((n) => typeof n === "string" && SKILL_NAME.test(n)) : [])
 
@@ -58,7 +64,7 @@ function writeSwitches(switches) {
 export function offFor(cwd) {
   const switches = readSwitches()
   const off = new Map()
-  for (const name of switches.projects[projectRoot(cwd)] ?? []) off.set(name, "here")
+  for (const name of switches.projects[keyFor(switches.projects, projectRoot(cwd))] ?? []) off.set(name, "here")
   for (const name of switches.everywhere) off.set(name, "everywhere")
   return off
 }
@@ -78,8 +84,8 @@ export class SwitchError extends Error {}
 export function setSkillSwitch(cwd, name, state) {
   if (typeof name !== "string" || !SKILL_NAME.test(name)) throw new SwitchError("That isn't a skill name.")
   if (!["on", "off-here", "off-everywhere"].includes(state)) throw new SwitchError("Say on, off-here or off-everywhere.")
-  const root = projectRoot(cwd)
   const switches = readSwitches()
+  const root = keyFor(switches.projects, projectRoot(cwd))
   const here = new Set(switches.projects[root] ?? [])
   const everywhere = new Set(switches.everywhere)
   here.delete(name)
