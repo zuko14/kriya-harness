@@ -101,3 +101,33 @@ test("WIN-05: no dynamic import() takes a file path (Windows reads \"D:\\\" as a
   }
   assert.deepEqual(bad, [])
 })
+
+test("WIN-06: a signed-in kriya run exits with its own code, relay on or off (Windows aborted with 0xC0000409 here)", { timeout: 300_000 }, async () => {
+  const { spawn } = await import("node:child_process")
+  const { mkdirSync, mkdtempSync, realpathSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { startFakeKriya } = await import("./fake-kriya.js")
+  const home = freshHome()
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "kriya-win06-")))
+  mkdirSync(join(dir, ".git"))
+  const fake = await startFakeKriya({ chat: (body) => ({ content: body.tools?.length ? "Done." : "Title" }) })
+  const base = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("KRIYA_"))), KRIYA_HOME: home }
+  const kriya = (args, extra = {}) =>
+    new Promise((done) => {
+      const child = spawn(process.execPath, [join(ROOT, "bin", "kriya.js"), ...args], { cwd: dir, env: { ...base, ...extra } })
+      let out = ""
+      child.stdout.on("data", (d) => (out += d))
+      child.stderr.on("data", (d) => (out += d))
+      child.on("exit", (code) => done({ code, out }))
+    })
+  try {
+    assert.equal((await kriya(["login", "--url", fake.url, "--no-browser"])).code, 0)
+    for (const extra of [{}, { KRIYA_RELAY: "off" }]) {
+      const run = await kriya(["run", "Say hello"], extra)
+      assert.equal(run.code, 0, `${JSON.stringify(extra)}\n${run.out.slice(-1500)}`)
+      assert.doesNotMatch(run.out, /UV_HANDLE_CLOSING|async\.c/)
+    }
+  } finally {
+    await fake.close()
+  }
+})
