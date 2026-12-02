@@ -104,6 +104,11 @@ const FLOW_REPORT_MS = 3_000
 export function flowEnv(payload, dir) {
   const env = {}
   if (payload.profile) {
+    // A run pinned to a profile is an experiment: Crew (on by default since 2026-12-02) would turn
+    // cartridges on in an arm that leaves them out, so it stays off and the profile alone decides
+    env.KRIYA_CREW = "off"
+    // The person's own MCP servers would change an arm's tool list the same way
+    env.KRIYA_MY_MCP = "off"
     for (const [name, value] of Object.entries(payload.profile.env ?? {}))
       if (PROFILE_ENV.test(name) && /^(on|off|[0-9]{1,3})$/.test(String(value))) env[name] = String(value)
   }

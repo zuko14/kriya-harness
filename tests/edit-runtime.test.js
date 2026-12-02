@@ -13,7 +13,7 @@ import { checkRuntime, hardwareTier } from "../src/edit/runtime/doctor.js"
 import { fetchManifest } from "../src/edit/runtime/fetch.js"
 import { openManifest, RuntimeError, TRUSTED_KEYS } from "../src/edit/runtime/manifest.js"
 import { activeRuntime, install, rollback } from "../src/edit/runtime/setup.js"
-import { SWITCHES, switchEnv } from "../src/modes.js"
+import { EDIT_PLATFORMS, editDefault, editSupported, switchEnv, SWITCHES } from "../src/modes.js"
 import { readDevice, writeDevice } from "../src/store.js"
 import { startFakeKriya } from "./fake-kriya.js"
 import { freshHome, ROOT } from "./helpers.js"
@@ -405,7 +405,7 @@ function kriya(args, env = {}) {
   })
 }
 
-test("ET-REG-01: off is the default, and off runs nothing", async () => {
+test("ET-REG-01: the switch is off in code; on by default only where the Studio runs (owner, 2026-12-02); off runs nothing", async () => {
   assert.deepEqual(SWITCHES.find(([name]) => name === "edit"), ["edit", "KRIYA_EDIT", false])
   const env = {}
   switchEnv([], env)
@@ -414,14 +414,27 @@ test("ET-REG-01: off is the default, and off runs nothing", async () => {
   switchEnv(args, env)
   assert.equal(env.KRIYA_EDIT, "on")
   assert.deepEqual(args, [])
+  // Where it runs (macOS on Apple silicon): on unless the person said off; anywhere else: off, always
+  for (const [platform, given, expected] of [
+    ["darwin-arm64", [], "on"],
+    ["darwin-arm64", ["--no-edit"], "off"],
+    ["win32-x64", [], "off"],
+    ["win32-arm64", [], "off"],
+    ["linux-x64", [], "off"],
+    ["darwin-x64", [], "off"],
+  ]) {
+    const e = {}
+    switchEnv([...given], e)
+    editDefault(e, platform)
+    assert.equal(e.KRIYA_EDIT, expected, `${platform} ${given}`)
+  }
+  assert.deepEqual([...EDIT_PLATFORMS], ["darwin-arm64"])
 
   const home = freshHome()
-  for (const setting of [{}, { KRIYA_EDIT: "off" }, { KRIYA_EDIT: "false" }]) {
-    const off = await kriya(["edit", "doctor"], { ...setting, KRIYA_EDIT: setting.KRIYA_EDIT ?? "", KRIYA_HOME: home })
-    assert.equal(off.code, 1)
-    assert.match(off.stdout, /Editing is off/)
-    assert.doesNotMatch(off.stdout, /FFmpeg/)
-  }
+  const off = await kriya(["edit", "doctor"], { KRIYA_EDIT: "off", KRIYA_HOME: home })
+  assert.equal(off.code, 1)
+  assert.match(off.stdout, editSupported() ? /Editing is off/ : /runs on macOS on Apple silicon for now/)
+  assert.doesNotMatch(off.stdout, /FFmpeg/)
   assert.equal(existsSync(join(home, "media")), false)
 
   const source = readFileSync(join(ROOT, "bin", "kriya.js"), "utf8")

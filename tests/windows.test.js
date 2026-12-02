@@ -1,0 +1,83 @@
+import assert from "node:assert/strict"
+import { EventEmitter } from "node:events"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { PassThrough } from "node:stream"
+import { test } from "node:test"
+
+import { runner } from "../src/cockpit.js"
+import { editDefault, editSupported } from "../src/modes.js"
+import { checkServer, PRESETS, stdioSession } from "../src/my-mcp.js"
+import { freshHome, ROOT } from "./helpers.js"
+
+// WIN-* (Kriya-Tavi docs/kriya-harness/MCP_SERVERS.md §7): the Windows branches,
+// run on every system by simulating win32, so they're checked even where CI
+// has no Windows machine. Windows itself runs scripts/smoke.js in CI.
+
+test("WIN-01: the Editing Studio stays off on Windows (and Linux, and Intel Macs) whatever the default", () => {
+  for (const platform of ["win32-x64", "win32-arm64", "linux-x64", "linux-arm64", "darwin-x64"]) {
+    const env = { KRIYA_EDIT: "off" }
+    assert.equal(editDefault(env, platform), false, platform)
+    assert.equal(env.KRIYA_EDIT, "off", platform)
+    assert.equal(editSupported(platform), false, platform)
+  }
+  // The row exists only with the switch on, and only in the Web UI
+  const dump = readFileSync(join(ROOT, "expected", "kriya.dump.yml"), "utf8")
+  assert.match(dump, /- id: kriya-edit\n {2}name: '@kriya-ai\/harness-edit'\n {2}disabled: !!js[^\n]*\n?[^\n]*KRIYA_EDIT !== 'on'/)
+})
+
+test("WIN-02: an npm-installed CLI (.cmd) is retried through a shell on Windows only, with Kriya's own plain arguments only", async () => {
+  const calls = []
+  const execImpl = (file, args, options, done) => {
+    calls.push({ file, shell: options.shell === true })
+    const child = new EventEmitter()
+    child.stdin = { end() {} }
+    setImmediate(() => (file.endsWith(".cmd") ? done(null, "supabase 2.40.0", "") : done(Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }), "", "")))
+    return child
+  }
+  const win = runner({ platform: "win32", execImpl })
+  assert.deepEqual(await win("supabase", ["--version"]), { code: 0, stdout: "supabase 2.40.0", stderr: "", missing: false })
+  assert.deepEqual(calls, [{ file: "supabase", shell: false }, { file: "supabase.cmd", shell: true }])
+  // An argument a shell could read differently is never retried through one
+  calls.length = 0
+  assert.equal((await win("supabase", ["projects list & del x"])).missing, true)
+  assert.deepEqual(calls.map((c) => c.file), ["supabase"])
+  // Elsewhere: no retry
+  calls.length = 0
+  assert.equal((await runner({ platform: "darwin", execImpl })("supabase", ["--version"])).missing, true)
+  assert.equal(calls.length, 1)
+})
+
+test("WIN-03: the Playwright preset starts npx.cmd through a shell on Windows, and npx elsewhere", async () => {
+  const home = freshHome()
+  const server = checkServer({ ...PRESETS.playwright, preset: "playwright" })
+  for (const [platform, command, shell] of [["win32", "npx.cmd", true], ["darwin", "npx", false], ["linux", "npx", false]]) {
+    let seen
+    const spawnImpl = (cmd, args, options) => {
+      seen = { cmd, shell: options.shell === true, args, cwd: options.cwd }
+      const child = new EventEmitter()
+      child.stdout = new PassThrough()
+      child.stderr = new PassThrough()
+      child.stdin = new PassThrough()
+      child.exitCode = null
+      child.kill = () => {}
+      child.stdin.on("data", (line) => {
+        const m = JSON.parse(String(line))
+        if (m.id !== undefined) child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: m.id, result: {} })}\n`)
+      })
+      return child
+    }
+    const session = stdioSession(server, { home, spawnImpl, platform })
+    await session.open()
+    session.close()
+    assert.deepEqual([seen.cmd, seen.shell], [command, shell], platform)
+    assert.ok(seen.args.includes(join(home, "playwright").replaceAll("\\", "/")) || seen.args.includes(`${home}/playwright`), "outputs go to the Kriya home, never the project")
+    assert.equal(seen.cwd, home)
+  }
+})
+
+test("WIN-04: the CI runs the install smoke test on Windows", () => {
+  const ci = readFileSync(join(ROOT, ".github", "workflows", "ci.yml"), "utf8")
+  assert.match(ci, /windows-smoke:\n {4}runs-on: windows-latest/)
+  assert.match(ci, /- run: node scripts\/smoke\.js/)
+})

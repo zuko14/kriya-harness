@@ -1,0 +1,23 @@
+{
+  "name": "@kriya-ai/harness-crew",
+  "description": "The Crew page of the Kriya Harness Web UI: the role cartridges at work on each project, and the project's lead role",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ],
+      "platform": "web"
+    }
+  },
+  "license": "UNLICENSED"
+}

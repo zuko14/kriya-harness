@@ -6,11 +6,12 @@ import { broadcastRun } from "./daemon.js"
 import { BODY_ENCODING, ORCHESTRA_ALIAS, startGatewayProxy } from "./gateway-proxy.js"
 import { BASE_PATH, KriyaError, models, unreachable } from "./api.js"
 import { applyWorkforce, DEFAULT_MODE, modeEnv, SET_BY_PERSON, STANDALONE_SWITCHES } from "./modes.js"
-import { LOCAL_WORKER, localWorker } from "./local-model.js"
+import { chosenLocal, LOCAL_WORKER, localPicks, localRoutes, localWorker } from "./local-model.js"
 import { launchOwn, ownFile, readOwn } from "./own-models.js"
 import { usageReporter } from "./own-usage.js"
 import { CLIENT_VERSION, DSH_BIN, kriyaHome } from "./paths.js"
 import { ensureProfile } from "./profiles.js"
+import { relinkMovedSkills } from "./local-skills.js"
 
 // Booting stays DSH's: `node <pinned dsh>/lib/bin.js --profile <name> …` with
 // the Kriya home as DSH_HOME. The Kriya rows read three launch variables:
@@ -147,7 +148,7 @@ export function launchEnv(device, base = process.env, mode = DEFAULT_MODE, tier 
   // Standalone, it may also be a model of its own in the picker, with no orchestration
   const localOn = Boolean(local && pick && (orchestra ? !personal || orchestra.worker === LOCAL_WORKER : standalone))
   const levels = personal || !orchestra ? orchestra : localOn ? { ...orchestra, worker: LOCAL_WORKER } : orchestra
-  const named = { ...names, ...(localOn && { [LOCAL_WORKER]: `Local · ${local.model}`.slice(0, 80) }), ...Object.fromEntries(ownModels.map((m) => [m.id, m.name])) }
+  const named = { ...names, ...(localOn && { [LOCAL_WORKER]: `Local · ${local.base ?? local.model}`.slice(0, 80) }), ...Object.fromEntries(ownModels.map((m) => [m.id, m.name])) }
   const usable = (id) => START_TIERS.includes(id) || ownIds.includes(id) || (id === LOCAL_WORKER && localOn)
   const hidden = Boolean(standalone) && (ownIds.length > 0 || localOn)
   // Standalone: `{ reason, keep, keepName }`; `keep` is a Kriya tier the person pinned as DSH's default
@@ -181,6 +182,8 @@ export function launchEnv(device, base = process.env, mode = DEFAULT_MODE, tier 
   delete env.KRIYA_ORCHESTRA_NAME
   delete env.KRIYA_LOCAL_MODEL_ID
   delete env.KRIYA_LOCAL_MODEL_LABEL
+  delete env.KRIYA_LOCAL_CONTEXT
+  delete env.KRIYA_LOCAL_MODELS
   delete env.KRIYA_OWN_MODELS
   delete env.KRIYA_OWN_MODEL_IDS
   delete env.KRIYA_KEY_HASHES
@@ -197,6 +200,10 @@ export function launchEnv(device, base = process.env, mode = DEFAULT_MODE, tier 
     env.KRIYA_LOCAL_MODEL_ID = local.model
     env.KRIYA_LOCAL_MODEL_LABEL = named[LOCAL_WORKER]
   }
+  // The window the local server really serves (the picker and compaction use it); unknown: the patch's 32k
+  if (localOn && local.context) env.KRIYA_LOCAL_CONTEXT = String(local.context)
+  // Every other installed model that can call tools, each its own picker entry (src/local-model.js localRoutes)
+  if (localOn && local.others?.length) env.KRIYA_LOCAL_MODELS = JSON.stringify(localPicks(local))
   if (ownModels.length) {
     // The picker's extra models and their windows (no key, no address), and the key hashes DSH redacts by
     env.KRIYA_OWN_MODELS = JSON.stringify(ownModels.map((m) => ({ id: m.id, name: m.name, contextWindow: m.contextWindow })))
@@ -384,6 +391,10 @@ export function pinnedModel(profile, home = kriyaHome()) {
 /** Runs DSH in the foreground, passing the terminal through; resolves with its exit code. */
 export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { standalone: asked = false } = {}) {
   ensureProfile(profile)
+  // Skills linked from a plugin that updated since (best effort: never blocks a run)
+  try {
+    relinkMovedSkills()
+  } catch {}
   const headless = profile === "kriya-run"
   const tiers = await planTiers(device, models, { standalone: asked })
   const { standalone } = tiers
@@ -395,6 +406,9 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
   // The Developer tab from the owner's settings (standalone: always), unless the person said --no-cockpit
   if (tiers.cockpit && !(process.env[SET_BY_PERSON] ?? "").split(",").includes("cockpit")) process.env.KRIYA_COCKPIT = "on"
   if (turned.length) say(`Harness 2.0 is on${standalone ? "" : " from your Kriya owner settings"}: ${turned.join(", ")}. Turn one off with --no-<name>, e.g. --no-${turned[0]}.`)
+  // Crew (on by default, owner 2026-12-02): each step gets its role's cartridge, shipped with Kriya
+  // Harness when Kriya serves none; only where the person didn't turn cartridges off themself
+  if (process.env.KRIYA_CREW === "on" && applyWorkforce(process.env, true, ["cartridges"]).length) say("Crew is on: each step gets its role's guidance (Crew page). Turn it off with --no-crew.")
   // Standalone, the relay is the only way to a model, so KRIYA_RELAY=off doesn't apply
   const relayOn = standalone || (Boolean(device) && process.env.KRIYA_RELAY !== "off")
   // Own models (src/own-models.js): the person's keys and orchestration, with the owner's
@@ -408,6 +422,13 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
   // Harness 2.0 W2: with the orchestra on, the session itself runs on the head level: the person's own, else Kriya's offer
   const orchestrating = process.env.KRIYA_ORCHESTRA === "on" && process.env.KRIYA_LOOP === "on"
   let orchestra = orchestrating ? (own?.orchestra ?? tiers.orchestra) : undefined
+  // The local model the person chose in the Developer tab, unless they named one at launch
+  const chosen = chosenLocal()
+  if (chosen && !process.env.KRIYA_LOCAL_MODEL_NAME) process.env.KRIYA_LOCAL_MODEL_NAME = chosen.name
+  if (chosen && !process.env.KRIYA_LOCAL_MODEL) process.env.KRIYA_LOCAL_MODEL = "on"
+  // Standalone with no model of their own: a model server already running on this computer is found
+  // without a flag (Ollama, LM Studio; loopback only). KRIYA_LOCAL_MODEL=off keeps it out
+  if (standalone && !own?.models.length && !process.env.KRIYA_LOCAL_MODEL) process.env.KRIYA_LOCAL_MODEL = "auto"
   // S-1: `--local-model`, with the owner's offer, the orchestra and the relay (which sends the local model's requests)
   const { local, note } = await localWorker(process.env, { offered: Boolean(tiers.localModels) && relayOn, orchestra, alone: standalone })
   if (note) say(note)
@@ -415,9 +436,9 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
     say(standalone ? "your orchestration builds on the local model, which isn't available now; using your models one at a time." : "your orchestration builds on the local model, which isn't available now; using Kriya's orchestration instead.")
     orchestra = tiers.orchestra
   }
-  if (standalone && !own?.models.length && !local) say("no model is set up yet: open the Developer tab and add an API key (OpenRouter, OpenAI, …) or start Ollama / LM Studio and run kriya --local-model, or run kriya login.")
+  if (standalone && !own?.models.length && !local) say("no model is set up yet: open the Developer tab and add an API key (OpenRouter, OpenAI, …), or start Ollama (ollama pull qwen2.5-coder:7b) or LM Studio and restart kriya, or run kriya login.")
   if (orchestra && orchestra === own?.orchestra) {
-    const name = (id) => own.models.find((m) => m.id === id)?.name ?? (id === LOCAL_WORKER ? `Local · ${local?.model}` : tiers.names?.[id] ?? `Kriya ${id}`)
+    const name = (id) => own.models.find((m) => m.id === id)?.name ?? (id === LOCAL_WORKER ? `Local · ${local?.base ?? local?.model}` : tiers.names?.[id] ?? `Kriya ${id}`)
     process.stderr.write(`kriya: your orchestration: ${name(orchestra.head)} leads, ${name(orchestra.worker)} builds.\n`)
   }
   // What the Developer tab may offer (plugins/cockpit): from Kriya's advert only, never the shell
@@ -428,7 +449,7 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
   const keepTo = standalone ? (orchestra?.head ?? own?.models[0]?.id ?? (local ? LOCAL_WORKER : null)) : null
   const pinned = keepTo ? pinnedModel(profile) : null
   const keep = START_TIERS.includes(pinned) ? pinned : null
-  const keepName = keep ? (own?.models.find((m) => m.id === keepTo)?.name ?? (keepTo === LOCAL_WORKER ? `Local · ${local.model}` : keepTo)) : null
+  const keepName = keep ? (own?.models.find((m) => m.id === keepTo)?.name ?? (keepTo === LOCAL_WORKER ? `Local · ${local.base ?? local.model}` : keepTo)) : null
   if (keep) say(`your saved default model is Kriya ${keep}; in Standalone Mode it runs on ${keepName}.`)
   // Standalone, nothing is sent: there is no Kriya to count for
   const reporter = own && device && !standalone ? usageReporter({ device, log: say }) : null
@@ -445,7 +466,8 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
           // Harness 2.0: the picker's Orchestration choice reaches Kriya as the head tier
           ...((orchestra || keep) && { aliases: { ...(orchestra && { [ORCHESTRA_ALIAS]: orchestra.head }), ...(keep && { [keep]: keepTo }) } }),
           ...(local && { local }),
-          ...(own && { routes: own.routes }),
+          // The person's own models and every other local model, each to its own endpoint
+          ...((own || local?.others?.length) && { routes: { ...(own?.routes ?? {}), ...localRoutes(local) } }),
           ...(reporter && { onUsage: reporter.add }),
           // A Kriya deployed after launch is picked up without a restart
           ...(!standalone && { checkSupport: async () => ((await models(device.url, device.token)).bodyEncodings ?? []).includes(BODY_ENCODING) }),

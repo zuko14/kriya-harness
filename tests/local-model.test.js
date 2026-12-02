@@ -36,8 +36,11 @@ test("LM-03: finds Ollama, then LM Studio; says why when nothing answers", async
     if (!served[url]) throw new TypeError("fetch failed")
     return { ok: true, json: async () => ({ data: served[url].map((id) => ({ id })) }) }
   }
-  assert.deepEqual(await findLocalModel({ fetchImpl: fake({ "http://127.0.0.1:1234/v1/models": ["qwen2.5-coder-7b"] }) }), { url: "http://127.0.0.1:1234/v1", model: "qwen2.5-coder-7b", server: "LM Studio" })
-  assert.deepEqual(asked, ["http://127.0.0.1:11434/v1/models", "http://127.0.0.1:1234/v1/models"])
+  const lm = await findLocalModel({ fetchImpl: fake({ "http://127.0.0.1:1234/v1/models": ["qwen2.5-coder-7b"] }) })
+  assert.deepEqual([lm.url, lm.model, lm.server, lm.tools], ["http://127.0.0.1:1234/v1", "qwen2.5-coder-7b", "LM Studio", null])
+  // LM Studio's window is set in LM Studio: said, since it often serves 4,096 tokens
+  assert.match(lm.warning, /context length to 32768 in LM Studio/)
+  assert.deepEqual(asked.slice(0, 2), ["http://127.0.0.1:11434/v1/models", "http://127.0.0.1:1234/v1/models"])
   assert.match((await findLocalModel({ fetchImpl: fake({}) })).error, /No local model server is running/)
   assert.match((await findLocalModel({ fetchImpl: fake({ "http://127.0.0.1:11434/v1/models": [] }) })).error, /ollama pull/)
   assert.match((await findLocalModel({ url: "https://api.openai.com/v1", fetchImpl: fake({}) })).error, /loopback or private address only/)

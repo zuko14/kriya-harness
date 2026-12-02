@@ -93,14 +93,16 @@ test("the Skills page lists each skill's state and counts only the ones on", asy
     return { status: response.status, body: await response.json() }
   }
   const before = (await call(ROUTES.list)).body
-  assert.deepEqual(before.skills.map((s) => [s.name, s.state]), [["alpha", "on"], ["beta", "on"]])
+  // Local skills only: signed out, Kriya's shipped default skills are listed too (2026-12-02)
+  const local = (page) => page.skills.filter((s) => s.source !== "kriya").map((s) => [s.name, s.state])
+  assert.deepEqual(local(before), [["alpha", "on"], ["beta", "on"]])
   assert.equal(before.offTokens, 0)
   assert.equal(before.project, projectRoot(project))
 
   const off = await call(ROUTES.switch, { name: "beta", state: "off-here" })
   assert.equal(off.status, 200)
   const after = (await call(ROUTES.list)).body
-  assert.deepEqual(after.skills.map((s) => [s.name, s.state]), [["alpha", "on"], ["beta", "off-here"]])
+  assert.deepEqual(local(after), [["alpha", "on"], ["beta", "off-here"]])
   assert.ok(after.catalogTokens < before.catalogTokens)
   assert.equal(after.catalogTokens + after.offTokens, before.catalogTokens)
   assert.equal((await call(ROUTES.read, undefined).catch(() => null))?.status ?? 400, 400)

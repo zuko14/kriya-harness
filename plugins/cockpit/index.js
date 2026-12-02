@@ -2,6 +2,7 @@ import { tooBroad } from "../../src/checkpoints.js"
 import { CockpitError, connections, githubSignIn, health, ignoreSecrets, runner, servers, stopServer } from "../../src/cockpit.js"
 import { saveSwitch, savedSwitches } from "../../src/modes.js"
 import { addModel, listProviderModels, OwnModelsError, ownFile, publicView, removeKey, removeModel, saveKey, setOrchestra } from "../../src/own-models.js"
+import { chooseLocal, chosenLocal, KNOWN_SERVERS, localModels, MIN_CONTEXT, PROBE_MS } from "../../src/local-model.js"
 import { createRepo, RepoError } from "../repo/repo.js"
 
 // The Developer tab, node half (Kriya-Tavi docs/kriya-harness/DEVELOPER_COCKPIT.md):
@@ -120,6 +121,31 @@ export function handler(host) {
     // Never the key: the masked view only
     return { done: body.action, own: own() }
   }
+  // Local models (LOCAL_MODELS.md): what Ollama or LM Studio on this computer offers, and the person's choice
+  const localOn = host.localOn ?? (() => process.env.KRIYA_LOCAL_MODELS_OFFER === "on")
+  const localHome = host.home
+  async function localAct(body) {
+    if (!localOn()) throw new CockpitError("Local models aren't turned on for your Kriya account yet.")
+    if (body.action === "local.choose") {
+      try {
+        chooseLocal(body.name ?? null, localHome)
+      } catch (error) {
+        throw new CockpitError(error.message)
+      }
+    }
+    const servers = []
+    for (const server of host.localServers ?? KNOWN_SERVERS) {
+      try {
+        const up = await fetchImpl(`${server.url}/models`, { signal: AbortSignal.timeout(PROBE_MS), redirect: "error" })
+        if (!up.ok) continue
+        const { models } = await localModels(server.url, { fetchImpl })
+        servers.push({ name: server.name, url: server.url, models: models.filter((m) => !m.name.endsWith("-kriya")).map((m) => ({ ...m, small: m.trained !== null && m.trained < MIN_CONTEXT })) })
+      } catch {
+        // Not running: not listed
+      }
+    }
+    return { local: { servers, chosen: chosenLocal(localHome)?.name ?? null, running: process.env.KRIYA_LOCAL_MODEL_ID ?? null } }
+  }
   const parse = async (request) => {
     try {
       return JSON.parse(await request.text())
@@ -135,6 +161,7 @@ export function handler(host) {
     },
     async modelsAct(request) {
       const body = await parse(request)
+      if (body?.action === "local.list" || body?.action === "local.choose") return localAct(body)
       if (!OWN_ACTIONS.has(body?.action)) throw new CockpitError("Kriya doesn't know that action.")
       return ownAct(body)
     },

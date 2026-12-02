@@ -16,14 +16,21 @@ export class CockpitError extends Error {}
 const QUIET = { NO_COLOR: "1", DO_NOT_TRACK: "1", RENDER_CLI_DISABLE_ANALYTICS: "1", GH_NO_UPDATE_NOTIFIER: "1", GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0", SUPABASE_TELEMETRY_DISABLED: "1" }
 
 /** argv only, bounded, stdin closed. Resolves { code, stdout, stderr, missing }. */
-export function runner({ env = process.env, timeoutMs = 20_000 } = {}) {
-  return (file, args, cwd) =>
+export function runner({ env = process.env, timeoutMs = 20_000, platform = process.platform, execImpl = execFile } = {}) {
+  const once = (file, args, cwd, extra = {}) =>
     new Promise((done) => {
-      const child = execFile(file, args, { cwd, env: { ...env, ...QUIET }, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) =>
+      const child = execImpl(file, args, { cwd, env: { ...env, ...QUIET }, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, ...extra }, (error, stdout, stderr) =>
         done({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), missing: error?.code === "ENOENT" })
       )
       child.stdin?.end()
     })
+  return async (file, args, cwd) => {
+    const result = await once(file, args, cwd)
+    // Windows: a CLI installed through npm is a .cmd script, which starts only through a shell.
+    // Kriya's own fixed arguments only (never a person's or a model's text), so the shell adds nothing
+    if (!result.missing || platform !== "win32" || !/^[\w.-]+$/.test(file) || args.some((a) => !/^[\w.:=/@-]*$/.test(a))) return result
+    return once(`${file}.cmd`, args, cwd, { shell: true })
+  }
 }
 
 /**

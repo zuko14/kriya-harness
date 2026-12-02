@@ -45,12 +45,13 @@ export function globRegex(glob) {
 /**
  * The cartridge for one plan step, deterministic: the role the plan named (if
  * Kriya serves it), else the role whose globs match most of the step's files
- * (ties: more gates, then the name), else the best BM25 match of the step's
- * title and done-when over the roles' descriptions; undefined when nothing fits.
+ * (ties: more gates, then the name), else the role pinned to the project
+ * (`prefer`, Crew), else the best BM25 match of the step's title and
+ * done-when over the roles' descriptions; undefined when nothing fits.
  * @param {{ title: string, doneWhen: string, files: string[], role?: string }} step
  * @param {Array<{ id: string, description: string, cartridge: { role: string, gates: string[], globs: string[] } }>} cartridges
  */
-export function selectCartridge(step, cartridges) {
+export function selectCartridge(step, cartridges, { prefer } = {}) {
   if (!cartridges.length) return undefined
   if (step.role) {
     const named = cartridges.find((c) => c.cartridge.role === step.role)
@@ -66,6 +67,11 @@ export function selectCartridge(step, cartridges) {
       .filter((s) => s.hits > 0)
       .sort((a, b) => b.hits - a.hits || b.c.cartridge.gates.length - a.c.cartridge.gates.length || a.c.id.localeCompare(b.c.id))
     if (scored.length) return scored[0].c
+  }
+  // Crew: the role the person pinned to this project, before guessing from words
+  if (prefer) {
+    const pinned = cartridges.find((c) => c.cartridge.role === prefer)
+    if (pinned) return pinned
   }
   const [best] = rankSkills(`${step.title} ${step.doneWhen}`, cartridges.map((c) => ({ name: c.id, description: c.description })))
   return best ? cartridges.find((c) => c.id === best.name) : undefined
@@ -92,11 +98,34 @@ export function benchCandidate(env = process.env) {
 }
 
 /**
- * Kriya's served cartridges and their texts, fetched once per process
- * (a session's builders share them). Signed out or unreachable: none, and
- * builders get the prompt they get without cartridges.
+ * The cartridges shipped in this package (cartridges/index.json, copied from
+ * Kriya by scripts/sync-cartridges.js): what builders get when Kriya serves
+ * none (signed out, unreachable, Standalone Mode, or no harness.workforce).
+ * A body that doesn't match its sha256 drops that cartridge. Read once.
  */
-export function cartridgeSource({ device = deviceFromEnv, request = call, env = process.env } = {}) {
+export const bundledCartridges = (() => {
+  let items
+  return () => {
+    if (items) return items
+    try {
+      const file = JSON.parse(readFileSync(join(PACKAGE_ROOT, "cartridges", "index.json"), "utf8"))
+      items = (file?.kind === "kriya-cartridges" ? file.items : [])
+        .filter((c) => ROLES.includes(c?.cartridge?.role) && typeof c.body === "string" && createHash("sha256").update(c.body).digest("hex") === c.sha256)
+        .map((c) => Object.freeze({ id: c.id, name: c.name, description: c.description, version: c.version, cartridge: c.cartridge, bundled: true, body: c.body.slice(0, 6000) }))
+    } catch {
+      items = []
+    }
+    return items
+  }
+})()
+
+/**
+ * Kriya's served cartridges and their texts, fetched once per process
+ * (a session's builders share them). Signed out, unreachable or serving none:
+ * the cartridges shipped in this package (Crew, owner decision 2026-12-02;
+ * before, builders then got no role at all).
+ */
+export function cartridgeSource({ device = deviceFromEnv, request = call, env = process.env, bundled = bundledCartridges } = {}) {
   let listed
   const bodies = new Map()
   const candidate = benchCandidate(env)
@@ -104,29 +133,36 @@ export function cartridgeSource({ device = deviceFromEnv, request = call, env = 
     async list() {
       if (listed) return listed
       const d = device()
-      if (!d) return []
-      try {
-        const { skills } = await request(d.url, "GET", "/skills", { token: d.token })
-        listed = (skills ?? []).filter((s) => s.cartridge && ROLES.includes(s.cartridge.role))
-      } catch {
-        return []
+      let served = []
+      if (d) {
+        try {
+          const { skills } = await request(d.url, "GET", "/skills", { token: d.token })
+          served = (skills ?? []).filter((s) => s.cartridge && ROLES.includes(s.cartridge.role))
+        } catch {
+          served = []
+        }
       }
+      // One source for the whole process, so a session's builders never mix the two
+      listed = served.length ? served : bundled()
       return listed
     },
     async body(c) {
       if (candidate && c.id === candidate.cartridgeId) return candidate.body
+      if (c.bundled) return c.body
       const key = `${c.id}@${c.version}`
       if (bodies.has(key)) return bodies.get(key)
+      // The shipped copy of the same id and version, when Kriya can't send it
+      const shipped = () => bundled().find((b) => b.id === c.id && b.version === c.version)?.body
       const d = device()
-      if (!d) return undefined
+      if (!d) return shipped()
       try {
         const response = await request(d.url, "GET", `/skills/${c.id}/${c.version}`, { token: d.token, raw: true })
-        if (!response.ok) return undefined
+        if (!response.ok) return shipped()
         const text = (await response.text()).slice(0, 6000)
         bodies.set(key, text)
         return text
       } catch {
-        return undefined
+        return shipped()
       }
     },
   }

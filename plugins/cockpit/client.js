@@ -24,6 +24,8 @@ window.__ModuleLoader__.load({
 .kh-dv-row { display: flex; align-items: center; gap: 8px; min-height: 30px; }
 .kh-dv-val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kh-dv-mono { font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12px; }
+.kh-dv-grow { flex: 1 1 12em; min-width: 0; overflow-wrap: anywhere; }
+.kh-dv-local { flex-wrap: wrap; gap: 6px 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--dsw-alias-border-l2); }
 .kh-dv-dim { color: var(--dsw-alias-label-tertiary); }
 .kh-dv-note { font-size: 12px; line-height: 1.45; color: var(--dsw-alias-label-tertiary); margin: 2px 0 6px; }
 .kh-dv-settings { padding: 0 0 24px; }
@@ -300,11 +302,74 @@ select.kh-dv-input { padding-right: 6px; }
             "ol",
             { key: "s", className: "kh-dv-steps" },
             h("li", null, "Add an API key under ", h("b", null, "Your models"), " below (OpenRouter, OpenAI, DeepSeek, Groq, …), load its models and add one or two; pick a head and a worker for Orchestration. Then restart kriya."),
-            h("li", null, "Or run a model on this computer: start Ollama or LM Studio, then restart with ", h(Copy, { text: "kriya --local-model" })),
+            h("li", null, "Or run a free model on this computer: start Ollama, run ", h(Copy, { text: "ollama pull qwen2.5-coder:7b" }), " and restart kriya; it's found on its own."),
             h("li", null, "Or connect a Kriya account (cloud, or your own at localhost:6796): ", h(Copy, { text: "kriya login --url https://<your Kriya address>" }))
           )
         )
       return Section("Standalone Mode", rows)
+    }
+
+    // Local models (Kriya-Tavi docs/kriya-harness/LOCAL_MODELS.md): what Ollama or LM Studio has on
+    // this computer, whether each can call tools and how much it reads, and the person's choice
+    const kilo = (n) => (n >= 1024 ? `${Math.round(n / 1024)}k` : String(n))
+    function LocalModels() {
+      const [state, setState] = useState({ data: null, error: null, busy: false, saved: false })
+      const call = useCallback(async (body) => {
+        setState((s) => ({ ...s, busy: true, error: null }))
+        try {
+          const response = await fetch(MODELS_API, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+          const answer = await response.json().catch(() => ({}))
+          if (!response.ok) throw new Error(answer.error || `Kriya Harness answered ${response.status}.`)
+          setState({ data: answer.local, error: null, busy: false, saved: body.action === "local.choose" })
+        } catch (e) {
+          setState((s) => ({ ...s, busy: false, error: e.message }))
+        }
+      }, [])
+      useEffect(() => {
+        call({ action: "local.list" })
+      }, [call])
+      const { data, error, busy, saved } = state
+      // Not offered (a Kriya account without local models): nothing to show
+      if (error && !data && /aren't turned on/.test(error)) return null
+      const rows = []
+      if (error) rows.push(h("div", { key: "e", className: "kh-dv-error", role: "alert" }, error))
+      if (!data && !error) rows.push(h("div", { key: "l", className: "kh-dv-empty" }, "Looking for Ollama and LM Studio…"))
+      if (data && !data.servers.length)
+        rows.push(
+          h(
+            "ol",
+            { key: "s", className: "kh-dv-steps" },
+            h("li", null, "Install Ollama (ollama.com) and start it."),
+            h("li", null, "Get a free model that can use tools, for example ", h(Copy, { text: "ollama pull qwen2.5-coder:7b" })),
+            h("li", null, "Restart Kriya Harness: it finds the model on its own."),
+            h("li", null, h("button", { type: "button", className: "kh-dv-btn", disabled: busy, onClick: () => call({ action: "local.list" }) }, "Look again"))
+          )
+        )
+      for (const server of data?.servers ?? []) {
+        rows.push(h("p", { key: `h${server.url}`, className: "kh-dv-note" }, `${server.name} at ${server.url}`))
+        if (!server.models.length) rows.push(h("p", { key: `n${server.url}`, className: "kh-dv-note" }, "No model yet: ", h(Copy, { text: "ollama pull qwen2.5-coder:7b" })))
+        for (const m of server.models) {
+          const inUse = data.running === m.name || data.running === `${m.name}-kriya`
+          const chosen = data.chosen === m.name
+          rows.push(
+            h(
+              "div",
+              { key: `${server.url}${m.name}`, className: "kh-dv-row kh-dv-local" },
+              h("span", { className: "kh-dv-mono kh-dv-grow" }, m.name),
+              m.tools === true ? Pill("uses tools", "ok") : m.tools === false ? Pill("can't use tools", "bad") : Pill("tools unknown"),
+              m.trained ? Pill(m.small ? `${kilo(m.trained)} window: too small` : `${kilo(m.trained)} window`, m.small ? "bad" : null) : null,
+              inUse ? Pill("in use", "ok") : null,
+              m.tools !== false && !m.small && !chosen && !inUse && h("button", { type: "button", className: "kh-dv-btn", disabled: busy, onClick: () => call({ action: "local.choose", name: m.name }) }, "Make default"),
+              chosen && h("button", { type: "button", className: "kh-dv-btn", disabled: busy, onClick: () => call({ action: "local.choose", name: null }) }, "Default · pick automatically")
+            )
+          )
+        }
+      }
+      if (saved) rows.push(h("p", { key: "saved", className: "kh-dv-note", role: "status" }, "Saved as your default: new sessions start on it from the next start. Every model that can use tools is already in the model picker."))
+      if (data?.servers.length) rows.push(h("p", { key: "pick", className: "kh-dv-note" }, "Each model that can use tools is in the model picker under Local; choose it there for a session. A model you pull while Kriya Harness runs joins the picker at its next start."))
+      if (data?.servers.some((sv) => sv.name === "Ollama"))
+        rows.push(h("p", { key: "ctx", className: "kh-dv-note" }, "Ollama serves 4,096 tokens unless told more; Kriya Harness uses a copy named <model>-kriya with a larger window (same weights, nothing downloaded)."))
+      return Section("Local models", rows, data ? h("button", { type: "button", className: "kh-dv-btn", disabled: busy, onClick: () => call({ action: "local.list" }) }, "Refresh") : null)
     }
 
     function OwnModels({ own, run, busy, changed, standalone }) {
@@ -464,6 +529,7 @@ select.kh-dv-input { padding-right: 6px; }
         !data && !error && h("div", { className: "kh-dv-empty" }, "Loading…"),
         data && h(GetStarted, { mode: data.mode, own: data.own }),
         data?.own && h(OwnModels, { own: data.own, run, busy, changed, standalone }),
+        data && h(LocalModels, null),
         data && !data.own && h("p", { className: "kh-dv-note" }, "Your own models aren't turned on for your Kriya account yet; ask your Kriya owner, or run kriya --standalone.")
       )
     }
@@ -549,8 +615,10 @@ select.kh-dv-input { padding-right: 6px; }
         h(GetStarted, { key: "gs", mode: data.mode, own: data.own }),
         // Standalone, your models come first: nothing answers until one is set up
         data.mode?.standalone && data.own && h(OwnModels, { key: "o", own: data.own, run, busy, changed, standalone: true }),
+        data.mode?.standalone && h(LocalModels, { key: "lm" }),
         h(GitHub, { key: "g", data, act, busy }),
         !data.mode?.standalone && data.own && h(OwnModels, { key: "o", own: data.own, run, busy, changed }),
+        !data.mode?.standalone && h(LocalModels, { key: "lm" }),
         data.ownError && Section("Your models", h("p", { className: "kh-dv-note kh-dv-err", role: "alert" }, data.ownError)),
         h(Connections, { key: "c", data, act, busy, refresh: () => load(true) }),
         h(Servers, { key: "s", data, act, busy }),

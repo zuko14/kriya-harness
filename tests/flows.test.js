@@ -58,7 +58,8 @@ test("FL-02: only known harness switches pass; a protected name is dropped", () 
     },
     dir()
   )
-  assert.deepEqual(env, { KRIYA_LOOP_V2: "on", KRIYA_MAX_STEPS: "150" })
+  // Crew stays off in a run pinned to a profile (2026-12-02), so the profile alone sets the switches
+  assert.deepEqual(env, { KRIYA_CREW: "off", KRIYA_MY_MCP: "off", KRIYA_LOOP_V2: "on", KRIYA_MAX_STEPS: "150" })
 })
 
 test("FL-03: the plan and profile never reach the command line", () => {

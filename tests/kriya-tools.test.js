@@ -92,10 +92,23 @@ test("the list is kept a minute, then rechecked with its ETag (304 keeps it)", a
   assert.equal((await provider.list({})).length, 1)
 })
 
-test("signed out: no Kriya skills; Kriya down: the last list stays, marked incomplete", async () => {
+test("signed out: the Kriya skills shipped with the harness, nothing sent; Kriya down: the last list stays, marked incomplete", async () => {
   delete process.env.KRIYA_DEVICE_TOKEN
-  assert.deepEqual(await kriyaSkills().list({}), [])
+  const shipped = await kriyaSkills().list({})
+  assert.deepEqual(shipped.map((c) => c.name).sort(), ["kriya-brainstorm", "kriya-browser-test", "kriya-debug", "kriya-git", "kriya-lean", "kriya-migrate", "kriya-plan", "kriya-research", "kriya-review", "kriya-security", "kriya-tdd", "kriya-verify", "kriya-visual"])
+  assert.ok(shipped.every((c) => c.provider === "kriya" && c.rank === 100 && c.locator.shipped))
+  // Read from the package, never from Kriya
+  assert.match((await kriyaSkills().get(shipped.find((c) => c.name === "kriya-plan"))).content, /\S/)
   assert.equal(fake.state.requests.length, 0)
+  // The Editing Studio's skills only with KRIYA_EDIT on
+  process.env.KRIYA_EDIT = "on"
+  try {
+    assert.ok((await kriyaSkills().list({})).some((c) => c.name === "kriya-edit-core"))
+  } finally {
+    delete process.env.KRIYA_EDIT
+  }
+  // Nothing shipped: as before
+  assert.deepEqual(await kriyaSkills({ shipped: () => [] }).list({}), [])
 
   process.env.KRIYA_DEVICE_TOKEN = fake.issueToken()
   let now = 0
@@ -106,8 +119,9 @@ test("signed out: no Kriya skills; Kriya down: the last list stays, marked incom
   const kept = await provider.list({})
   assert.equal(kept.complete, false)
   assert.equal(kept.candidates.length, 2)
-  const cold = await kriyaSkills().list({})
-  assert.deepEqual(cold, { candidates: [], complete: false })
+  // Kriya down before any list: the shipped skills; with none shipped, an empty incomplete list as before
+  assert.ok((await kriyaSkills().list({})).length >= 13)
+  assert.deepEqual(await kriyaSkills({ shipped: () => [] }).list({}), { candidates: [], complete: false })
 })
 
 test("kriya_memory_search returns the agent's notes, unconfirmed ones marked", async () => {

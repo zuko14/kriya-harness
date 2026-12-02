@@ -6,6 +6,7 @@ import { existsSync } from "node:fs"
 import { extname, join, resolve } from "node:path"
 
 import { cartridgeSource, ROLES, selectCartridge } from "../../src/cartridges.js"
+import { pinFor } from "../../src/crew.js"
 import { checkpoint, restoreTree } from "../../src/checkpoints.js"
 import { escalateAfterFromEnv, orchestraFromEnv, sessionOrchestrated, tierFor } from "../../src/orchestra.js"
 import { contractSlices, CONTRACT_NAMES } from "../../src/contracts.js"
@@ -810,6 +811,16 @@ export function apply(ctx) {
   // Harness 2.0 cartridges (--cartridges): one role's guidance per builder, chosen by code
   const cartridgesOn = process.env.KRIYA_CARTRIDGES === "on" && ROLES.length > 0
   const cartridges = cartridgesOn ? cartridgeSource() : undefined
+  // Crew (--crew, on by default): the lead role the person pinned to this project; never set by a model
+  const crewOn = process.env.KRIYA_CREW === "on"
+  const lead = (cwd) => {
+    if (!crewOn || !cwd) return {}
+    try {
+      return { prefer: pinFor(projectRoot(cwd)) }
+    } catch {
+      return {}
+    }
+  }
   // Harness 2.0 gates (--gates): the same runner for kriya_step's builders and a direct
   // kriya_verify, so no path marks a step passed without them; the step's cartridge says which
   const gatesOn = process.env.KRIYA_GATES === "on"
@@ -823,7 +834,7 @@ export function apply(ctx) {
   if (gatesOn)
     host.gates = (exec, cwd) => async (input) => {
       const step = stepOf(cwd, String(exec.agent.id), input.label)
-      const chosen = cartridges && step ? selectCartridge(step, await cartridges.list()) : undefined
+      const chosen = cartridges && step ? selectCartridge(step, await cartridges.list(), lead(cwd)) : undefined
       return runGates({ ...input, step, cartridge: chosen?.cartridge })
     }
   // Harness 2.0 orchestra (--orchestra, Kriya's offer): builders on the worker level, the head after
@@ -846,7 +857,7 @@ export function apply(ctx) {
     const id = String(exec.agent.id)
     const plan = readPlan(cwd, id)
     const label = stepLabel(plan, n)
-    const chosen = cartridges ? selectCartridge(step, await cartridges.list()) : undefined
+    const chosen = cartridges ? selectCartridge(step, await cartridges.list(), lead(cwd)) : undefined
     const notes = (readProgress(projectRoot(cwd), id).runs.findLast((r) => r.step === label)?.gates ?? []).map((g) => g.note && `${g.id}: ${g.note}`).filter(Boolean)
     const changed = (await workTree(cwd).catch(() => undefined))?.changed ?? []
     masks.set(exec.agent, ctx.tools.schemas(exec.agent).map((s) => s.name).filter((name) => !ADVISOR_TOOLS.has(name)))
@@ -921,8 +932,8 @@ export function apply(ctx) {
     ...(process.env.KRIYA_REPO_TOOLS === "on" && { repoTools: true }),
     ...(cartridgesOn && {
       roles: ROLES,
-      async cartridge(step) {
-        const chosen = selectCartridge(step, await cartridges.list())
+      async cartridge(step, cwd) {
+        const chosen = selectCartridge(step, await cartridges.list(), lead(cwd))
         const body = chosen && (await cartridges.body(chosen))
         return body ? { id: chosen.id, version: chosen.version, name: chosen.name, body } : undefined
       },

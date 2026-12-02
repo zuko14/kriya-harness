@@ -1,5 +1,58 @@
 # Kriya Harness release notes
 
+## 2.3.0
+
+- **Added:** **every local model in the model picker.** If Ollama is
+  installed but not running, Kriya Harness starts it. Each installed model
+  that can use tools gets its own "Local · <model>" entry, so you pick one
+  per session with no restart.
+- **Added:** **free local models just work.** With Ollama (or LM Studio)
+  running, Kriya Harness finds it at start in Standalone Mode, no flag needed;
+  it picks a model that can use tools (never one that can't) and, for Ollama,
+  makes `<model>-kriya`, the same model with a 32k window, because Ollama's
+  4,096-token default cut the harness's instructions. Settings → Models lists
+  each installed model (tools, window, in use) and lets you choose one.
+- **Added:** **MCP** (sidebar row and `kriya mcp`): add your own MCP servers,
+  programs on this computer or https addresses, with tools named
+  `mcp__<server>__<tool>`. **Playwright** is a one-click preset (a real,
+  headless, isolated browser; arbitrary-code and file-upload tools are never
+  offered). Read-only tools run; actions ask you first unless you set the
+  server to Allow; Read only mode never runs an action; Full access runs them
+  as it runs the shell. Works without a Kriya account. Off with `--no-my-mcp`.
+- **Fixed:** **`web_search` failed every time**: its only provider (DeepSeek's
+  own search) is off in Kriya Harness. It now uses your own Brave Search or
+  Tavily key, added on the MCP page; without one it tells the agent what you
+  can do.
+- **Added:** **MCP servers that need a key**: a program's keys (as its
+  environment variables) or an address's token (sent as Authorization), kept
+  in `~/.kriya/mcp-secrets.json`, shown only by their last four characters and
+  sent only to that server. **GitHub** (GitHub's own server) is a preset:
+  add it, then paste a personal access token on its card or with
+  `kriya mcp key github` (read hidden, never from the command line).
+- **Changed:** the **Editing Studio is on by default on Macs with Apple
+  silicon**, where it runs (`--no-edit` turns it off). On Windows, Linux and
+  Intel Macs nothing of it loads and there's no row; `kriya edit` says it
+  isn't for this computer yet. Everything else works the same everywhere.
+- **Fixed (Windows):** skills linked with `kriya skills link` (and their
+  automatic repair) now use junctions, which need no administrator rights;
+  the Playwright preset and other `npx` servers start; the Developer tab finds
+  CLIs installed through npm (`.cmd`). CI now runs an install smoke test on
+  Windows.
+- **Changed:** one page design across Projects, Skills, Crew, MCP and
+  Missions: the Fraunces title, sentence-case section names, readable
+  secondary text, wrapping status chips and phone-sized targets.
+- **Added:** **Crew** (sidebar row): the role specialist working on each step
+  of each project, in plain words or "under the hood", and a lead role you
+  can pin per project. On by default; off with `--no-crew`.
+- **Fixed:** with Kriya unreachable or signed out, steps got **no role
+  guidance** and the agent had **none of Kriya's default skills**
+  (`kriya-plan`, `kriya-debug`, `kriya-tdd`, `kriya-verify` …): both now ship
+  inside the package and are used when Kriya serves none.
+- **Fixed:** skills linked from a plugin that updated itself (for example
+  superpowers 6.4.2 → 7.0.2) showed as broken; the links now follow the
+  plugin's new version. The Skills page no longer reports a skill as hidden by
+  itself, and lists real duplicates as a note instead of a problem.
+
 ## 2.2.1
 
 - **Added:** **Standalone Mode for the Editing Studio** — when signed out or

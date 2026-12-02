@@ -152,7 +152,30 @@ export const SWITCHES = [
   // Supabase and Render tools through the person's own CLIs (plugins/providers): reads free,
   // writes approved; the person's per computer, like repo-tools
   ["provider-tools", "KRIYA_PROVIDER_TOOLS", false],
+  // Crew (plugins/crew, Kriya-Tavi docs/kriya-harness/crew/CREW.md): the Crew page, project lead
+  // pins, and the role cartridges on unless the person turned them off. On (owner, 2026-12-02)
+  ["crew", "KRIYA_CREW", true],
+  // Your MCP servers (plugins/my-mcp, plugins/mcp-servers; Kriya-Tavi docs/kriya-harness/MCP_SERVERS.md):
+  // the servers the person adds on this computer, each call under its trust. On (owner, 2026-12-02)
+  ["my-mcp", "KRIYA_MY_MCP", true],
 ]
+
+/** Where the Editing Studio runs (src/edit/runtime/doctor.js SUPPORTED): macOS on Apple silicon. */
+export const EDIT_PLATFORMS = Object.freeze(["darwin-arm64"])
+export const editSupported = (platform = `${process.platform}-${process.arch}`) => EDIT_PLATFORMS.includes(platform)
+
+/**
+ * The Editing Studio is on by default where it runs (owner, 2026-12-02), unless
+ * the person set it themself (`--no-edit`, KRIYA_EDIT=off). Elsewhere (Windows,
+ * Linux, Intel Macs) nothing changes: it stays off, no row, nothing under
+ * src/edit/ loads. Call after switchEnv. @returns whether this turned it on
+ */
+export function editDefault(env = process.env, platform = `${process.platform}-${process.arch}`) {
+  const chosen = new Set((env[SET_BY_PERSON] ?? "").split(",").filter(Boolean))
+  if (chosen.has("edit") || env.KRIYA_EDIT === "on" || !editSupported(platform)) return false
+  env.KRIYA_EDIT = "on"
+  return true
+}
 
 /** Switches the person may turn on or off from the Developer tab, kept per computer in ~/.kriya/switches.json */
 export const SAVED_SWITCHES = Object.freeze(["repo-tools", "provider-tools"])

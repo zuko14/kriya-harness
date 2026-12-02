@@ -9,7 +9,9 @@ import { CLIENT_VERSION } from "./paths.js"
 // over lib/agent/episodes.ts canonical), so a device and Kriya agree on drift.
 // A minimal Streamable HTTP client: https only (http only to this machine),
 // no redirects followed, and no credential of any kind sent: no
-// Authorization, no cookie, never the device's Kriya token.
+// Authorization, no cookie, never the device's Kriya token. The one
+// exception is `bearer`, passed only for a server the person added with
+// their own token (src/my-mcp.js), never for a registry server.
 
 const PINNED = ["name", "title", "description", "inputSchema", "outputSchema", "annotations"]
 
@@ -67,13 +69,15 @@ export function serverUrl(text) {
 const PROTOCOL = "2025-06-18"
 
 /** One server's session: initialize, list, call. `fetchImpl` for tests. */
-export function mcpSession(address, { fetchImpl = fetch, timeoutMs = 30_000 } = {}) {
+export function mcpSession(address, { fetchImpl = fetch, timeoutMs = 30_000, bearer } = {}) {
   const url = serverUrl(address)
   let session
   let id = 0
   const post = async (body, signal) => {
     const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": PROTOCOL }
     if (session) headers["mcp-session-id"] = session
+    // Only for a server the person added with its token (src/my-mcp.js); the owner's registry never has one
+    if (bearer) headers.authorization = `Bearer ${bearer}`
     const response = await fetchImpl(url, { method: "POST", headers, body: JSON.stringify(body), redirect: "error", signal: signal ?? AbortSignal.timeout(timeoutMs) })
     const next = response.headers.get("mcp-session-id")
     if (next) session = next
@@ -82,6 +86,8 @@ export function mcpSession(address, { fetchImpl = fetch, timeoutMs = 30_000 } = 
   async function request(method, params, signal) {
     const want = ++id
     const response = await post({ jsonrpc: "2.0", id: want, method, params }, signal)
+    if ((response.status === 401 || response.status === 403) && bearer) throw new McpError(`The server refused the token (${response.status}): check or replace it on the MCP page.`)
+    if (response.status === 401 && !bearer) throw new McpError("The server needs a token (401). Remove it and add it again with \"It needs a token\" ticked, then paste the token.")
     if (!response.ok) throw new McpError(`The server answered ${response.status}.`)
     const type = response.headers.get("content-type") ?? ""
     let message

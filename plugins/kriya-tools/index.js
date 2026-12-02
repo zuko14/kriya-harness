@@ -1,6 +1,11 @@
+import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+
 import { defineTool } from "@deepseek-ai/dsh-tools"
 
 import { call, deviceFromEnv } from "../../src/api.js"
+import { PACKAGE_ROOT } from "../../src/paths.js"
 import { switchProvider } from "../../src/skill-switches.js"
 
 // Kriya's skills and memory inside DeepSeek Harness (H7, HD-10):
@@ -24,8 +29,32 @@ const LIST_TTL = 60_000
 const RANK = 100
 const SIGNED_OUT = "Kriya Harness is signed out; run kriya login to use Kriya's memory."
 
-/** @param {{ now?: () => number }} [options] */
-export function kriyaSkills({ now = Date.now } = {}) {
+/**
+ * Kriya's default skills shipped in this package (kriya-skills/index.json,
+ * copied from Kriya by scripts/sync-cartridges.js): what the agent gets when
+ * Kriya serves none (signed out, unreachable, Standalone Mode). The Editing
+ * Studio's only with KRIYA_EDIT on, as Kriya serves them only with
+ * editing.skills. A body that doesn't match its sha256 is dropped. Read once.
+ */
+export const shippedSkills = (() => {
+  let items
+  return (env = process.env) => {
+    if (!items) {
+      try {
+        const file = JSON.parse(readFileSync(join(PACKAGE_ROOT, "kriya-skills", "index.json"), "utf8"))
+        items = (file?.kind === "kriya-skills" ? file.items : []).filter(
+          (s) => typeof s?.body === "string" && /^kriya-[a-z0-9-]+$/.test(s.id) && createHash("sha256").update(s.body).digest("hex") === s.sha256
+        )
+      } catch {
+        items = []
+      }
+    }
+    return items.filter((s) => !s.editing || env.KRIYA_EDIT === "on")
+  }
+})()
+
+/** @param {{ now?: () => number, shipped?: () => any[] }} [options] */
+export function kriyaSkills({ now = Date.now, shipped = shippedSkills } = {}) {
   let cached = null
   const bodies = new Map()
 
@@ -40,12 +69,19 @@ export function kriyaSkills({ now = Date.now } = {}) {
     rank: RANK,
     locator: { id: skill.id, version: skill.version },
   })
+  // The shipped copy, marked so `get` reads it from the package, never from Kriya
+  const fromPackage = () =>
+    shipped().map((s) => {
+      const c = candidate({ id: s.id, name: s.name, version: s.version, description: s.description, activation: { keywords: s.keywords } })
+      return { ...c, locator: { ...c.locator, shipped: true } }
+    })
 
   return {
     name: "kriya",
     async list({ signal } = {}) {
       const device = deviceFromEnv()
-      if (!device) return []
+      // Standalone or signed out: the skills shipped with Kriya Harness
+      if (!device) return fromPackage()
       if (cached && now() - cached.at < LIST_TTL) return cached.candidates
       try {
         const response = await call(device.url, "GET", "/skills", {
@@ -61,15 +97,18 @@ export function kriyaSkills({ now = Date.now } = {}) {
         cached.at = now()
         return cached.candidates
       } catch {
-        // Kriya unreachable: the last list stays, and DSH keeps its last good catalog
-        return { candidates: cached?.candidates ?? [], complete: false }
+        // Kriya unreachable: the last list stays, and DSH keeps its last good catalog; none yet: the shipped skills
+        if (cached) return { candidates: cached.candidates, complete: false }
+        const own = fromPackage()
+        return own.length ? own : { candidates: [], complete: false }
       }
     },
     async get(found, { signal } = {}) {
       const device = deviceFromEnv()
       const { id, version } = found.locator
       const key = `${id}@${version}`
-      if (!bodies.has(key)) {
+      if (found.locator.shipped) bodies.set(key, shipped().find((s) => s.id === id && s.version === version)?.body)
+      if (!bodies.has(key) || bodies.get(key) === undefined) {
         if (!device) return undefined
         try {
           const response = await call(device.url, "GET", `/skills/${id}/${version}`, {

@@ -242,6 +242,24 @@ or the project) and only through the browser you signed in with: its routes
 sit behind DeepSeek Harness's sign-in cookie and its same-origin checks. Their names and descriptions
 go to the model with every request.
 
+## MCP servers you add
+
+An MCP server you add (the MCP page, or `kriya mcp add`) runs on this
+machine with your permissions, like any program you start. Add only servers
+you trust. Kriya Harness passes a server none of its own variables and no
+variable whose name looks secret except the keys you gave that server, marks
+everything it returns as untrusted content, and runs a tool that isn't marked
+read-only only when you approve it, when you set that server to Allow, or in
+Full access. Read only mode never runs one. A key or token you give a server stays in
+`~/.kriya/mcp-secrets.json`, readable only by you, is never shown again (only
+its last four characters) and goes only to that server. The Playwright preset is headless
+and isolated (none of your browser's cookies or logins) and never offers its
+arbitrary-code or file-upload tools. Turn all of it off with `--no-my-mcp`.
+
+A web search key you add (Brave Search or Tavily) stays in
+`~/.kriya/web-search.json`, readable only by you, and is sent only to that
+provider.
+
 ## What leaves this machine
 
 - **Model calls.** Your prompts, the files and command output the agent

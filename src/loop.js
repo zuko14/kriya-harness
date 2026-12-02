@@ -379,7 +379,7 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
   const base = start
   const briefing = (await guard?.briefing?.(plan.steps[n - 1])) ?? []
   // Harness 2.0: one cartridge for every attempt of this step (undefined: the prompt as before)
-  const cartridge = cartridgeFor ? await cartridgeFor(plan.steps[n - 1]).catch(() => undefined) : undefined
+  const cartridge = cartridgeFor ? await cartridgeFor(plan.steps[n - 1], cwd).catch(() => undefined) : undefined
   const slices = slicesFor && plan.steps[n - 1].contracts?.length ? slicesFor(plan.steps[n - 1]) : ""
   let broken = 0
   // Harness 2.0 orchestra: the failure before `previous`, whether a head-level builder already

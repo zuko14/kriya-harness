@@ -46,10 +46,13 @@ test("list and read: what the catalog holds, linked or yours, never a path from 
   const { get, plugin } = setup()
   const list = await get(ROUTES.list)
   assert.equal(list.status, 200)
-  assert.deepEqual(list.body.skills.map((s) => [s.name, s.linked, s.editable, s.canCopy]), [
+  assert.deepEqual(list.body.skills.filter((s) => s.source !== "kriya").map((s) => [s.name, s.linked, s.editable, s.canCopy]), [
     ["linked-one", true, false, true],
     ["my-own", false, true, false],
   ])
+  // Signed out: Kriya's default skills shipped with the harness, read-only
+  const kriya = list.body.skills.filter((s) => s.source === "kriya")
+  assert.ok(kriya.length >= 13 && kriya.every((s) => s.where === "Kriya default skills" && !s.editable && s.name.startsWith("kriya-") && !s.name.startsWith("kriya-edit-")))
   assert.ok(list.body.catalogTokens > 0)
   const read = await get(ROUTES.read, "?name=my-own")
   assert.equal(read.status, 200)

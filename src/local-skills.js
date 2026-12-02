@@ -5,9 +5,11 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -43,12 +45,60 @@ export const SKILL_ROOTS = {
 /** Above this many catalog characters, `kriya skills` warns about the cost. */
 export const HEAVY_CATALOG = 40_000
 
+// Windows: a directory symlink needs administrator rights or Developer Mode; a junction doesn't
+const LINK_TYPE = process.platform === "win32" ? "junction" : "dir"
+
 const isLink = (path) => {
   try {
     return lstatSync(path).isSymbolicLink()
   } catch {
     return false
   }
+}
+
+// A plugin cache pins each version in its own folder
+// (…/plugins/cache/<marketplace>/<plugin>/<version>/<path>): an update
+// deletes the old folder and every link into it breaks.
+const VERSIONED = /^(.*[\\/]plugins[\\/]cache[\\/][^\\/]+[\\/][^\\/]+)[\\/]([^\\/]+)[\\/](.+)$/
+
+/**
+ * Re-points links in ~/.kriya/skills whose plugin moved to a new version to
+ * the newest version that still has the same skill. Anything else (a folder
+ * of yours, a link that works, a source that is really gone) is left alone.
+ * @returns {string[]} the names re-pointed
+ */
+export function relinkMovedSkills() {
+  const dir = skillsDir()
+  if (!existsSync(dir)) return []
+  const fixed = []
+  for (const name of readdirSync(dir)) {
+    const at = join(dir, name)
+    if (!isLink(at) || existsSync(at)) continue
+    const match = VERSIONED.exec(resolve(dir, readlinkSync(at)))
+    if (!match) continue
+    const [, plugin, gone, rest] = match
+    let versions
+    try {
+      versions = readdirSync(plugin).filter((v) => v !== gone && existsSync(join(plugin, v, rest, "SKILL.md")))
+    } catch {
+      continue
+    }
+    if (!versions.length) continue
+    const newest = versions
+      .map((v) => ({ v, t: statSync(join(plugin, v)).mtimeMs }))
+      .sort((a, b) => b.t - a.t)[0].v
+    // Swap the link in one rename so the agent never sees it missing; one link that can't be swapped never stops the others
+    const temp = join(dir, `.${name}.kriya-relink`)
+    try {
+      rmSync(temp, { force: true })
+      symlinkSync(join(plugin, newest, rest), temp, LINK_TYPE)
+      renameSync(temp, at)
+      fixed.push(name)
+    } catch {
+      rmSync(temp, { force: true })
+    }
+  }
+  return fixed
 }
 
 /**
@@ -60,6 +110,7 @@ const isLink = (path) => {
  * @param {{ agentsHome?: string }} [roots]
  */
 export async function visibleSkills(cwd, roots = {}) {
+  relinkMovedSkills()
   const { FileSystemSkillProvider } = await import(require.resolve("@deepseek-ai/dsh-skill-filesystem"))
   const warnings = []
   const note = (...args) => warnings.push(args.map(String).join(" "))
@@ -74,7 +125,13 @@ export async function visibleSkills(cwd, roots = {}) {
   const found = [...(await provider.list({ cwd }))].sort((a, b) => a.rank - b.rank)
   const skills = []
   const shadowed = []
-  for (const skill of found) (skills.some((s) => s.name === skill.name) ? shadowed : skills).push(skill)
+  const real = (skill) => safeRealpath(skill.locator?.path ?? "") ?? skill.locator?.path
+  for (const skill of found) {
+    const winner = skills.find((s) => s.name === skill.name)
+    if (!winner) skills.push(skill)
+    // The same file seen from two roots (a project at ~ makes ~/.agents/skills both) is one skill, not a copy
+    else if (real(winner) !== real(skill)) shadowed.push(skill)
+  }
   // Turned off (src/skill-switches.js): listed, but out of the catalog
   const off = offFor(cwd)
   const chars = (s) => s.name.length + Math.min(s.description.replace(/\s+/g, " ").trim().length, CATALOG_DESCRIPTION)
@@ -86,7 +143,10 @@ export async function visibleSkills(cwd, roots = {}) {
   const broken = existsSync(dir)
     ? readdirSync(dir).filter((name) => isLink(join(dir, name)) && !existsSync(join(dir, name)))
     : []
-  return { skills, shadowed, catalogChars, offChars, off, broken, warnings }
+  // DSH's "failed to follow symbolic link" for those says the same thing again
+  const said = broken.map((name) => join(dir, name))
+  const rest = warnings.filter((w) => !(/symbolic link/.test(w) && said.some((path) => w.includes(`${path} `))))
+  return { skills, shadowed, catalogChars, offChars, off, broken, warnings: rest }
 }
 
 export class SkillsError extends Error {}
@@ -117,7 +177,7 @@ export function linkSkills(folder, only) {
       kept.push(name)
       continue
     }
-    symlinkSync(join(from, name), at, "dir")
+    symlinkSync(join(from, name), at, LINK_TYPE)
     linked.push(name)
   }
   return { linked, kept }
@@ -184,7 +244,7 @@ export async function skillsPage(cwd, roots = {}) {
   const seen = await visibleSkills(cwd, roots)
   return {
     skills: seen.skills.map((s) => describe(s, seen.off)),
-    shadowed: seen.shadowed.map((s) => describe(s, seen.off)),
+    shadowed: seen.shadowed.map((s) => ({ ...describe(s, seen.off), usedFrom: describe(seen.skills.find((w) => w.name === s.name) ?? s).where })),
     broken: seen.broken,
     warnings: seen.warnings,
     catalogChars: seen.catalogChars,

@@ -1,6 +1,6 @@
 {
   "name": "@kriya-ai/harness",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "description": "Kriya Harness (beta): a Kriya agent on your machine, built on DeepSeek Harness",
   "publishConfig": {
     "access": "public"
@@ -19,6 +19,8 @@
     "bundle/",
     "plugins/",
     "contract/",
+    "cartridges/",
+    "kriya-skills/",
     "studio/dist/",
     "install.sh",
     "SAFETY.md",
@@ -45,7 +47,8 @@
     "release:check": "npm run check:pins && npm run check:seams && node scripts/notices.js --check --strict",
     "sbom": "npm sbom --sbom-format cyclonedx --omit dev --package-lock-only",
     "build:brand": "node scripts/build-brand.js",
-    "check:brand": "node scripts/build-brand.js --check"
+    "check:brand": "node scripts/build-brand.js --check",
+    "smoke": "node scripts/smoke.js"
   },
   "dependencies": {
     "@deepseek-ai/dsh": "0.2.1-rc.5",

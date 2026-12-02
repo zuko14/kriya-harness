@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 
-import { HEAVY_CATALOG, linkSkills, skillsDir, unlinkSkill, visibleSkills } from "../src/local-skills.js"
+import { HEAVY_CATALOG, linkSkills, relinkMovedSkills, skillsDir, unlinkSkill, visibleSkills } from "../src/local-skills.js"
 import { freshHome, ROOT } from "./helpers.js"
 
 // `kriya skills`: SKILL.md skills read by DSH's own provider (the same one
@@ -94,4 +94,24 @@ test("kriya skills prints each skill, where it comes from, and the catalog cost"
   assert.match(run(["skills", "link", big]).stdout, /That's a lot for every request/)
   assert.equal(run(["skills", "unlink", "../x"]).status, 1)
   assert.match(run(["skills", "frob"]).stdout, /Unknown skills command frob/)
+})
+
+test("a link into a plugin version that updated follows the plugin; a gone source stays broken", async () => {
+  freshHome()
+  const agentsHome = temp("kriya-agents-")
+  const project = temp("kriya-project-")
+  const plugin = join(temp("kriya-claude-"), "plugins", "cache", "market", "superpowers")
+  skill(join(plugin, "1.0.0-aaa", "skills"), "alpha-skill")
+  skill(join(plugin, "1.0.0-aaa", "skills"), "gone-skill")
+  linkSkills(join(plugin, "1.0.0-aaa", "skills"))
+  // The update: a new version folder, the old one deleted, one skill dropped
+  skill(join(plugin, "2.0.0-bbb", "skills"), "alpha-skill", "The new version.")
+  rmSync(join(plugin, "1.0.0-aaa"), { recursive: true })
+
+  const seen = await visibleSkills(project, { agentsHome })
+  assert.equal(seen.skills.find((s) => s.name === "alpha-skill").description, "The new version.")
+  assert.deepEqual(seen.broken, ["gone-skill"])
+  // Shown once, as broken, not again as DSH's symlink warning
+  assert.ok(!seen.warnings.some((w) => /gone-skill/.test(w)), seen.warnings.join("\n"))
+  assert.deepEqual(relinkMovedSkills(), [])
 })

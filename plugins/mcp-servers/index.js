@@ -1,0 +1,99 @@
+import { addServer, keyStatus, PRESETS, readServers, removeServer, ServersError, setServerKey, updateServer } from "../../src/my-mcp.js"
+import { clearSearchKey, saveSearchKey, SEARCH_PROVIDERS, SearchError, searchStatus } from "../../src/web-search.js"
+import { serverStatus, syncServers } from "../my-mcp/index.js"
+
+// The MCP page, node half (Kriya-Tavi docs/kriya-harness/MCP_SERVERS.md):
+// routes inside Connection's fence, as plugins/skills. Every write is the
+// person's click; none is an agent tool. A change starts or stops servers
+// right away (plugins/my-mcp syncServers) without waiting for them.
+
+export const name = "kriya-mcp-servers"
+export const inject = ["connection"]
+
+export const ROUTES = { list: "/api/kriya.mcp.servers", add: "/api/kriya.mcp.add", update: "/api/kriya.mcp.update", remove: "/api/kriya.mcp.remove", searchKey: "/api/kriya.search.key", searchClear: "/api/kriya.search.clear", serverKey: "/api/kriya.mcp.key" }
+
+const json = async (request) => {
+  if (!/^application\/json\b/i.test(request.headers.get("content-type") ?? "")) throw new ServersError("Send JSON.")
+  const body = await request.json().catch(() => null)
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new ServersError("Send a JSON object.")
+  return body
+}
+
+/** @param {{ home?: string, sync?: () => Promise<void>, status?: () => any[] }} [host] */
+export function handlers(host = {}) {
+  const sync = host.sync ?? (() => syncServers())
+  const status = host.status ?? (() => serverStatus(host.home))
+  const changed = () => {
+    // Started in the background: a first npx download can take a minute
+    Promise.resolve(sync()).catch(() => {})
+    return list()
+  }
+  function list() {
+    const live = new Map(status().map((s) => [s.id, s]))
+    // Keys: names, whether set and the last four characters; never a value
+    const servers = readServers(host.home).map((s) => ({ ...s, keys: keyStatus(s, host.home), keysHelp: PRESETS[s.preset]?.keys ?? null, status: live.get(s.id) ?? { state: s.enabled ? "waiting" : "off", tools: 0, error: null, names: [] } }))
+    return {
+      servers,
+      presets: Object.values(PRESETS).map((p) => ({ id: p.id, name: p.name, about: p.about, needsKey: Boolean(p.bearer || p.env?.length), added: servers.some((s) => s.id === p.id) })),
+      // Web search: the provider and the key's last four characters, never the key
+      search: searchStatus(host.home),
+      searchProviders: Object.values(SEARCH_PROVIDERS),
+    }
+  }
+  return {
+    list: async () => list(),
+    add: async (request) => {
+      const body = await json(request)
+      addServer(body.preset !== undefined ? { preset: body.preset, trust: body.trust } : body, host.home)
+      return changed()
+    },
+    update: async (request) => {
+      const body = await json(request)
+      updateServer(String(body.id ?? ""), { ...(body.enabled !== undefined && { enabled: body.enabled }), ...(body.trust !== undefined && { trust: body.trust }) }, host.home)
+      return changed()
+    },
+    serverKey: async (request) => {
+      const body = await json(request)
+      setServerKey(String(body.id ?? ""), String(body.name ?? ""), body.value ?? "", host.home)
+      return changed()
+    },
+    searchKey: async (request) => {
+      const body = await json(request)
+      saveSearchKey(body.provider, body.key, host.home)
+      return list()
+    },
+    searchClear: async () => {
+      clearSearchKey(host.home)
+      return list()
+    },
+    remove: async (request) => {
+      removeServer(String((await json(request)).id ?? ""), host.home)
+      return changed()
+    },
+  }
+}
+
+const reply = (body, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } })
+
+export async function answer(route, request, log = () => {}) {
+  try {
+    return reply(await route(request))
+  } catch (error) {
+    if (error instanceof ServersError || error instanceof SearchError) return reply({ error: error.message }, 400)
+    log(error)
+    return reply({ error: "Kriya couldn't do that; see the terminal for details." }, 500)
+  }
+}
+
+export function apply(ctx) {
+  const routes = handlers()
+  const log = (error) => ctx.logger("kriya-mcp-servers").warn(error)
+  const register = (path, method, route) => ctx.effect(() => ctx.connection.fetch.register({ path, methods: [method], requestBody: "buffered", fetch: (request) => answer(route, request, log) }))
+  register(ROUTES.list, "GET", routes.list)
+  register(ROUTES.add, "POST", routes.add)
+  register(ROUTES.update, "POST", routes.update)
+  register(ROUTES.remove, "POST", routes.remove)
+  register(ROUTES.serverKey, "POST", routes.serverKey)
+  register(ROUTES.searchKey, "POST", routes.searchKey)
+  register(ROUTES.searchClear, "POST", routes.searchClear)
+}

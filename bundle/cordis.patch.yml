@@ -34,7 +34,9 @@
         # the head's limits and images; the relay sends it to Kriya as the head tier
         # S-1: with --local-model and the owner's harness.localModels, a "Local ·
         # <model>" entry last (KRIYA_LOCAL_MODEL_ID, set by the launcher only when
-        # it found the server); the relay sends its requests to that server
+        # it found the server); the relay sends its requests to that server.
+        # Then every other tool-capable model on that server (KRIYA_LOCAL_MODELS:
+        # ids local-2…local-12, each sized by the launcher), routed the same way
         models: !!js >-
           ((names, limits) => [...(process.env.KRIYA_ORCHESTRA_PICK && process.env.KRIYA_ORCHESTRA_HEAD ? [[process.env.KRIYA_ORCHESTRA_PICK, process.env.KRIYA_ORCHESTRA_NAME || 'Orchestration', process.env.KRIYA_ORCHESTRA_HEAD]] : []),
           ...[['balanced', 'Kriya balanced'], ['budget', 'Kriya budget'], ['escalation', 'Kriya escalation']]
@@ -45,6 +47,9 @@
           ...(limits[tier] ? { contextWindow: limits[tier].contextWindow, maxTokens: limits[tier].maxTokens } : {}) }))
           .concat(process.env.KRIYA_LOCAL_MODEL_ID ? [{ id: 'local', name: process.env.KRIYA_LOCAL_MODEL_LABEL || 'Local model',
           contextWindow: Math.min(1048576, Math.max(16384, Math.floor(Number(process.env.KRIYA_LOCAL_CONTEXT)) || 32768)), maxTokens: 8192 }] : [])
+          .concat(process.env.KRIYA_LOCAL_MODEL_ID ? (() => { try { return JSON.parse(process.env.KRIYA_LOCAL_MODELS || '[]') } catch { return [] } })()
+          .filter((m) => m && typeof m.id === 'string' && /^local-\d{1,2}$/.test(m.id)).map((m) => ({ id: m.id, name: String(m.name || m.id).slice(0, 80),
+          contextWindow: Math.min(1048576, Math.max(16384, Math.floor(Number(m.contextWindow)) || 32768)), maxTokens: 8192 })) : [])
           .concat((() => { try { return JSON.parse(process.env.KRIYA_OWN_MODELS || '[]') } catch { return [] } })()
           .filter((m) => m && typeof m.id === 'string' && limits[m.id]).map((m) => ({ id: m.id, name: String(m.name || m.id), contextWindow: limits[m.id].contextWindow, maxTokens: limits[m.id].maxTokens }))))
           ((() => { try { return JSON.parse(process.env.KRIYA_MODEL_NAMES || '{}') } catch { return {} } })(),
@@ -66,6 +71,9 @@
       .flatMap(([model, l]) => [model, ...(process.env.KRIYA_ORCHESTRA_PICK && process.env.KRIYA_ORCHESTRA_HEAD === model ? [process.env.KRIYA_ORCHESTRA_PICK] : [])]
       .map((id) => ({ provider: 'kriya', model: id, headroomTokens: l.headroomTokens })))
       .concat(process.env.KRIYA_LOCAL_MODEL_ID ? [{ provider: 'kriya', model: 'local', headroomTokens: Math.floor(Math.min(1048576, Math.max(16384, Math.floor(Number(process.env.KRIYA_LOCAL_CONTEXT)) || 32768)) / 4) }] : [])
+      .concat(process.env.KRIYA_LOCAL_MODEL_ID ? (() => { try { return JSON.parse(process.env.KRIYA_LOCAL_MODELS || '[]') } catch { return [] } })()
+      .filter((m) => m && typeof m.id === 'string' && /^local-\d{1,2}$/.test(m.id))
+      .map((m) => ({ provider: 'kriya', model: m.id, headroomTokens: Math.floor(Math.min(1048576, Math.max(16384, Math.floor(Number(m.contextWindow)) || 32768)) / 4) })) : [])
 
 # The starting tier: balanced, or the best tier the plan allows, chosen by
 # the launcher from GET /models (src/launch.js startTier)
@@ -94,6 +102,17 @@
   disabled: true
 - id: web-deepseek-api
   disabled: true
+# web_search through the person's own Brave Search or Tavily key
+# (plugins/web-search, Kriya-Tavi docs/kriya-harness/MCP_SERVERS.md §4): with
+# DeepSeek's search off, ctx.web had no usable search provider and every
+# web_search failed. Pinned, so selection never depends on what else loads
+- id: web
+  config:
+    searchProvider: kriya-search
+    fetchProvider: http
+- insert:
+    - id: kriya-web-search
+      name: '@kriya-ai/harness-web-search'
 # The session-log field rides only official DeepSeek API requests (above,
 # disabled); off outright, with its "Help improve DeepSeek models" switch in
 # the Web UI's Settings → General
@@ -280,6 +299,33 @@
     - id: kriya-runstrip
       name: '@kriya-ai/harness-runstrip'
       disabled: !!js process.env.KRIYA_RUNSTRIP !== 'on' || ctx.get('profileContext')?.name !== 'kriya'
+
+# Crew (plugins/crew, Kriya-Tavi docs/kriya-harness/crew/CREW.md): a "Crew"
+# row in the sidebar and its page: the role cartridges at work on each
+# project, read from the loop's ledger, and the project's lead pin (the
+# person's click only). On by default (owner, 2026-12-02); off with --no-crew
+# (KRIYA_CREW=off): no row, route or DOM. Web UI only
+- insert:
+    - id: kriya-crew
+      name: '@kriya-ai/harness-crew'
+      disabled: !!js process.env.KRIYA_CREW !== 'on' || ctx.get('profileContext')?.name !== 'kriya'
+
+# Your MCP servers (plugins/my-mcp, Kriya-Tavi docs/kriya-harness/MCP_SERVERS.md):
+# the servers the person added in ~/.kriya/mcp-servers.json, in every profile,
+# each call under the server's trust (read-only tools run; Read only mode
+# refuses actions; "ask" asks first). Nothing here talks to Kriya, so it works
+# in Standalone Mode. On by default (owner, 2026-12-02); off with --no-my-mcp
+- insert:
+    - id: kriya-my-mcp
+      name: '@kriya-ai/harness-my-mcp'
+      disabled: !!js process.env.KRIYA_MY_MCP !== 'on' || process.env.KRIYA_MINIMAL === 'on'
+
+# The MCP page (plugins/mcp-servers): add, check, trust and remove those
+# servers, on routes inside Connection's fence. Web UI only
+- insert:
+    - id: kriya-mcp-servers
+      name: '@kriya-ai/harness-mcp-servers'
+      disabled: !!js process.env.KRIYA_MY_MCP !== 'on' || ctx.get('profileContext')?.name !== 'kriya'
 
 # Harness upgrade U6: KriyaBench's tool-minimal control arm (arm B0,
 # BENCHMARK_PLAN.md): the same sandbox, gateway, model and prompt, with only

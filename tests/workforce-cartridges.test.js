@@ -190,10 +190,17 @@ test("WT-SK-04: Kriya's skill source keeps cartridges out of the model's catalog
   }
 })
 
-test("WT-SK-05: signed out, there are no cartridges and nothing is sent", async () => {
+test("WT-SK-05: signed out, nothing is sent and builders get the cartridges shipped with the harness (Crew, 2026-12-02)", async () => {
   const source = cartridgeSource({ device: () => null, request: () => assert.fail("no request when signed out") })
-  assert.deepEqual(await source.list(), [])
-  assert.equal(await source.body({ id: "kriya-role-database", version: "1.0.0" }), undefined)
+  const listed = await source.list()
+  assert.deepEqual(listed.map((c) => c.cartridge.role).sort(), [...ROLES].sort())
+  assert.match(await source.body(listed.find((c) => c.id === "kriya-role-database")), /^# /)
+  // A served cartridge Kriya can't send: the shipped copy of the same id and version, else nothing
+  const shipped = listed.find((c) => c.id === "kriya-role-database")
+  assert.equal(await source.body({ id: shipped.id, version: shipped.version }), shipped.body)
+  assert.equal(await source.body({ id: "kriya-role-database", version: "0.0.1" }), undefined)
+  // Nothing shipped: as before, none
+  assert.deepEqual(await cartridgeSource({ device: () => null, bundled: () => [] }).list(), [])
 })
 
 test("WT-CAR-10: the bench's candidate file replaces one cartridge's text only with KRIYA_BENCH=on (OR-20)", async () => {

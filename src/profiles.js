@@ -62,6 +62,10 @@ export const LINKED = {
   "@kriya-ai/harness-mcp": join(PACKAGE_ROOT, "plugins", "mcp"),
   "@kriya-ai/harness-deploy": join(PACKAGE_ROOT, "plugins", "deploy"),
   "@kriya-ai/harness-runstrip": join(PACKAGE_ROOT, "plugins", "runstrip"),
+  "@kriya-ai/harness-crew": join(PACKAGE_ROOT, "plugins", "crew"),
+  "@kriya-ai/harness-my-mcp": join(PACKAGE_ROOT, "plugins", "my-mcp"),
+  "@kriya-ai/harness-mcp-servers": join(PACKAGE_ROOT, "plugins", "mcp-servers"),
+  "@kriya-ai/harness-web-search": join(PACKAGE_ROOT, "plugins", "web-search"),
   "@kriya-ai/harness-anchor": join(PACKAGE_ROOT, "plugins", "anchor"),
   "@kriya-ai/harness-edit": join(PACKAGE_ROOT, "plugins", "edit"),
 }

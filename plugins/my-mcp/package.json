@@ -1,0 +1,13 @@
+{
+  "name": "@kriya-ai/harness-my-mcp",
+  "description": "Your MCP servers in Kriya Harness: local programs or https services you add, Playwright as a preset, each call under your trust setting",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "license": "UNLICENSED"
+}

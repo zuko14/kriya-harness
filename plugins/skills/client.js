@@ -41,15 +41,15 @@ window.__ModuleLoader__.load({
     const CSS = `
 .kh-sk { display: flex; flex-direction: column; height: 100%; min-height: 0; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); font-size: 14px; }
 .kh-sk-head { padding: 28px 32px 16px; display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: flex-end; justify-content: space-between; border-bottom: 1px solid var(--dsw-alias-border-l2); }
-.kh-sk-title { font-size: 24px; font-weight: 600; margin: 0 0 4px; }
-.kh-sk-sub { margin: 0; max-width: 62ch; color: var(--dsw-alias-label-secondary); line-height: 1.5; }
+.kh-sk-title { margin: 0 0 8px; font-family: var(--dsw-font-family-brand); font-size: 30px; line-height: 36px; font-weight: 420; font-variation-settings: "opsz" 72, "SOFT" 80; letter-spacing: -0.016em; text-wrap: balance; }
+.kh-sk-sub { margin: 0; max-width: 62ch; color: var(--dsw-alias-label-secondary); line-height: 1.55; text-wrap: pretty; }
 .kh-sk-meter { font-size: 12.5px; color: var(--dsw-alias-label-tertiary); margin-top: 6px; }
 .kh-sk-meter.heavy { color: var(--dsw-alias-state-warn-primary); }
 .kh-sk-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(260px, 380px) 1fr; }
 .kh-sk-list { min-height: 0; overflow: auto; border-right: 1px solid var(--dsw-alias-border-l2); padding: 12px; }
 .kh-sk-detail { min-height: 0; overflow: auto; padding: 20px 28px 28px; display: flex; flex-direction: column; gap: 12px; }
 .kh-sk-search { width: 100%; box-sizing: border-box; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l3); background: var(--dsw-alias-bg-layer-1); color: inherit; font: inherit; margin-bottom: 8px; }
-.kh-sk-group { font-size: 11.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--dsw-alias-label-tertiary); margin: 14px 8px 6px; }
+.kh-sk-group { font-size: 13px; line-height: 20px; font-weight: 600; color: var(--dsw-alias-label-secondary); margin: 18px 8px 6px; }
 .kh-sk-item { display: flex; align-items: center; gap: 4px; border-radius: 10px; }
 .kh-sk-item.off .kh-sk-name, .kh-sk-item.off .kh-sk-desc { opacity: 0.55; }
 .kh-sk-switch { flex: none; width: 44px; height: 44px; display: grid; place-items: center; border: 0; background: transparent; cursor: pointer; border-radius: 10px; padding: 0; }
@@ -67,6 +67,7 @@ window.__ModuleLoader__.load({
 .kh-sk-filter { display: flex; gap: 6px; margin: 0 0 6px; }
 .kh-sk-filter button { min-height: 32px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l3); background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12.5px; cursor: pointer; }
 .kh-sk-filter button[aria-pressed="true"] { background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); }
+@media (max-width: 767px), (pointer: coarse) { .kh-sk-search { min-height: 44px; } .kh-sk-filter button { min-height: 44px; min-width: 44px; padding: 0 14px; } }
 .kh-sk-row { display: block; flex: 1; min-width: 0; width: 100%; text-align: left; border: 0; background: transparent; color: inherit; font: inherit; padding: 9px 10px; border-radius: 10px; cursor: pointer; min-height: 44px; }
 .kh-sk-row:hover { background: var(--dsw-specific-sidebar-nav-item-hover, var(--dsw-alias-bg-layer-1)); }
 .kh-sk-row[aria-current="true"] { background: var(--dsw-specific-sidebar-nav-item-active, var(--dsw-alias-bg-layer-2)); }
@@ -88,6 +89,8 @@ window.__ModuleLoader__.load({
 .kh-sk-error { color: var(--dsw-alias-state-error-primary); font-size: 13px; }
 .kh-sk-note { color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 1.5; }
 .kh-sk-problem { color: var(--dsw-alias-state-warn-primary); font-size: 12.5px; padding: 4px 10px; line-height: 1.45; }
+.kh-sk-dup { color: var(--dsw-alias-label-tertiary); font-size: 12.5px; padding: 4px 10px; line-height: 1.45; }
+.kh-sk-dups > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; }
 .kh-sk-empty { color: var(--dsw-alias-label-tertiary); padding: 24px 10px; line-height: 1.5; }
 @media (max-width: 760px) {
   .kh-sk-head { padding: 20px 16px 12px; }
@@ -319,8 +322,9 @@ window.__ModuleLoader__.load({
         [
           ...page.broken.map((name) => `${name}: broken link, its folder is gone`),
           ...page.warnings.map((w) => `Not loaded: ${w}`),
-          ...page.shadowed.map((s) => `${s.name} in ${s.where} is hidden by a skill with the same name`),
         ].map((text, i) => h("div", { key: `p${i}`, className: "kh-sk-problem" }, text))
+      // Two copies of one skill: not a fault, the first root wins (src/local-skills.js); shown as a note
+      const duplicates = page && page.shadowed.map((s, i) => h("div", { key: `d${i}`, className: "kh-sk-dup" }, `${s.name}: the copy in ${s.where} is not used (${s.usedFrom ? `the one in ${s.usedFrom} is` : "another copy is"})`))
 
       const list = h(
         "nav",
@@ -384,7 +388,8 @@ window.__ModuleLoader__.load({
             )
           )
         ),
-        problems && problems.length > 0 && h("div", null, h("div", { className: "kh-sk-group" }, "Needs attention"), ...problems)
+        problems && problems.length > 0 && h("div", null, h("div", { className: "kh-sk-group" }, "Needs attention"), ...problems),
+        duplicates && duplicates.length > 0 && h("details", { className: "kh-sk-dups" }, h("summary", { className: "kh-sk-group" }, `Duplicates (${duplicates.length}): one copy is used`), ...duplicates)
       )
 
       let detail

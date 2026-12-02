@@ -20,7 +20,7 @@ import { login } from "../src/login.js"
 import { setShare, shareStatus } from "../src/outcomes.js"
 import { latestSession, makeReceipt, makeReport, ReceiptError, verifyReceipt } from "../src/receipts.js"
 import { readRelease, ReleaseError, useRelease } from "../src/release.js"
-import { APP_MODES, FULL_ACCESS_WARNING, MODES, ModeError, parseMode, planJob, SWITCHES, switchEnv, WORKFORCE_SWITCHES } from "../src/modes.js"
+import { APP_MODES, editDefault, editSupported, FULL_ACCESS_WARNING, MODES, ModeError, parseMode, planJob, SWITCHES, switchEnv, WORKFORCE_SWITCHES } from "../src/modes.js"
 import { CLIENT_VERSION, DSH_VERSION, kriyaHome } from "../src/paths.js"
 import { deleteDevice, ensureHome, kriyaUrl, readDevice } from "../src/store.js"
 
@@ -85,11 +85,26 @@ Usage:
                         add a folder of skills (superpowers, ponytail, ECC, your
                         own) to ~/.kriya/skills, as links
   kriya skills unlink <name>
+                        remove a linked skill
   kriya skills off <name> [--everywhere]
                         take a skill out of the agent's list for this project
                         (or everywhere), so it costs no tokens; nothing is deleted
   kriya skills on <name>
-                        remove a linked skill
+                        put it back in the agent's list
+  kriya mcp             your MCP servers and whether each connects
+  kriya mcp add playwright [--allow]
+                        a real browser for the agent (search, read, click);
+                        --allow runs its actions without asking
+  kriya mcp add <name> -- <program> [args…]
+                        any MCP server that runs on this computer
+  kriya mcp add <name> --url https://…
+                        an MCP server at an address
+  kriya mcp add github  GitHub's own server (then: kriya mcp key github)
+  kriya mcp key <name> [<KEY_NAME>]
+                        paste a key the server needs; read hidden from the
+                        terminal or a pipe, never from the command line
+  kriya mcp trust <name> ask|allow
+  kriya mcp off|on|remove <name>
   kriya verify          this project's check and the ones it defines
   kriya verify use <number> | "<command>"
                         confirm the check the agent runs (the Kriya loop): its exit
@@ -221,8 +236,46 @@ function workforceArg(args, env = process.env) {
 
 // The loop, budget and kept-request switches (src/modes.js switchEnv), --workforce,
 // and --local-model [url] / --local-model-name <name> (S-1, src/local-model.js)
-const useLoop = (args) => (workforceArg(args), switchEnv(args), localModelArgs(args))
+const useLoop = (args) => (workforceArg(args), switchEnv(args), editDefault(), localModelArgs(args))
 
+
+/** One line from the terminal without echoing it, or the first line of a pipe. Never an argument. */
+function readSecret(prompt) {
+  return new Promise((done) => {
+    const input = process.stdin
+    if (!input.isTTY) {
+      let text = ""
+      input.setEncoding("utf8")
+      input.on("data", (d) => (text += d))
+      input.on("end", () => done(text.split(/\r?\n/)[0] ?? ""))
+      return
+    }
+    process.stdout.write(prompt)
+    let value = ""
+    input.setRawMode(true)
+    input.setEncoding("utf8")
+    const onData = (chunk) => {
+      for (const ch of chunk) {
+        if (ch === "\r" || ch === "\n") {
+          input.setRawMode(false)
+          input.removeListener("data", onData)
+          input.pause()
+          process.stdout.write("\n")
+          return done(value)
+        }
+        if (ch === "\u0003") {
+          input.setRawMode(false)
+          process.stdout.write("\n")
+          process.exit(130)
+        }
+        if (ch === "\u007f" || ch === "\b") value = value.slice(0, -1)
+        else value += ch
+      }
+    }
+    input.on("data", onData)
+    input.resume()
+  })
+}
 
 function signedIn() {
   const device = readDevice()
@@ -324,7 +377,11 @@ async function main(argv) {
     case "edit": {
       useLoop(args)
       if (process.env.KRIYA_EDIT !== "on") {
-        say("Editing is off. Run kriya edit --edit to open the Editing Studio, or set KRIYA_EDIT=on.")
+        say(
+          editSupported()
+            ? "Editing is off. Run kriya edit --edit to open the Editing Studio, or set KRIYA_EDIT=on."
+            : "The Editing Studio runs on macOS on Apple silicon for now; this computer isn't one. Everything else in Kriya Harness works here."
+        )
         return 1
       }
       const { editCommand } = await import("../src/edit/runtime/cli.js")
@@ -393,6 +450,80 @@ async function main(argv) {
       }
       say("kriya share takes on, off or status.")
       return 1
+    }
+    // Your MCP servers (src/my-mcp.js): the same file the Web UI's MCP page writes
+    case "mcp": {
+      const { addServer, keysOf, PRESETS, readServers, removeServer, ServersError, sessionFor, setServerKey, updateServer } = await import("../src/my-mcp.js")
+      const [action, target] = args
+      try {
+        if (action === "add") {
+          const dash = args.indexOf("--")
+          const allow = args.includes("--allow") && (dash === -1 || args.indexOf("--allow") < dash)
+          const url = option(args, "--url")
+          if (PRESETS[target] && dash === -1 && !url) addServer({ preset: target, trust: allow ? "allow" : "ask" })
+          else if (url) addServer({ id: target, transport: "http", url, trust: allow ? "allow" : "ask" })
+          else if (dash !== -1 && args[dash + 1]) addServer({ id: target, transport: "stdio", command: args[dash + 1], args: args.slice(dash + 2), trust: allow ? "allow" : "ask" })
+          else throw new ServersError("kriya mcp add playwright | <name> -- <program> [args…] | <name> --url https://…")
+          say(`Added ${target}. Its tools are in every new session; check it with kriya mcp.`)
+          return 0
+        }
+        if (action === "key") {
+          const server = readServers().find((x) => x.id === target)
+          if (!server) throw new ServersError("No such server. kriya mcp lists yours.")
+          const names = keysOf(server)
+          const name = args[2] ?? names[0]
+          if (!name) throw new ServersError(`${server.name} uses no key.`)
+          const value = await readSecret(`${server.name} ${name === "token" ? "token" : name} (hidden; Enter when done): `)
+          const [status] = setServerKey(server.id, name, value).filter((k) => k.name === name)
+          say(status.set ? `Saved: ${name} ends in ${status.last4}. It goes only to ${server.name}.` : `Removed ${name}.`)
+          return 0
+        }
+        if (action === "trust") {
+          updateServer(target, { trust: args[2] })
+          say(`${target}: actions ${args[2] === "allow" ? "run without asking" : "ask you first"}.`)
+          return 0
+        }
+        if (action === "off" || action === "on") {
+          updateServer(target, { enabled: action === "on" })
+          say(`${target} is ${action}.`)
+          return 0
+        }
+        if (action === "remove") {
+          removeServer(target)
+          say(`Removed ${target}.`)
+          return 0
+        }
+        if (action !== undefined) throw new ServersError(`Unknown mcp command ${action}.`)
+      } catch (error) {
+        if (error instanceof ServersError) {
+          say(error.message)
+          return 1
+        }
+        throw error
+      }
+      const servers = readServers()
+      if (!servers.length) {
+        say("No MCP servers yet. kriya mcp add playwright gives the agent a real browser.")
+        return 0
+      }
+      // Each enabled server is started once to show what it offers, then stopped
+      for (const s of servers) {
+        if (!s.enabled) {
+          say(`  ${s.id.padEnd(16)} off`)
+          continue
+        }
+        const session = sessionFor(s)
+        try {
+          await session.open()
+          const tools = (await session.tools()).filter((t) => !s.exclude.includes(t.name))
+          say(`  ${s.id.padEnd(16)} connected · ${tools.length} tools · actions ${s.trust === "allow" ? "allowed" : "ask first"}`)
+        } catch (error) {
+          say(error?.needsKey ? `  ${s.id.padEnd(16)} waiting for its key: kriya mcp key ${s.id}` : `  ${s.id.padEnd(16)} not connected: ${String(error?.message ?? error).slice(0, 200)}`)
+        } finally {
+          session.close()
+        }
+      }
+      return 0
     }
     case "skills": {
       const [action, target] = args
