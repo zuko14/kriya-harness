@@ -884,8 +884,20 @@ async function main(argv) {
   }
 }
 
+// Windows: when the work ends, handles (the agent's pipes, a server just closed)
+// may still be closing; exiting at once then trips libuv's
+// "!(handle->flags & UV_HANDLE_CLOSING)" assertion (src\\win\\async.c) and the
+// process dies with 0xC0000409 instead of its code. A short beat lets them close
+// first. Other systems exit exactly as before.
+const EXIT_GRACE_MS = 100
+function finish(code) {
+  process.exitCode = code
+  if (process.platform !== "win32") return process.exit(code)
+  setTimeout(() => process.exit(code), EXIT_GRACE_MS)
+}
+
 main(process.argv.slice(2)).then(
-  (code) => process.exit(code),
+  (code) => finish(code),
   (error) => {
     const known =
       error instanceof KriyaError ||
@@ -899,6 +911,6 @@ main(process.argv.slice(2)).then(
       error instanceof StackError ||
       error instanceof GateCommandError
     process.stderr.write(`kriya: ${known ? error.message : error?.message ?? error}\n`)
-    process.exit(1)
+    finish(1)
   }
 )
