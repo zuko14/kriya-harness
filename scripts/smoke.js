@@ -110,6 +110,12 @@ try {
   assert.equal(mcp.status, 200)
   assert.deepEqual(mcp.body.presets.map((p) => p.id), ["playwright", "github"])
   ok("MCP page: Playwright and GitHub ready to add")
+} catch (error) {
+  // The server's own words (its log has the stack): printed, tokens hidden, before failing
+  await new Promise((done) => setTimeout(done, 500))
+  console.error(`smoke: FAILED on ${platform}: ${error.message}\n--- Kriya Harness output (last 6000 characters) ---\n${output.replace(/token=[A-Za-z0-9_-]+/g, "token=<token>").slice(-6000)}`)
+  stop()
+  process.exit(1)
 } finally {
   stop()
 }
