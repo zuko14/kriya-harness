@@ -1,5 +1,23 @@
 # Kriya Harness release notes
 
+## 2.3.1
+
+- **Fixed (Windows):** the Skills page (and `kriya skills`) failed with a
+  500: DSH's skill provider was loaded by a Windows path (`D:\…`), which
+  Node's module loader reads as a URL scheme. It's loaded by file URL now.
+- **Fixed (Windows):** a signed-in `kriya run` could abort as it ended
+  (`Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)`, exit
+  0xC0000409) because the process exited while its pipes to the agent were
+  still closing. It now lets them close first. Present since earlier releases.
+- **Fixed (Windows):** a skill turned off for a project could stay on: one
+  folder has several spellings there (8.3 short names, letter case). Projects
+  are now keyed by the one canonical spelling.
+- **Fixed (Windows):** repairing a skill link that followed a plugin update
+  failed on a junction; links are now removed and replaced the Windows way.
+- **CI:** Windows runs the install smoke test and 79 tests, including real
+  sessions in every mode and with local models; text files check out with LF
+  on every system (`.gitattributes`).
+
 ## 2.3.0
 
 - **Added:** **every local model in the model picker.** If Ollama is
