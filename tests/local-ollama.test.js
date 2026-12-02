@@ -8,7 +8,7 @@ import { test } from "node:test"
 
 import { startGatewayProxy } from "../src/gateway-proxy.js"
 import { chooseLocal, chosenLocal, describeOllama, ensureContext, findLocalModel, localModels, localPicks, localRoutes, localWorker, MIN_CONTEXT, ollamaInstall, pickLocal, startOllama } from "../src/local-model.js"
-import { freshHome, ROOT } from "./helpers.js"
+import { freshHome, privateFile, ROOT } from "./helpers.js"
 
 // LO-* (Kriya-Tavi docs/kriya-harness/LOCAL_MODELS.md §8): a free Ollama model,
 // found, checked for tools, given a window the harness fits in, chosen, and
@@ -116,7 +116,7 @@ test("LO-04: findLocalModel on Ollama: the tool-capable coder, in its -kriya win
     // The pick, and every other model that can call tools (sized too); never the one that can't
     assert.deepEqual(found, { url: ollama.url, model: "qwen2.5-coder:7b-kriya", base: "qwen2.5-coder:7b", server: "your server", tools: true, context: 32768, created: true, others: [{ model: "llama3.2:3b-kriya", base: "llama3.2:3b", context: 32768, tools: true }] })
     chooseLocal("llama3.2:3b", home)
-    assert.equal(statSync(join(home, "local-model.json")).mode & 0o777, 0o600)
+    assert.ok(privateFile(join(home, "local-model.json")))
     assert.deepEqual(chosenLocal(home), { name: "llama3.2:3b" })
     const chosen = await findLocalModel({ url: ollama.url, name: chosenLocal(home).name })
     assert.equal(chosen.model, "llama3.2:3b-kriya")

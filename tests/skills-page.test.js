@@ -25,7 +25,7 @@ function setup() {
   const plugin = temp("kriya-page-plugin-")
   skill(plugin, "linked-one")
   mkdirSync(skillsDir(), { recursive: true })
-  symlinkSync(join(plugin, "linked-one"), join(skillsDir(), "linked-one"), "dir")
+  symlinkSync(join(plugin, "linked-one"), join(skillsDir(), "linked-one"), process.platform === "win32" ? "junction" : "dir")
   skill(skillsDir(), "my-own")
   const routes = handlers(() => project, roots)
   const get = async (path, query = "") => {

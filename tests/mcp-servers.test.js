@@ -12,7 +12,7 @@ import { addServer, checkServer, keyStatus, keysOf, mayRun, offered, PRESETS, re
 import { mcpSession } from "../src/mcp.js"
 import { LINKED } from "../src/profiles.js"
 import { clearSearchKey, KRIYA_SEARCH_ID, saveSearchKey, searchProvider, searchStatus, searchWeb } from "../src/web-search.js"
-import { freshHome, ROOT } from "./helpers.js"
+import { freshHome, privateFile, ROOT } from "./helpers.js"
 
 // Your MCP servers and web search (Kriya-Tavi docs/kriya-harness/MCP_SERVERS.md),
 // MS-*: what may be stored, what may run, a real stdio server process, the
@@ -82,7 +82,7 @@ test("MS-02: add, change and remove are the person's; the file is private and su
   assert.equal(pw.id, "playwright")
   assert.ok(pw.args.includes("--isolated") && pw.args.includes("--headless") && pw.args.some((a) => /^@playwright\/mcp@\d+\.\d+\.\d+$/.test(a)))
   assert.deepEqual(pw.exclude, ["browser_run_code_unsafe", "browser_file_upload"])
-  assert.equal(statSync(join(home, "mcp-servers.json")).mode & 0o777, 0o600)
+  assert.ok(privateFile(join(home, "mcp-servers.json")))
   assert.throws(() => addServer({ preset: "playwright" }, home), /already a server/)
   assert.throws(() => addServer({ preset: "nope" }, home), /no such preset/)
   assert.equal(updateServer("playwright", { trust: "allow" }, home)[0].trust, "allow")
@@ -237,7 +237,7 @@ test("MS-08: web_search through Brave or Tavily with the person's key; without o
   const home = freshHome()
   await assert.rejects(searchWeb({ query: "x" }, { home, fetchImpl: () => assert.fail("no request without a key") }), /add a Brave Search or Tavily API key on the MCP page/)
   saveSearchKey("brave", "brave-key-0001", home)
-  assert.equal(statSync(join(home, "web-search.json")).mode & 0o777, 0o600)
+  assert.ok(privateFile(join(home, "web-search.json")))
   assert.deepEqual(searchStatus(home), { provider: "brave", name: "Brave Search", last4: "0001" })
   const seen = []
   const brave = async (url, init) => {
@@ -357,7 +357,7 @@ test("MS-12: keys: named for a program, a bearer token for an address; kept apar
   // Not set: the session says so before anything starts
   await assert.rejects(sessionFor(readServers(home)[0], { home }).open(), /needs its key \(NOTES_TOKEN\)/)
   assert.deepEqual(setServerKey("notes", "NOTES_TOKEN", "  secret-value-9876  ", home), [{ name: "NOTES_TOKEN", set: true, last4: "9876" }])
-  assert.equal(statSync(join(home, "mcp-secrets.json")).mode & 0o777, 0o600)
+  assert.ok(privateFile(join(home, "mcp-secrets.json")))
   assert.ok(!readFileSync(join(home, "mcp-servers.json"), "utf8").includes("secret-value"), "the server list never holds a key")
   assert.throws(() => setServerKey("notes", "OTHER", "x1234567", home), /doesn't use a key named OTHER/)
   assert.throws(() => setServerKey("notes", "NOTES_TOKEN", "has space in it", home), /one line, no spaces/)

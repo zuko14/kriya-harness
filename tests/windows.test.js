@@ -8,7 +8,7 @@ import { test } from "node:test"
 import { runner } from "../src/cockpit.js"
 import { editDefault, editSupported } from "../src/modes.js"
 import { checkServer, PRESETS, stdioSession } from "../src/my-mcp.js"
-import { freshHome, ROOT } from "./helpers.js"
+import { freshHome, readText, ROOT } from "./helpers.js"
 
 // WIN-* (Kriya-Tavi docs/kriya-harness/MCP_SERVERS.md §7): the Windows branches,
 // run on every system by simulating win32, so they're checked even where CI
@@ -22,7 +22,7 @@ test("WIN-01: the Editing Studio stays off on Windows (and Linux, and Intel Macs
     assert.equal(editSupported(platform), false, platform)
   }
   // The row exists only with the switch on, and only in the Web UI
-  const dump = readFileSync(join(ROOT, "expected", "kriya.dump.yml"), "utf8")
+  const dump = readText(join(ROOT, "expected", "kriya.dump.yml"))
   assert.match(dump, /- id: kriya-edit\n {2}name: '@kriya-ai\/harness-edit'\n {2}disabled: !!js[^\n]*\n?[^\n]*KRIYA_EDIT !== 'on'/)
 })
 
@@ -77,7 +77,7 @@ test("WIN-03: the Playwright preset starts npx.cmd through a shell on Windows, a
 })
 
 test("WIN-04: the CI runs the install smoke test on Windows", () => {
-  const ci = readFileSync(join(ROOT, ".github", "workflows", "ci.yml"), "utf8")
+  const ci = readText(join(ROOT, ".github", "workflows", "ci.yml"))
   assert.match(ci, /windows-smoke:\n {4}runs-on: windows-latest/)
   assert.match(ci, /- run: node scripts\/smoke\.js/)
 })

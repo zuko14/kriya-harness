@@ -13,7 +13,7 @@ import { crewBoard, CrewError, GATE_WORDS, lane, pinFor, readPins, roster, ROSTE
 import { SWITCHES } from "../src/modes.js"
 import { LINKED } from "../src/profiles.js"
 import { writeProgress } from "../src/verify.js"
-import { contract, freshHome, ROOT } from "./helpers.js"
+import { contract, freshHome, privateFile, ROOT } from "./helpers.js"
 
 // Crew (Kriya-Tavi docs/kriya-harness/crew/CREW.md), CR-*: the shipped
 // cartridges, the project pin, the board computed from the ledger only, the
@@ -80,7 +80,7 @@ test("CR-04: pins are the person's, kept per computer, validated, and survive a 
   assert.deepEqual(readPins(home), {})
   assert.deepEqual(setPin(root, "ml", home), { [root]: "ml" })
   assert.equal(pinFor(root, home), "ml")
-  assert.equal(statSync(join(home, "crew.json")).mode & 0o777, 0o600)
+  assert.ok(privateFile(join(home, "crew.json")))
   assert.throws(() => setPin("relative/path", "ml", home), CrewError)
   assert.throws(() => setPin(root, "wizard", home), /A lead role is one of/)
   assert.deepEqual(setPin(root, null, home), {})

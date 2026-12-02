@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -32,3 +32,13 @@ export function violations(schema, value) {
   const validate = ajv.compile(schema)
   return validate(value) ? [] : validate.errors.map((e) => `${e.instancePath || "/"} ${e.message}`)
 }
+
+/**
+ * A file only its owner can read: mode 600 on macOS and Linux. Windows has no
+ * such mode bits (the home folder's per-user permissions protect it), so there
+ * the check is that the file exists.
+ */
+export const privateFile = (path) => (process.platform === "win32" ? statSync(path).isFile() : (statSync(path).mode & 0o777) === 0o600)
+
+/** A text file as written in the repository, whatever line endings a Windows checkout gave it. */
+export const readText = (path) => readFileSync(path, "utf8").replace(/\r\n/g, "\n")

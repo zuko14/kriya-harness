@@ -1,0 +1,6 @@
+# The same bytes on every checkout as in the npm package (published from a
+# Unix machine): Windows checkouts keep LF, so the tests and the generated
+# files compare equal there too (windows-smoke CI)
+* text=auto eol=lf
+# Generated from licence texts and checked byte for byte (scripts/notices.js)
+THIRD_PARTY_NOTICES.md -text
