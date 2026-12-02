@@ -8,6 +8,7 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -48,6 +49,21 @@ export const HEAVY_CATALOG = 40_000
 
 // Windows: a directory symlink needs administrator rights or Developer Mode; a junction doesn't
 const LINK_TYPE = process.platform === "win32" ? "junction" : "dir"
+
+/**
+ * Removes a link itself, never what it points to. A Windows junction reports
+ * as a directory, so unlink can refuse it; rmdir removes the junction only.
+ * Missing: nothing to do.
+ */
+export function removeLink(path) {
+  try {
+    unlinkSync(path)
+  } catch (error) {
+    if (error?.code === "ENOENT") return
+    if (process.platform !== "win32" && error?.code !== "EISDIR" && error?.code !== "EPERM") throw error
+    rmdirSync(path)
+  }
+}
 
 const isLink = (path) => {
   try {
@@ -91,12 +107,18 @@ export function relinkMovedSkills() {
     // Swap the link in one rename so the agent never sees it missing; one link that can't be swapped never stops the others
     const temp = join(dir, `.${name}.kriya-relink`)
     try {
-      rmSync(temp, { force: true })
+      removeLink(temp)
       symlinkSync(join(plugin, newest, rest), temp, LINK_TYPE)
+      // Windows can't rename a junction over another: the broken one goes first
+      if (process.platform === "win32") removeLink(at)
       renameSync(temp, at)
       fixed.push(name)
     } catch {
-      rmSync(temp, { force: true })
+      try {
+        removeLink(temp)
+      } catch {
+        // Left for the next look; never fatal
+      }
     }
   }
   return fixed
@@ -195,7 +217,7 @@ export function unlinkSkill(name) {
       existsSync(at) ? `${name} is a folder, not a link; remove it yourself if you mean to` : `${name} isn't linked`
     )
   }
-  unlinkSync(at)
+  removeLink(at)
 }
 
 /* ─────────────────────── the Skills page (plugins/skills) ─────────────────────── */
@@ -322,7 +344,7 @@ export async function copySkill(cwd, name, roots = {}) {
   const temp = join(skillsDir(), `.${name}.kriya-copy`)
   rmSync(temp, { recursive: true, force: true })
   cpSync(source, temp, { recursive: true, dereference: true })
-  unlinkSync(at)
+  removeLink(at)
   renameSync(temp, at)
   return readSkillFile(cwd, name, roots)
 }
