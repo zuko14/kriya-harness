@@ -12,6 +12,6 @@ load and by `tests/crew.test.js`.
 
 | Field | Value |
 | --- | --- |
-| Copied | 2026-12-02 (Crew; `kriya-role-ml` 1.1.0 with the ML playbook) |
-| From | Kriya repository branch `main` (uncommitted, on `74bcf59`) |
-| sha256 of index.json | `d50d742c7e12448bb2ab49bbd415765450ed79e1ad21c60d6a8ce821eea55f78` |
+| Copied | 2026-12-03 (peak upgrade, second pass: cartridges 1.2.0 and `kriya-role-ml` 1.3.0 with "Edge cases that bite" sections, the root-cause protocol moved into Kriya Harness, G-DETECT and the new detectors wired, wider globs; earlier that day: 1.1.0, `escalateAfter` per role, 3–4 judgement items) |
+| From | Kriya repository branch `feat/peak-orchestra-2.4.0`, commit `c28a6af` |
+| sha256 of index.json | `20acae4bf119ef97858fa7762381ab54f050fb8d8f3b39730eed92135c11cb99` |

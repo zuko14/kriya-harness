@@ -78,8 +78,23 @@ export function selectCartridge(step, cartridges, { prefer } = {}) {
 }
 
 /** The first lines of a builder's prompt with a cartridge: stable text only, so the cached prefix holds across builders of one role. */
+// The protocol every role shares, once in the harness instead of in all sixteen
+// cartridges, so their budget goes to their own domain. Only with a cartridge:
+// without one the builder's prompt is unchanged (WT-REG-*).
+export const ROOT_CAUSE = Object.freeze([
+  "## Root cause first (every step)",
+  "",
+  "1. Reproduce before changing anything: run the failing check or write the smallest failing test, and read the real error.",
+  "2. Map before editing shared code: outline the file and list who imports it (code_outline and code_impact when offered). Check every caller of a changed function, type, schema or contract.",
+  "3. Fix the cause once, where it lives. Never special-case the test's input or add a fallback that hides the failure.",
+  "4. Prove it: the failing case passes, at least one edge or error input is tested, and existing tests pass unchanged.",
+  "5. Never swallow an error, skip or weaken a test, loosen a type, silence a compiler or linter, or leave a mock, stub or hard-coded result on a production path. If the step can't be done without one, stop and say why.",
+])
+
 export function cartridgeSection(name, body) {
-  return [`Your role for this step: ${name}. Work as the best engineer in this discipline would, following this guidance.`, "", body.trim(), "", "---", ""]
+  // A 1.1.x cartridge a Kriya server may still serve carries the protocol itself; don't send it twice
+  const own = body.includes(ROOT_CAUSE[0]) ? [] : [...ROOT_CAUSE, ""]
+  return [`Your role for this step: ${name}. Work as the best engineer in this discipline would, following this guidance.`, "", body.trim(), "", ...own, "---", ""]
 }
 
 /**

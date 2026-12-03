@@ -236,11 +236,16 @@ export function switchEnv(args, env = process.env, saved = savedSwitches()) {
 export const WORKFORCE_SWITCHES = Object.freeze(["cartridges", "orchestra", "gates", "critic", "milestones", "grounding", "explore", "runstrip", "mcp"])
 
 /**
- * Standalone Mode (no Kriya account, or Kriya unreachable): the Harness 2.0
- * switches that run on this computer alone. MCP reads the owner's registry
- * from Kriya, so it stays off.
+ * Standalone Mode (no Kriya account, or Kriya unreachable): every switch that
+ * runs on this computer alone (owner, 2026-12-03: Standalone is the whole
+ * product end to end). The Harness 2.0 switches, plus loop v2, the kept
+ * request, and the person's own GitHub, provider and deploy tools, whose every
+ * write still needs the person's approval of the exact action and is refused in
+ * Auto. MCP reads the owner's registry from Kriya, so it stays off (the
+ * person's own MCP servers, `my-mcp`, are on by default anyway). Each still
+ * yields to the person's own flag, variable or saved Developer-tab choice.
  */
-export const STANDALONE_SWITCHES = Object.freeze(WORKFORCE_SWITCHES.filter((flag) => flag !== "mcp"))
+export const STANDALONE_SWITCHES = Object.freeze([...WORKFORCE_SWITCHES.filter((flag) => flag !== "mcp"), "loop-v2", "anchor", "repo-tools", "provider-tools", "deploy"])
 
 /**
  * Turns on the owner's Harness 2.0 switches the person didn't set, when Kriya

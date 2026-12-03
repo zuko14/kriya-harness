@@ -13,7 +13,7 @@ import { orchestraFromEnv } from "../../src/orchestra.js"
 import { kriyaHome } from "../../src/paths.js"
 import { readState } from "../../src/release.js"
 import { receiptFiles, verifyReceipt } from "../../src/receipts.js"
-import { formatInr, liveGates, missionRows, stepChips, stripState } from "../../src/runstrip.js"
+import { formatInr, levelSplit, liveGates, missionRows, stepChips, stripState } from "../../src/runstrip.js"
 import { projectRoot } from "../../src/skill-switches.js"
 import { readProgress } from "../../src/verify.js"
 import { activeDevice as readDevice } from "../../src/store.js"
@@ -201,6 +201,7 @@ export function handlers(host) {
       }
       return {
         steps: stepChips(progress),
+        split: levelSplit(progress, orchestraFromEnv(env)),
         release: ready ? { commit: String(ready.commit).slice(0, 12), ready: Boolean(ready.ready), at: ready.at, lines: ready.lines ?? [] } : null,
         receipt: receipt && { verdict: receipt.verdict, chain: receipt.chain, runs: receipt.runs, commit: receipt.commit ? String(receipt.commit).slice(0, 12) : null, markdown: receipt.markdown },
       }

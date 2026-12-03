@@ -141,7 +141,8 @@ export function trace(step, output) {
  * @returns {Promise<{ results: Array<{ id: string, status: string, reason?: string, kind?: string, excerpt?: string }>, failure?: { id: string, kind: string, excerpt: string }, contracts: Record<string, { sha: string, step: string }> }>}
  */
 export async function runGates({ root, step, cartridge, changed, output, rerun, command, recorded = {}, label, launch, psql, request, exec }) {
-  const wanted = [...new Set([...ALWAYS, ...(cartridge?.gates ?? [])])]
+  // A cartridge that names detectors gets G-DETECT even if its gates forget it, so they never go silent
+  const wanted = [...new Set([...ALWAYS, ...(cartridge?.detectors?.length ? ["G-DETECT"] : []), ...(cartridge?.gates ?? [])])]
   const order = [...BUILT, ...wanted.filter((g) => !BUILT.includes(g))].filter((g) => wanted.includes(g))
   const required = new Set(cartridge ? (REQUIRED[cartridge.role] ?? []) : [])
   const results = []

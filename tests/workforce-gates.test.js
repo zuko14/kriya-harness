@@ -215,3 +215,14 @@ test("WT-GATE-07: the switch defaults off; with contracts on, a plan step names 
   const plan = validatePlan(input, { contracts: names })
   assert.equal(builderPrompt(plan, 1, undefined, [], { slices: "" }), builderPrompt(plan, 1, undefined, []))
 })
+
+test("WT-GATE-12: a cartridge that names detectors runs G-DETECT even when its gates leave it out; one with none doesn't", async () => {
+  const dir = repo()
+  write(dir, { "src/Note.tsx": "export const Note = ({ html }) => <div dangerouslySetInnerHTML={{ __html: html }} />\n" })
+  const security = { role: "security", gates: ["G-SECRETS"], detectors: [{ id: "SEC-XSS", severity: "error" }], owns: [] }
+  const r = await gate(dir, { cartridge: security })
+  assert.equal(r.failure?.id, "G-DETECT")
+  assert.match(r.failure.excerpt, /SEC-XSS/)
+  const none = await gate(dir, { cartridge: { ...security, detectors: [] } })
+  assert.deepEqual(none.results.map((x) => x.id), ["G-CONTRACT", "G-SECRETS"])
+})

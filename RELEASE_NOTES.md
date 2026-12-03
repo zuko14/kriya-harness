@@ -1,5 +1,41 @@
 # Kriya Harness release notes
 
+## 2.4.0
+
+- **Added: a frontier lead with a cheap worker, at full quality.** With
+  Orchestration (`--orchestra`):
+  - the lead can give each step a short blueprint (approach, files, edge
+    cases, how to prove it);
+  - every retry is told what earlier attempts tried and why they failed;
+  - the lead takes over early for risky work: security, database, systems,
+    cloud and design steps after one worker attempt, and architect and
+    test-writing steps from the start. It also takes the very next attempt
+    when the worker changed a contract or the tests, or tripped a secrets,
+    SAST or tenant check;
+  - the cached start of the prompt stays the same across attempts, so a
+    local worker reuses its cache. The largest builder prompt fits easily
+    in a 32K-token local model.
+- **Added:** the critic reads each step's diff, with secrets replaced by a
+  hash and `.env` files left out, and checks the work for a root-cause fix.
+  Its findings stay advice: it can't fail a step.
+- **Added:** "Head and worker" in the Run strip and the Proof track: builds
+  and tokens per level, from Kriya Harness's own records.
+- **Added:** four checks for a step's changed lines:
+  - type and lint checks turned off without a reason (`@ts-ignore`,
+    `@ts-nocheck`, `eslint-disable`, `as any`);
+  - HTML written from strings (`dangerouslySetInnerHTML`, `innerHTML`);
+  - `Math.random` where a token or session needs real randomness;
+  - tests that only check that something exists or doesn't throw.
+  Sync storage on the React Native JS thread is now caught too.
+- **Changed:** all sixteen role cartridges are deeper (1.2.0; ML 1.3.0).
+  The shared root-cause protocol now comes from Kriya Harness once, which
+  frees each cartridge's space for its own domain. Every role whose cartridge
+  names checks now runs them on every step.
+- **Changed:** Standalone Mode (no Kriya account) turns on every local
+  capability: Orchestration, cartridges, gates, critic, milestones,
+  grounding, explore, Run strip, loop v2, anchor, repo, provider and deploy
+  tools.
+
 ## 2.3.1
 
 - **Fixed (Windows):** the Skills page (and `kriya skills`) failed with a

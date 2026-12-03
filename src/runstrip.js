@@ -1,5 +1,6 @@
 import { basename } from "node:path"
 
+import { LOCAL_WORKER } from "./local-model.js"
 import { currentMilestone } from "./milestones.js"
 import { MAX_ATTEMPTS, stepLabel } from "./verify.js"
 
@@ -69,6 +70,7 @@ export function stripState({ sessionId, progress, live, ledger, orchestra, names
     gates: (runs.at(-1)?.gates ?? []).map((g) => chipOf(g, { pending: true })),
     elapsedMs: Math.max(0, now - (since ?? live.startedAt)),
     spend,
+    split: levelSplit(progress, orchestra),
     attempts: [
       ...runs.map((r, i) => ({
         n: i + 1,
@@ -80,6 +82,37 @@ export function stripState({ sessionId, progress, live, ledger, orchestra, names
       { n: runs.length + 1, tier: tier(live.tier)?.level ?? null, outcome: "building", gates: [], durationMs: Math.max(0, now - live.startedAt) },
     ],
   }
+}
+
+const kTokens = (n) => (n >= 1000 ? `${Math.round(n / 100) / 10}k` : String(n))
+
+/**
+ * Where a session's build work ran (the head and worker levels), from the ledger only: each
+ * builder's recorded tier and tokens, the critic's reviews and the advice asked for. Null
+ * without the orchestra or before any builder ran on a level. Builder tokens only: the lead's
+ * own turns aren't in the ledger, so they aren't counted or guessed.
+ * @param {any} progress
+ * @param {{ head: string, worker: string } | undefined} orchestra
+ */
+export function levelSplit(progress, orchestra) {
+  const builders = (progress?.builders ?? []).filter((b) => typeof b.tier === "string" && b.tier)
+  if (!orchestra || !builders.length) return null
+  const out = { head: { builds: 0, tokens: 0 }, worker: { builds: 0, tokens: 0 }, local: 0, reviews: (progress.critiques ?? []).length, advice: 0 }
+  for (const b of builders) {
+    const level = b.tier === orchestra.head ? out.head : out.worker
+    level.builds += 1
+    level.tokens += Number.isSafeInteger(b.tokens) && b.tokens > 0 ? b.tokens : 0
+    if (b.tier === LOCAL_WORKER) out.local += 1
+    out.advice += Number.isSafeInteger(b.advice) && b.advice > 0 ? b.advice : 0
+  }
+  const all = out.head.builds + out.worker.builds
+  out.workerShare = Math.round((out.worker.builds / all) * 100)
+  out.text = [
+    `Builds: ${out.worker.builds} on the worker (${kTokens(out.worker.tokens)} tokens${out.local ? `; ${out.local} on the local model, $0` : ""}), ${out.head.builds} on the head (${kTokens(out.head.tokens)} tokens)`,
+    ...(out.reviews ? [`${out.reviews} review${out.reviews === 1 ? "" : "s"}`] : []),
+    ...(out.advice ? [`${out.advice} advice call${out.advice === 1 ? "" : "s"}`] : []),
+  ].join(" · ")
+  return out
 }
 
 /** Each plan step's chips: its last run's gates (Proof track). */

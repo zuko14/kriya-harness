@@ -79,9 +79,12 @@ test("WT-CRI-04: no polish for minor defects only, for a step near its failure l
   dir = project()
   builds = 0
   let asked = 0
-  await runStep({ cwd: dir, sessionId: "s", n: 1, spawn: async () => (builds++, { output: [] }), verify: verifier(dir, [FAIL, FAIL, FAIL, PASS]), polish: { critique: async () => (asked++, [D("major")]), snapshot: async () => "t", restore: async () => {} } })
+  const last = await runStep({ cwd: dir, sessionId: "s", n: 1, spawn: async () => (builds++, { output: [] }), verify: verifier(dir, [FAIL, FAIL, FAIL, PASS]), polish: { critique: async (_s, _n, trees) => (asked++, assert.equal(trees.advisory, true), [D("major")]), snapshot: async () => "t", restore: async () => assert.fail("nothing to restore") } })
   assert.equal(builds, 4, "three failures and a pass: no fifth builder")
-  assert.equal(asked, 0)
+  // The last attempt's pass is still reviewed, as advice only: recorded, never a polish, never a change of status
+  assert.equal(asked, 1)
+  assert.equal(last.status, "pass")
+  assert.deepEqual({ advisory: last.review.advisory, major: last.review.major, minor: last.review.minor }, { advisory: true, major: 1, minor: 0 })
   dir = project()
   builds = 0
   await runStep({ cwd: dir, sessionId: "s", n: 1, spawn: async () => (builds++, { output: [] }), verify: verifier(dir, [PASS]), polish: { critique: async () => [D("major")], snapshot: async () => undefined, restore: async () => {} } })

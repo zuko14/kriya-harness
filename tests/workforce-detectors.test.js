@@ -66,6 +66,10 @@ const CASES = [
   ["ML-SEED", file("train_model.py", "model = build()\nmodel.fit(X, y)"), file("train_model.py", "np.random.seed(7)\nmodel = build(random_state=7)")],
   ["SEC-BODY-ID", file("src/api.ts", "const rows = await list(req.body.userId)"), file("src/api.ts", "const rows = await list(session.user.id)")],
   ["SEC-EVAL", file("src/a.js", "const f = eval(input)"), file("src/a.js", "const f = JSON.parse(input)")],
+  ["SEC-XSS", file("src/Note.tsx", "<div dangerouslySetInnerHTML={{ __html: note }} />"), file("src/Note.tsx", "<div>{note}</div>")],
+  ["SEC-WEAK-RAND", file("src/auth/reset.ts", "const code = Math.random().toString(36).slice(2)"), file("src/auth/reset.ts", "const code = crypto.randomUUID()")],
+  ["TS-SUPPRESS", file("src/a.ts", "// @ts-ignore\nconst n = (x as any).count"), file("src/a.ts", "// eslint-disable-next-line no-console -- the CLI prints to stdout\nconst n = (x as { count: number }).count")],
+  ["QA-WEAK-ASSERT", file("tests/a.test.ts", "it('totals', () => {\n  expect(total(cart)).toBeDefined()\n})"), file("tests/a.test.ts", "it('totals', () => {\n  expect(total(cart)).toBeDefined()\n  expect(total(cart)).toBe(42)\n})")],
   ["QA-ONLY", file("tests/a.test.js", "it.only('works', () => {})"), file("tests/a.test.js", "it('works', () => {})")],
   ["QA-SKIP", file("tests/a.test.js", "it.skip('works', () => {})"), file("tests/a.test.js", "it('works', () => {})")],
   ["SD-SLEEP", file("tests/a.spec.ts", "await page.waitForTimeout(2000)"), file("tests/a.spec.ts", "await expect(page.getByRole('status')).toHaveText('Saved')")],
@@ -112,4 +116,32 @@ test("WT-SEC-01: known key shapes and high-entropy secret values are found; the 
   assert.equal(findSecrets(file(".env", "X=1")).length, 1)
   assert.equal(findSecrets(file(".env.example", "X=")).length, 0)
   assert.equal(findSecrets(file("package-lock.json", '"integrity": "sha512-q8Zr3LmN0pXv7Tb2Yc5Wd9Ke4Hf6Ja1Sg0Ui3Ol"')).length, 0)
+})
+
+test("WT-DET-04: the four peak detectors' edges: reasons, sanitizers, safe randomness, tests and strong asserts", () => {
+  // TS-SUPPRESS: a justified @ts-ignore passes, @ts-nocheck never does, `as any` in a test is left alone
+  assert.deepEqual(hits("TS-SUPPRESS", file("src/a.ts", "// @ts-ignore the vendor types omit the overload we call")), [])
+  assert.equal(hits("TS-SUPPRESS", file("src/a.ts", "// @ts-nocheck -- legacy")).length, 1)
+  assert.equal(hits("TS-SUPPRESS", file("src/a.ts", "/* eslint-disable */")).length, 1)
+  assert.deepEqual(hits("TS-SUPPRESS", file("tests/a.test.ts", "const m = mock as any")), [])
+  assert.deepEqual(hits("TS-SUPPRESS", file("src/types.d.ts", "declare const x: any // @ts-ignore")), [])
+  // SEC-XSS: sanitized on the line, or plain text, is fine; innerHTML comparisons aren't writes
+  assert.deepEqual(hits("SEC-XSS", file("src/a.ts", "el.innerHTML = DOMPurify.sanitize(html)")), [])
+  assert.deepEqual(hits("SEC-XSS", file("src/a.ts", "el.textContent = note")), [])
+  assert.deepEqual(hits("SEC-XSS", file("src/a.ts", "if (el.innerHTML === '') show()")), [])
+  assert.equal(hits("SEC-XSS", file("src/a.js", "el.innerHTML += row")).length, 1)
+  // SEC-WEAK-RAND: Math.random for a jitter in a plain file is fine; for a token anywhere it isn't; Python too
+  assert.deepEqual(hits("SEC-WEAK-RAND", file("src/retry.ts", "const jitter = Math.random() * 100")), [])
+  assert.equal(hits("SEC-WEAK-RAND", file("src/util.ts", "const inviteToken = Math.random().toString(36)")).length, 1)
+  assert.equal(hits("SEC-WEAK-RAND", file("app/session.py", "sid = random.choice(ALPHABET)")).length, 1)
+  assert.deepEqual(hits("SEC-WEAK-RAND", file("app/session.py", "sid = secrets.token_urlsafe(32)")), [])
+  // MB-SYNC-IO in React Native: a sync SQLite call on the JS thread; the async one is fine; plain web JS isn't judged
+  assert.equal(hits("MB-SYNC-IO", file("mobile/db.ts", "const rows = db.getAllSync('select * from notes')")).length, 1)
+  assert.deepEqual(hits("MB-SYNC-IO", file("mobile/db.ts", "const rows = await db.getAllAsync('select * from notes')")), [])
+  assert.deepEqual(hits("MB-SYNC-IO", file("scripts/build.ts", "const s = readFileSync('a')")), [])
+  // QA-WEAK-ASSERT: per test, so one weak test among strong ones is still found; an old weak test isn't blamed
+  const two = "it('a', () => {\n  expect(a()).toEqual([1])\n})\ntest('b', async () => {\n  await expect(b()).resolves.not.toThrow()\n  expect(c).toBeTruthy()\n})"
+  assert.deepEqual(hits("QA-WEAK-ASSERT", file("tests/x.test.js", two)).map((h) => h.line), [5])
+  assert.deepEqual(hits("QA-WEAK-ASSERT", file("tests/x.test.js", two, { added: [1, 2, 3], isNew: false })), [])
+  assert.deepEqual(hits("QA-WEAK-ASSERT", file("tests/x.test.js", "it('n', () => {\n  expect(() => run()).not.toThrow()\n  assert.equal(state.ok, true)\n})")), [])
 })

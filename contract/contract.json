@@ -767,7 +767,11 @@
                               "GX-ALLOC-LOOP",
                               "GX-NO-DISPOSE",
                               "GX-DPR",
-                              "FE-ASSET-LICENCE"
+                              "FE-ASSET-LICENCE",
+                              "TS-SUPPRESS",
+                              "SEC-XSS",
+                              "SEC-WEAK-RAND",
+                              "QA-WEAK-ASSERT"
                             ]
                           },
                           "severity": {
@@ -2248,7 +2252,11 @@
       "GX-ALLOC-LOOP",
       "GX-NO-DISPOSE",
       "GX-DPR",
-      "FE-ASSET-LICENCE"
+      "FE-ASSET-LICENCE",
+      "TS-SUPPRESS",
+      "SEC-XSS",
+      "SEC-WEAK-RAND",
+      "QA-WEAK-ASSERT"
     ],
     "contracts": [
       "api",

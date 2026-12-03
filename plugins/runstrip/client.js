@@ -51,6 +51,7 @@ window.__ModuleLoader__.load({
 .kh-rs-stop:hover { background: var(--dsw-alias-interactive-bg-hover-danger, var(--dsw-alias-interactive-bg-hover)); }
 .kh-rs-more { flex: none; }
 .kh-rs-tl { height: 196px; overflow: auto; padding: 0 14px 10px; }
+.kh-rs-split { padding: 8px 0; min-height: 34px; box-sizing: border-box; border-top: 1px dashed var(--dsw-alias-border-l2); overflow-wrap: anywhere; }
 .kh-rs-at { display: grid; grid-template-columns: 6.5em 4.5em minmax(6em, 10em) 1fr 4em; gap: 10px; align-items: center; min-height: 34px; border-top: 1px dashed var(--dsw-alias-border-l2); }
 .kh-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (max-width: 1023px) { .kh-rs-wide { display: none; } }
@@ -198,6 +199,7 @@ window.__ModuleLoader__.load({
           h(
             "div",
             { className: "kh-rs-tl", role: "list", "aria-label": "Attempts" },
+            run.split && h("div", { className: "kh-rs-split kh-rs-dim", role: "listitem", title: "From the ledger: builder runs and their recorded tokens per level" }, run.split.text),
             run.attempts.map((a) =>
               h(
                 "div",
@@ -255,6 +257,7 @@ window.__ModuleLoader__.load({
       return h(
         React.Fragment,
         null,
+        d.split && Section("Head and worker", h("div", { className: "kh-tx-row" }, d.split.text)),
         d.steps.some((s) => s.chips.length) &&
           Section("Gates by step", d.steps.map((s) => h("div", { key: s.n, className: "kh-tx-row" }, h("span", { className: "kh-tx-mono" }, `${s.n}.`), s.chips.length ? h(Chips, { chips: s.chips }) : h("span", { className: "kh-tx-note" }, "no gates run")))),
         Section(

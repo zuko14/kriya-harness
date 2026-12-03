@@ -7,14 +7,14 @@ import { extname, join, resolve } from "node:path"
 
 import { cartridgeSource, ROLES, selectCartridge } from "../../src/cartridges.js"
 import { pinFor } from "../../src/crew.js"
-import { checkpoint, restoreTree } from "../../src/checkpoints.js"
-import { escalateAfterFromEnv, orchestraFromEnv, sessionOrchestrated, tierFor } from "../../src/orchestra.js"
+import { checkpoint, restoreTree, trackedRoot, treeChanges, treeFileDiff } from "../../src/checkpoints.js"
+import { architectStep, escalateAfterFromEnv, orchestraFromEnv, sessionOrchestrated, tierFor } from "../../src/orchestra.js"
 import { contractSlices, CONTRACT_NAMES } from "../../src/contracts.js"
 import { recordOutcome } from "../../src/outcomes.js"
 import { bindPlan, checkPlanAllowed, MAX_MILESTONES, milestonesText, saveMilestones, syncMilestones } from "../../src/milestones.js"
 import { runGates } from "../../src/gates/index.js"
 import { scopedResources } from "../../src/gates/tenant.js"
-import { CRITIC_MS, critiquePrompt, parseDefects } from "../../src/critic.js"
+import { CRITIC_MS, critiquePrompt, DIFF_CHARS, diffExcerpt, parseDefects } from "../../src/critic.js"
 import { rankSkills } from "../../src/intent.js"
 import { fingerprint, takeQuestion, waitForReload } from "../../src/explore.js"
 import { readStack } from "../../src/stack.js"
@@ -219,6 +219,21 @@ export const withContracts = (schema, names) =>
       }
     : schema
 
+// Harness 2.0 blueprint (orchestra or cartridges on): the head's compact design for a step, so a small
+// builder builds instead of rediscovering the architecture (src/loop.js cleanBlueprint bounds it)
+export const BLUEPRINT = {
+  type: "object",
+  additionalProperties: false,
+  description: "Recommended for every step a builder model will do: your design, so it passes on its first attempt. Short and exact.",
+  properties: {
+    approach: { type: "string", description: "The approach in 1 to 3 sentences: the root cause or design, and where the change goes." },
+    symbols: { type: "array", items: { type: "string" }, description: "Up to 8 exact functions, types, components or files to change, e.g. \"src/orders.ts: createOrder\"." },
+    edge_cases: { type: "array", items: { type: "string" }, description: "Up to 6 edge and error inputs it must handle." },
+    verify: { type: "string", description: "How the builder proves it: the test to add or run, or the behaviour to check." },
+  },
+}
+export const withBlueprint = (schema, on) => (on ? { ...schema, properties: { ...schema.properties, blueprint: BLUEPRINT } } : schema)
+
 // The task contract: what kriya_plan adds under the strict loop. It can only add to what must hold
 const CONTRACT = {
   kind: { type: "string", enum: TASK_KINDS, description: "What sort of task this is; it bounds the plan (a surgical_bugfix has at most 2 steps, and its fix must be proved red then green)." },
@@ -301,7 +316,7 @@ export function planTool(host) {
     description: `Record the plan for a task with several parts: a goal and 1 to ${MAX_STEPS} ordered steps. Then run each with kriya_step, in order.`,
     parameters: {
       goal: { type: "string", required: true, description: "What the task is for, in one sentence." },
-      steps: { type: "array", required: true, items: withExplore(withContracts(withRole(host.v2 ? PLAN_STEP_V2 : PLAN_STEP, host.roles), host.contracts), Boolean(host.explore)), description: `1 to ${MAX_STEPS} ordered steps.` },
+      steps: { type: "array", required: true, items: withBlueprint(withExplore(withContracts(withRole(host.v2 ? PLAN_STEP_V2 : PLAN_STEP, host.roles), host.contracts), Boolean(host.explore)), Boolean(host.blueprint)), description: `1 to ${MAX_STEPS} ordered steps.` },
       ...(host.strict && CONTRACT),
       ...(host.defensive && PREMORTEM),
     },
@@ -329,7 +344,7 @@ export function planTool(host) {
         throw new VerifyError("This project's auth matrix has tenant-scoped resources, so the plan needs a step with role \"security\" that proves tenants are isolated (G-TENANT, with .kriya/gates/tenants.json).")
       // Harness 2.0 milestones: a plan is for the first milestone not yet done
       if (host.milestones) checkPlanAllowed(projectRoot(cwd))
-      savePlan(cwd, id, seed ?? args, undefined, { v2: Boolean(host.v2), strict: Boolean(host.strict), defensive: Boolean(host.defensive), ...(host.roles && { roles: host.roles }), ...(host.contracts && { contracts: host.contracts, specTests: true }), ...(host.explore && { explore: true }) })
+      savePlan(cwd, id, seed ?? args, undefined, { v2: Boolean(host.v2), strict: Boolean(host.strict), defensive: Boolean(host.defensive), ...(host.roles && { roles: host.roles }), ...(host.contracts && { contracts: host.contracts, specTests: true }), ...(host.explore && { explore: true }), ...(host.blueprint && { blueprint: true }) })
       writeSnapshot(cwd, id)
       if (host.milestones) await bindPlan(projectRoot(cwd), id)
       // Harness 2.0 W16: with repository tools on, the plan's base commit is "the code before this session"
@@ -350,6 +365,8 @@ function presentStep(value) {
   if (value.status === "blocked") lines.push(`\`${value.command}\` ${value.stalled ? `was stopped early: ${value.stalled}, so more builders wouldn't help` : "kept failing"}. Stop and tell the person what failed:`, value.output)
   if (value.status === "interrupted") lines.push("Call kriya_step for this step again; if it comes back interrupted again, stop and tell the person.")
   if (value.status === "pass" && value.verdict) lines.push(`Session verdict so far: ${value.verdict}.`)
+  if (value.review?.defects?.length)
+    lines.push(`A reviewer's advice (the step passed on its last attempt, so nothing was changed; tell the person): ${value.review.major} major, ${value.review.minor} minor.`, ...value.review.defects.map((d) => `- ${d.severity} ${d.where}: ${d.fix}`))
   for (const [i, b] of (value.builders ?? []).entries())
     if (b.limit) lines.push(`Builder ${i + 1} was stopped at its limit (${b.limit}); the check ran on the files it left.`)
   const aside = value.builders?.filter((b) => b.setAside).length
@@ -756,6 +773,25 @@ export function milestonesTool(host) {
   })
 }
 
+/**
+ * The head's orchestration guidance (Harness 2.0, ORCHESTRA §1): recon cheaply, delegate the bulk to
+ * builders on the worker level, design each step so a small model passes first time, protect the checks.
+ * Only the parts whose tools exist are named.
+ */
+export function orchestraGuidance({ recon = false, blueprint = false, specTests = false, milestones = false } = {}) {
+  return [
+    "You are the lead of an orchestrated session: builder models on a cheaper level do the bulk of the work, and a step you delegate costs far less than editing it yourself. Work like a principal tech lead:",
+    `- Recon first, cheaply: ${recon ? "code_outline, code_impact and " : ""}targeted reads of only what the task touches. Find the root cause before planning a fix.`,
+    `- Delegate: anything beyond a trivial one-line edit (a feature, a multi-file change, a fix that needs a test) goes through ${milestones ? "kriya_milestones for long work, then " : ""}kriya_plan and kriya_step. Builders iterate against the project's check; don't do trial-and-error edits yourself.`,
+    ...(blueprint ? ["- Give every step a blueprint: the approach, the exact symbols and files, the edge and error cases, and how to prove it. A precise blueprint is what lets a small builder pass on its first attempt."] : []),
+    specTests
+      ? "- A non-trivial fix or feature that no behavioural test covers gets a qa step with spec_tests: true before the code steps, or an acceptance command, so no builder can pass by weakening or skipping a check."
+      : "- A non-trivial fix or feature that no behavioural test covers gets that test in its step's done_when, so no builder can pass by weakening or skipping a check.",
+    "- Edit directly only for a trivial one-line change. After kriya_step returns, read its result and decide the next step; never redo a step's work yourself.",
+    "- Report only what kriya_step and kriya_verify proved.",
+  ].join("\n")
+}
+
 export function apply(ctx) {
   const sandboxPolicy = ctx.shell.sandboxMode === undefined ? undefined : ctx.get("sandboxPolicy")
   const readOnly = (exec) => sandboxPolicy?.resolve({ session: exec.agent.session })?.mode === "read-only"
@@ -804,6 +840,8 @@ export function apply(ctx) {
   // (no parent notice), one level deep only. Their ids are remembered so a
   // builder can't plan or run steps itself
   const builders = new Set()
+  // The critic's and advisor's children: read-only helpers, never given the lead's guidance
+  const helpers = new Set()
   const limits = builderLimits()
   const guard = builderGuard(limits, { tokens: (agent) => { try { return ctx.get("tokenMeter")?.measure(agent.session).totalTokens } catch { return undefined } } })
   // A builder's mask, waiting for that builder (agent/created runs before its first step)
@@ -851,7 +889,22 @@ export function apply(ctx) {
   const advising = new Map()
   // Harness 2.0 critic (--critic, WD-13): a read-only reviewer after a pass; one polish attempt
   const criticOn = process.env.KRIYA_CRITIC === "on"
-  const critique = async (exec, cwd, step, n) => {
+  // The step's change from the tree it started from to the passing one, redacted and bounded (src/critic.js)
+  const stepDiff = async (cwd, from, to) => {
+    if (!from || !to || from === to) return ""
+    const root = (await trackedRoot(cwd).catch(() => undefined))?.root
+    if (!root) return ""
+    const files = []
+    let size = 0
+    for (const f of (await treeChanges(root, from, to).catch(() => [])).filter((x) => !x.binary).slice(0, 40)) {
+      if (size > DIFF_CHARS * 2) break
+      const diff = await treeFileDiff(root, from, to, f.path, f.from).catch(() => "")
+      size += diff.length
+      files.push({ path: f.path, diff })
+    }
+    return diffExcerpt(files)
+  }
+  const critique = async (exec, cwd, step, n, { from, to, advisory = false } = {}) => {
     const subagents = ctx.get("subagents")
     if (!subagents) return []
     const id = String(exec.agent.id)
@@ -860,25 +913,27 @@ export function apply(ctx) {
     const chosen = cartridges ? selectCartridge(step, await cartridges.list(), lead(cwd)) : undefined
     const notes = (readProgress(projectRoot(cwd), id).runs.findLast((r) => r.step === label)?.gates ?? []).map((g) => g.note && `${g.id}: ${g.note}`).filter(Boolean)
     const changed = (await workTree(cwd).catch(() => undefined))?.changed ?? []
+    const diff = await stepDiff(cwd, from, to).catch(() => "")
     masks.set(exec.agent, ctx.tools.schemas(exec.agent).map((s) => s.name).filter((name) => !ADVISOR_TOOLS.has(name)))
     let activation
     try {
       activation = await subagents.startActivation({
         provider: "spawn",
         label: `Review step ${n}`,
-        request: { prompt: [{ type: "text", text: critiquePrompt({ role: chosen?.cartridge.role, judgement: chosen?.cartridge.judgement, plan, n, changed, notes }) }], parent: exec.agent, signal: exec.signal, maxDepth: 1, ...(orchestrated(exec) && { agentOptions: { model: levels.head } }) },
+        request: { prompt: [{ type: "text", text: critiquePrompt({ role: chosen?.cartridge.role, judgement: chosen?.cartridge.judgement, plan, n, changed, notes, diff, advisory }) }], parent: exec.agent, signal: exec.signal, maxDepth: 1, ...(orchestrated(exec) && { agentOptions: { model: levels.head } }) },
         signal: exec.signal,
         delivery: "caller",
       })
     } finally {
       masks.delete(exec.agent)
     }
+    helpers.add(String(activation.childId))
     const timer = setTimeout(() => activation.dispose().catch(() => {}), CRITIC_MS)
     timer.unref?.()
     try {
       const defects = parseDefects(blocksText((await activation.result)?.output))
       const progress = readProgress(projectRoot(cwd), id)
-      writeProgress(projectRoot(cwd), id, { ...progress, critiques: [...(progress.critiques ?? []), { step: label, major: defects.filter((d) => d.severity === "major").length, minor: defects.filter((d) => d.severity === "minor").length }] })
+      writeProgress(projectRoot(cwd), id, { ...progress, critiques: [...(progress.critiques ?? []), { step: label, major: defects.filter((d) => d.severity === "major").length, minor: defects.filter((d) => d.severity === "minor").length, ...(advisory && { advisory: true }), ...(diff && { diffChars: diff.length }) }] })
       return defects
     } catch {
       return []
@@ -893,14 +948,16 @@ export function apply(ctx) {
         readOnly(exec)
           ? undefined
           : {
-              critique: (step, n) => critique(exec, cwd, step, n),
+              critique: (step, n, trees) => critique(exec, cwd, step, n, trees),
               snapshot: async (label) => (await checkpoint(cwd, String(exec.agent.id), label))?.tree,
               restore: (tree, label) => restoreTree(cwd, tree, label),
             },
     }),
     ...(gatesOn && { contracts: CONTRACT_NAMES }),
     ...(levels && { orchestrated }),
-    ...(levels && { orchestra: { head: levels.head, tier: (input) => tierFor({ orchestra: levels, ...input, role: input.step?.role, ...(escalateAfter !== undefined && { escalateAfter }) }) } }),
+    // Code picks the level: architect and spec-test steps start on the head; else KRHE's escalateAfter, the cartridge's, then the default
+    ...(levels && { orchestra: { head: levels.head, tier: (input) => tierFor({ orchestra: levels, ...input, role: input.step?.role, specTests: Boolean(input.step?.specTests), architect: architectStep(input.step), ...(escalateAfter !== undefined && { escalateAfter }) }) } }),
+    ...((levels || cartridgesOn) && { blueprint: true }),
     ...(milestonesOn && { milestones: true }),
     // Harness 2.0 W14 (WD-18): Explore takes; never in Read only (runStep refuses), needs roles
     ...(process.env.KRIYA_EXPLORE === "on" &&
@@ -935,7 +992,7 @@ export function apply(ctx) {
       async cartridge(step, cwd) {
         const chosen = selectCartridge(step, await cartridges.list(), lead(cwd))
         const body = chosen && (await cartridges.body(chosen))
-        return body ? { id: chosen.id, version: chosen.version, name: chosen.name, body } : undefined
+        return body ? { id: chosen.id, version: chosen.version, name: chosen.name, body, ...(Number.isInteger(chosen.cartridge?.escalateAfter) && { escalateAfter: chosen.cartridge.escalateAfter }) } : undefined
       },
     }),
     questions: () => ctx.get("userQuestions"),
@@ -969,11 +1026,15 @@ export function apply(ctx) {
       } finally {
         masks.delete(state.head)
       }
+      helpers.add(String(activation.childId))
       const timer = setTimeout(() => activation.dispose().catch(() => {}), ADVICE_MS)
       timer.unref?.()
       try {
         const result = await activation.result
-        return { advice: blocksText(result?.output).slice(0, ADVICE_CHARS) || "The advisor had nothing to add." }
+        const advice = blocksText(result?.output).slice(0, ADVICE_CHARS)
+        // A snippet for the next attempt's ledger (src/loop.js ledgerLines): guidance, never evidence
+        if (advice) state.live.adviceNotes = [...(state.live.adviceNotes ?? []), advice.replace(/\s+/g, " ").slice(0, 300)]
+        return { advice: advice || "The advisor had nothing to add." }
       } catch {
         return { advice: "The advisor didn't answer in time; carry on with what you know." }
       } finally {
@@ -1097,6 +1158,17 @@ export function apply(ctx) {
   ctx.on("tools/pre-execute", guard.preExecute)
   ctx.on("agent/turn-stopping", recheckHook({ cwd: host.cwd }))
   if (guarded) ctx.on("agent/turn-stopping", finishHook({ cwd: host.cwd, readOnly }))
+  // Harness 2.0 orchestra: the lead's discipline, only for the session that runs split, never its builders
+  // or helpers; constant text, so the cached prefix holds
+  if (levels) {
+    const text = orchestraGuidance({ recon: reconOn, blueprint: Boolean(loopHost.blueprint), specTests: gatesOn, milestones: milestonesOn })
+    ctx.systemPrompt.section({
+      name: "kriya:orchestra",
+      order: 10230,
+      interpolate: false,
+      text: ({ scope }) => (scope && !builders.has(String(scope.id)) && !helpers.has(String(scope.id)) && orchestrated({ agent: scope }) ? text : ""),
+    })
+  }
   ctx.systemPrompt.section({ name: "tool:kriya_verify", order: ctx.systemPrompt.getSectionOrder("TOOL_BASH"), text: `${GUIDANCE}${v2 ? GUIDANCE_V2 : ""}${strictOn ? GUIDANCE_STRICT : ""}${defensiveOn ? GUIDANCE_DEFENSIVE : ""}${reconOn ? GUIDANCE_RECON : ""}` })
   // Long tasks: the plan's state per agent, in a late section that
   // compaction never condenses (after DSH's suffix, before the anchor's), so

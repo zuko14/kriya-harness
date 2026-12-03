@@ -15,6 +15,7 @@ const py = EXT(/\.py$/)
 const sql = EXT(/\.sql$/)
 const tests = (path) => /(^|\/)(tests?|__tests__|spec|e2e)\//.test(path) || /\.(test|spec)\.[^/]+$/.test(path) || /(^|\/)test_[^/]+\.py$/.test(path)
 const mobile = EXT(/\.(swift|kt|java|dart)$/)
+const reactNative = (path) => /\.native\.[jt]sx?$|(^|\/)(mobile|expo|app\/\(tabs\))\//.test(path) || /(^|\/)(App|index)\.(native\.)?[jt]sx?$/.test(path)
 const iac = EXT(/\.(tf|tfvars|json|ya?ml)$/)
 const tokensFile = (path) => /(^|\/)(tokens|design-tokens|theme|globals|variables|colors?)\.[^/]+$/i.test(path)
 const commentLine = (text) => /^\s*(\/\/|#|\*|\/\*|--|<!--)/.test(text)
@@ -63,6 +64,31 @@ function blockLines(content, header) {
 const ANIMATION = /\b(function\s+(animate|render|tick|loop|frame)\b|(animate|render|tick|loop|frame)\s*=\s*(async\s*)?(\([^)]*\)|\w+)\s*=>|setAnimationLoop\s*\(|useFrame\s*\(|requestAnimationFrame\s*\()/
 const GPU_RESOURCE = /\bnew\s+(THREE\.)?(\w*Geometry|\w*Material|\w*Texture|WebGLRenderTarget|WebGLRenderer)\s*\(|\bTextureLoader\s*\(\s*\)\s*\.load\s*\(/
 const ASSET = /(^|\/)(assets|public|static|models|textures|hdri|media)\/.*\.(glb|gltf|hdr|exr|ktx2|png|jpe?g)$/i
+
+/** [first, last] 1-based lines of each block whose opening line matches `header`. */
+function blocks(content, header) {
+  const lines = content.split("\n")
+  const out = []
+  for (let i = 0; i < lines.length; i++) {
+    if (!header.test(lines[i]) || !lines[i].includes("{")) continue
+    let depth = 0
+    for (let j = i; j < lines.length; j++) {
+      depth += (lines[j].match(/\{/g) ?? []).length - (lines[j].match(/\}/g) ?? []).length
+      if (depth <= 0 && j > i) {
+        out.push([i + 1, j + 1])
+        break
+      }
+    }
+  }
+  return out
+}
+// A suppression with a reason after it (`-- why` or a few words) is a decision, not an escape hatch
+const UNJUSTIFIED = /@ts-nocheck\b|@ts-ignore\b(?!\s*(?:--|:)?\s*\w[^*]{9,})|eslint-disable(?:-next-line|-line)?\b(?![^\n]*--\s*\S)/
+const SENSITIVE_PATH = /(auth|token|session|secur|crypto|passw|otp|csrf|nonce|secret|signup|login|reset|invite|apikey|api-key)/i
+const SENSITIVE_LINE = /\b(token|nonce|secret|password|passwd|otp|salt|csrf|session|api_?key|apiKey|invite|reset)\w*/i
+const WEAK_ASSERT = /\.(toBeDefined|toBeTruthy)\s*\(\s*\)|\.not\.toThrow\s*\(\s*\)/
+const STRONG_ASSERT =
+  /\.(toBe|toEqual|toStrictEqual|toMatch|toMatchObject|toMatchSnapshot|toMatchInlineSnapshot|toHaveLength|toContain|toContainEqual|toHaveBeenCalledWith|toHaveBeenCalledTimes|toHaveBeenNthCalledWith|toHaveProperty|toBeGreaterThan|toBeGreaterThanOrEqual|toBeLessThan|toBeLessThanOrEqual|toBeCloseTo|toHaveText|toHaveValue|toHaveURL|toHaveCount|toHaveAttribute|toBeInstanceOf|toThrow|toThrowError)\s*\(\s*[^)\s]|\.(toBeNull|toBeUndefined|toBeFalsy|toBeNaN)\s*\(|\bassert\.(equal|strictEqual|deepEqual|deepStrictEqual|notEqual|notStrictEqual|match|doesNotMatch|throws|rejects)\s*\(|^\s*assert\s+[^\n]*(==|!=|\bin\b|\bis\b)/
 
 /** Detector id → { files, find(file) }; `file` = { path, content, added: [{ line, text }] }. */
 export const DETECTORS = {
@@ -190,8 +216,14 @@ export const DETECTORS = {
     },
   },
   "MB-SYNC-IO": {
-    files: mobile,
-    find: (f) => onAdded(f, /\b(Data|String)\(contentsOf:|readAsStringSync\(|readAsBytesSync\(|\.execute\(\)\s*;?\s*$/, "synchronous I/O that can block the main thread"),
+    files: (p) => mobile(p) || (js(p) && reactNative(p)),
+    find: (f) =>
+      mobile(f.path)
+        ? onAdded(f, /\b(Data|String)\(contentsOf:|readAsStringSync\(|readAsBytesSync\(|\.execute\(\)\s*;?\s*$/, "synchronous I/O that can block the main thread")
+        : // React Native: the JS thread is the UI's; sync file, SQLite and storage calls freeze it
+          f.content.includes("react-native") || /\.native\.|(^|\/)(mobile|expo)\//.test(f.path)
+          ? onAdded(f, /\b(readFileSync|writeFileSync|execSync|runSync|getAllSync|getFirstSync|prepareSync|getItemSync|setItemSync)\s*\(|\blocalStorage\.(getItem|setItem)\s*\(/, "synchronous storage or file I/O on the JS thread; use the async API")
+          : [],
   },
   "MB-HARDCODE-DIM": {
     files: mobile,
@@ -290,6 +322,42 @@ export const DETECTORS = {
   "SEC-BODY-ID": {
     files: (p) => js(p) || py(p),
     find: (f) => onAdded(f, /\b(req\.body|req\.query|req\.params|request\.json\(\)|request\.args|request\.form|searchParams\.get\(|body)\W{1,3}["']?(user_?id|tenant_?id|userId|tenantId|org_?id|orgId|owner_?id|ownerId)\b/, "an owner or tenant id taken from the request; take it from the verified session"),
+  },
+  "SEC-XSS": {
+    files: (p) => js(p) || ui(p),
+    find: (f) =>
+      f.added
+        .filter(({ text }) => !commentLine(text) && /\bdangerouslySetInnerHTML\b|\.(innerHTML|outerHTML)\s*\+?=(?!=)|\binsertAdjacentHTML\s*\(|\bdocument\.write(ln)?\s*\(/.test(text) && !/\b(DOMPurify\.sanitize|sanitize\w*)\s*\(/.test(text))
+        .map(({ line }) => ({ line, why: "HTML written from a string; render text, or sanitize it on this line" })),
+  },
+  "SEC-WEAK-RAND": {
+    files: (p) => js(p) || py(p),
+    find: (f) => {
+      const hot = SENSITIVE_PATH.test(f.path)
+      return f.added
+        .filter(({ text }) => !commentLine(text) && /\bMath\.random\s*\(|(?<![\w.])random\.(random|randint|choice|choices|getrandbits|randrange)\s*\(/.test(text) && (hot || SENSITIVE_LINE.test(text)))
+        .map(({ line }) => ({ line, why: "a guessable random value where security depends on it; use crypto.randomUUID, crypto.getRandomValues or secrets" }))
+    },
+  },
+  "TS-SUPPRESS": {
+    files: (p) => js(p) && !/\.d\.ts$/.test(p),
+    find: (f) => [
+      ...f.added.filter(({ text }) => UNJUSTIFIED.test(text)).map(({ line }) => ({ line, why: "a type or lint check switched off without a reason; fix the cause, or say why after --" })),
+      ...(tests(f.path) ? [] : onAdded(f, /\bas\s+any\b|<any>\s*\w/, "an escape to any; type it, or narrow from unknown")),
+    ],
+  },
+  "QA-WEAK-ASSERT": {
+    files: (p) => tests(p) && js(p),
+    find: (f) => {
+      const added = new Set(f.added.map((a) => a.line))
+      const lines = f.content.split("\n")
+      return blocks(f.content, /\b(it|test)(\.\w+)?\s*\(/).flatMap(([a, b]) => {
+        const body = lines.slice(a - 1, b)
+        const weak = body.findIndex((l) => WEAK_ASSERT.test(l))
+        if (weak === -1 || body.some((l) => STRONG_ASSERT.test(l)) || !added.has(a + weak)) return []
+        return [{ line: a + weak, why: "this test only checks that something exists or doesn't throw; assert the value" }]
+      })
+    },
   },
   "SEC-EVAL": {
     files: (p) => js(p) || py(p),

@@ -102,6 +102,18 @@ test("SA-05: standalone switches are the local Harness 2.0 ones; defaults are un
   assert.ok(!turned.includes("gates"), "the person's --no-gates wins")
   assert.equal(env.KRIYA_GATES, "off")
   assert.equal(env.KRIYA_MCP, undefined)
+  // Owner, 2026-12-03: Standalone turns on every local feature, each still the person's to turn off
+  for (const flag of ["loop-v2", "anchor", "repo-tools", "provider-tools", "deploy"]) assert.ok(STANDALONE_SWITCHES.includes(flag), flag)
+  for (const flag of STANDALONE_SWITCHES) assert.ok(SWITCHES.some(([f]) => f === flag), `${flag} is a real switch`)
+  const all = {}
+  const on = applyWorkforce(all, true, STANDALONE_SWITCHES)
+  assert.deepEqual(new Set(on), new Set(STANDALONE_SWITCHES))
+  const declined = { KRIYA_SWITCHES_SET: "repo-tools,deploy", KRIYA_REPO_TOOLS: "off", KRIYA_DEPLOY: "off" }
+  applyWorkforce(declined, true, STANDALONE_SWITCHES)
+  assert.equal(declined.KRIYA_REPO_TOOLS, "off")
+  assert.equal(declined.KRIYA_DEPLOY, "off")
+  // Connected (not standalone), the owner's workforce list is unchanged
+  assert.deepEqual(applyWorkforce({}, true).sort(), [...WORKFORCE_SWITCHES].sort())
   // SWITCHES defaults stay off for every Harness 2.0 switch outside Standalone/workforce
   for (const [flag, , byDefault] of SWITCHES) if (WORKFORCE_SWITCHES.includes(flag)) assert.equal(byDefault, false, flag)
 })
@@ -300,6 +312,8 @@ test("SA-WEB: plain `kriya` boots the real Web UI signed out, every plugin activ
     })
   })
   const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("KRIYA_") || k === "KRIYA_HOME"))
+  // A machine running Ollama would have its model found (LO-04 covers that); keep this boot hermetic
+  base.KRIYA_LOCAL_MODEL = "off"
   const child = spawn(process.execPath, [join(ROOT, "bin", "kriya.js"), "--no-open", "--port", String(port)], { cwd: realpathSync(mkdtempSync(join(tmpdir(), "kriya-sa-web-"))), env: base })
   let output = ""
   child.stdout.on("data", (d) => (output += d))
@@ -313,7 +327,7 @@ test("SA-WEB: plain `kriya` boots the real Web UI signed out, every plugin activ
     const shown = output.replace(/[A-Za-z0-9_-]{43}/g, "<token>").slice(0, 3000)
     assert.equal(status, 401, shown)
     assert.match(output, /Standalone Mode/, shown)
-    assert.match(output, /Harness 2\.0 is on: cartridges, orchestra, gates, critic, milestones, grounding, explore, runstrip/, shown)
+    assert.match(output, /Harness 2\.0 is on: anchor, loop-v2, cartridges, orchestra, gates, critic, milestones, grounding, repo-tools, deploy, explore, runstrip, provider-tools/, shown)
     assert.match(output, /no model is set up yet: open the Developer tab/, shown)
     assert.doesNotMatch(output, /startup failed|did not activate|Unhandled|unhandled rejection/i, shown)
   } finally {

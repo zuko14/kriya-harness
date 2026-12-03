@@ -28,6 +28,15 @@ const GOAL = 600
 const FILES = 12
 const MAX_ACCEPTANCE = 3
 
+// Harness 2.0 blueprint ("think once, execute cheap"): the head's design for one step, so a small
+// worker builds instead of rediscovering the architecture. Bounded so a 32K-token local worker keeps
+// its headroom: the rendered block never exceeds BLUEPRINT_CHARS
+export const BLUEPRINT_CHARS = 1600
+const BP = { approach: 600, symbol: 120, symbols: 8, edge: 160, edges: 6, verify: 300 }
+// The prior-attempts ledger in section [5]: at most LEDGER_CHARS, advice cut to ADVICE_SNIPPET
+export const LEDGER_CHARS = 1400
+const ADVICE_SNIPPET = 220
+
 // A step's builder is bounded by code, apart from the turn budget (which
 // gives every agent 150 steps and 60 minutes, so 4 runs of one step could
 // take 4 hours with nothing to show). Found on a real long task: a step-1
@@ -75,7 +84,7 @@ function dependencies(value, n) {
  * can only add to what must hold; it can't replace the person's check.
  * @returns {{ goal: string, steps: Array<{ title: string, doneWhen: string, files: string[], after?: number[] }>, kind?: string, invariants?: string[], acceptance?: string[] }}
  */
-export function validatePlan(input, { v2 = false, strict = false, defensive = false, roles, contracts: contractNames, specTests = false, explore = false } = {}) {
+export function validatePlan(input, { v2 = false, strict = false, defensive = false, roles, contracts: contractNames, specTests = false, explore = false, blueprint: blueprints = false } = {}) {
   const goal = clean(input?.goal, GOAL)
   if (!goal) throw new VerifyError("A plan needs a goal: one sentence on what the task is for.")
   const steps = Array.isArray(input?.steps) ? input.steps : []
@@ -106,7 +115,9 @@ export function validatePlan(input, { v2 = false, strict = false, defensive = fa
       if (!Number.isInteger(takes) || takes < MIN_TAKES || takes > MAX_TAKES) throw new VerifyError(`Step ${i + 1}'s explore is ${MIN_TAKES} or ${MAX_TAKES} takes; or leave it out.`)
       if (!EXPLORE_ROLES.includes(role)) throw new VerifyError(`Step ${i + 1} explores only with role ${EXPLORE_ROLES.join(", ")}: takes are for creative work.`)
     }
-    return { title, doneWhen, files, ...(v2 && { after: dependencies(step?.after, i + 1) }), ...(role && { role }), ...(contracts?.length && { contracts }), ...(spec && { specTests: true }), ...(takes && { explore: takes }) }
+    // Harness 2.0 blueprint: the head's design for this step; without the option, never read
+    const blueprint = blueprints ? cleanBlueprint(step?.blueprint) : undefined
+    return { title, doneWhen, files, ...(v2 && { after: dependencies(step?.after, i + 1) }), ...(role && { role }), ...(contracts?.length && { contracts }), ...(spec && { specTests: true }), ...(takes && { explore: takes }), ...(blueprint && { blueprint }) }
   })
   // A spec step writes tests from the contracts and criteria before the code exists: nothing that
   // builds the code may come before it
@@ -120,6 +131,54 @@ export function validatePlan(input, { v2 = false, strict = false, defensive = fa
   const { premortem, problem } = defensive ? checkPremortem(input?.premortem, out.length) : {}
   if (problem) throw new VerifyError(problem)
   return { goal, steps: out, ...(strict && contract(input, goal, out.length)), ...(premortem && { premortem }) }
+}
+
+/** A step's blueprint, cleaned and bounded: an object of short fields, or a bare string as its approach. Nothing usable: undefined. */
+export function cleanBlueprint(value) {
+  const raw = typeof value === "string" ? { approach: value } : value && typeof value === "object" ? value : undefined
+  if (!raw) return undefined
+  const list = (v, n, size) => (Array.isArray(v) ? v : typeof v === "string" ? [v] : []).map((x) => clean(x, size)).filter(Boolean).slice(0, n)
+  const out = {
+    approach: clean(raw.approach, BP.approach),
+    symbols: list(raw.symbols, BP.symbols, BP.symbol),
+    edgeCases: list(raw.edge_cases ?? raw.edgeCases, BP.edges, BP.edge),
+    verify: clean(raw.verify ?? raw.verify_note ?? raw.verifyNote, BP.verify),
+  }
+  return out.approach || out.symbols.length || out.edgeCases.length || out.verify ? out : undefined
+}
+
+/** The blueprint as builder lines, never longer than BLUEPRINT_CHARS in all. */
+export function blueprintLines(bp) {
+  const lines = ["", "The lead's blueprint for this step (follow it; if the code proves part of it wrong, do what the code needs and say why in your summary):"]
+  if (bp.approach) lines.push(`- Approach: ${bp.approach}`)
+  if (bp.symbols.length) lines.push(`- Symbols and files to change: ${bp.symbols.join("; ")}`)
+  if (bp.edgeCases.length) lines.push(`- Edge and error cases to handle: ${bp.edgeCases.join("; ")}`)
+  if (bp.verify) lines.push(`- How to prove it: ${bp.verify}`)
+  let text = lines.join("\n")
+  if (text.length > BLUEPRINT_CHARS) text = `${text.slice(0, BLUEPRINT_CHARS - 1)}…`
+  return text.split("\n")
+}
+
+/**
+ * Section [5]'s prior-attempts ledger: what each earlier attempt of this step was and how it ended,
+ * from the harness's own records (never a builder's summary), so a head taking over doesn't repeat
+ * a dead end. Bounded by LEDGER_CHARS; the newest attempts are kept when it must cut.
+ * @param {Array<{ attempt: number, tier?: string, kind?: string, sig?: string, gates?: string[], rolledBack?: boolean, setAside?: boolean, stopped?: string, advice?: string[] }>} history
+ */
+export function ledgerLines(history) {
+  if (!history?.length) return []
+  const row = (h) => {
+    const what = [h.kind ?? "failed", ...(h.gates?.length ? [`gate ${h.gates.join(", ")}`] : []), ...(h.sig ? [`signature ${h.sig.slice(0, 8)}`] : [])].join("; ")
+    const fate = h.rolledBack ? " Its files were rolled back." : h.setAside ? " Its files were set aside." : ""
+    const stopped = h.stopped ? ` Its builder was stopped at ${h.stopped}.` : ""
+    const advice = h.advice?.length ? ` Advice it got: "${h.advice.map((a) => clean(a, ADVICE_SNIPPET)).join(" / ")}"` : ""
+    return `- Attempt ${h.attempt}${h.tier ? ` (${h.tier})` : ""}: ${what}.${fate}${stopped}${advice}`
+  }
+  const head = ["", "Earlier attempts of this step, from the harness's records (don't repeat an approach that already failed):"]
+  const rows = history.map(row)
+  while (rows.length > 1 && [...head, ...rows].join("\n").length > LEDGER_CHARS) rows.shift()
+  const text = [...head, ...rows].join("\n")
+  return (text.length > LEDGER_CHARS ? `${text.slice(0, LEDGER_CHARS - 1)}…` : text).split("\n")
 }
 
 function contract(input, goal, steps) {
@@ -242,7 +301,7 @@ export function loopStateText(cwd, sessionId) {
 }
 
 /** What a fresh builder is told: the goal, the plan, its one step and, on a retry, what failed; with v2, the person's confirmed rules */
-export function builderPrompt(plan, n, previous, rules = [], { limits = builderLimits(), checked = true, briefing = [], cartridge, slices, polish } = {}) {
+export function builderPrompt(plan, n, previous, rules = [], { limits = builderLimits(), checked = true, briefing = [], cartridge, slices, polish, history } = {}) {
   const step = plan.steps[n - 1]
   const lines = [
     // Harness 2.0: the role's cartridge first and byte-stable, so a cached prefix holds across builders
@@ -260,6 +319,8 @@ export function builderPrompt(plan, n, previous, rules = [], { limits = builderL
     `It is done when: ${step.doneWhen}`,
   ]
   if (step.files.length) lines.push(`Files it is expected to touch: ${step.files.join(", ")}`)
+  // Section [4], stable for every attempt of the step: only plans validated with blueprints carry one
+  if (step.blueprint) lines.push(...blueprintLines(step.blueprint))
   if (plan.invariants?.length) lines.push(`These must not change: ${plan.invariants.join(", ")}`)
   if (plan.acceptance?.length) lines.push(`These commands must also exit 0: ${plan.acceptance.join("; ")}`)
   if (plan.premortem) {
@@ -294,6 +355,8 @@ export function builderPrompt(plan, n, previous, rules = [], { limits = builderL
   if (previous?.kind === "tests changed")
     lines.push("The check passed only with changed tests or check files; on the originals it fails (above). Fix the code so the original tests pass; don't change existing tests.")
   if (previous?.note) lines.push(previous.note)
+  // Section [5]: every earlier attempt's tier and outcome (orchestra only), after [1]–[4] so the cached prefix holds
+  if (history?.length) lines.push(...ledgerLines(history))
   // Harness 2.0 W6: one polish attempt after a pass, with the critic's major defects
   if (polish?.length) lines.push(...polishSection(polish))
   return lines.join("\n")
@@ -319,6 +382,9 @@ function noteInterruption(root, sessionId, label) {
   writeProgress(root, sessionId, { ...progress, interrupted: { ...progress.interrupted, [label]: count + 1 } })
   return true
 }
+
+/** The ids of the gates a check run failed (from the run's own record) */
+const failedGates = (run) => (run?.gates ?? []).filter((g) => g.status === "fail").map((g) => g.id)
 
 const textOf = (blocks) =>
   (Array.isArray(blocks) ? blocks : [])
@@ -371,7 +437,7 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
   const save = v2?.snapshot ?? guard?.snapshot
   const lastRun = guard && status[n - 1].status === "fail" ? readProgress(root, sessionId).runs.findLast((r) => r.step === label) : undefined
   let previous = lastRun?.excerpt
-    ? { attempt: status[n - 1].attempts, command: lastRun.command, exitCode: lastRun.exitCode, timedOut: lastRun.timedOut, output: lastRun.excerpt, kind: lastRun.kind, sig: lastRun.sig }
+    ? { attempt: status[n - 1].attempts, command: lastRun.command, exitCode: lastRun.exitCode, timedOut: lastRun.timedOut, output: lastRun.excerpt, kind: lastRun.kind, sig: lastRun.sig, ...(failedGates(lastRun).length && { gates: failedGates(lastRun) }) }
     : undefined
   let best
   // The files the next builder starts from
@@ -387,6 +453,10 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
   let earlierRun
   let headTried = false
   let forceHead = false
+  // Orchestra: each failed attempt's tier and outcome, for section [5] of the next builder's prompt
+  const history = orchestra ? [] : undefined
+  // The cartridge's own escalation point (the profile's, when set, still wins: src/orchestra.js)
+  const escalation = Number.isInteger(cartridge?.escalateAfter) ? { cartridgeEscalate: cartridge.escalateAfter } : {}
   const rollBack = async (why) => {
     if (!guard?.restore || !base) return false
     await guard.restore(base, why)
@@ -409,7 +479,7 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
     const before = status[n - 1]
     if (before.status === "pass") return { status: "pass", step: n, title: plan.steps[n - 1].title, attempts: before.attempts, builders, note: "This step already passed." }
     const live = { n, attempt: builders.length + 1, startedAt: now(), steps: 0 }
-    const tier = orchestra?.tier({ attempt: (before.attempts ?? 0) + 1, previous, earlier: earlierRun, force: forceHead, step: plan.steps[n - 1] })
+    const tier = orchestra?.tier({ attempt: (before.attempts ?? 0) + 1, previous, earlier: earlierRun, force: forceHead, step: plan.steps[n - 1], ...escalation })
     if (tier) {
       live.tier = tier
       if (tier === orchestra.head) headTried = true
@@ -418,7 +488,7 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
     building.set(sessionId, live)
     let built
     try {
-      built = await spawn(builderPrompt(plan, n, previous, v2?.rules, { limits, checked: hasCheck, briefing, ...(cartridge && { cartridge }), ...(slices && { slices }) }), `Step ${n}: ${plan.steps[n - 1].title}`, live)
+      built = await spawn(builderPrompt(plan, n, previous, v2?.rules, { limits, checked: hasCheck, briefing, ...(cartridge && { cartridge }), ...(slices && { slices }), ...(history?.length && { history: [...history] }) }), `Step ${n}: ${plan.steps[n - 1].title}`, live)
     } finally {
       if (building.get(sessionId) === live) building.delete(sessionId)
     }
@@ -455,11 +525,17 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
     }
     // Harness 2.0 W6 (WD-13): after a pass, the critic may earn one polish attempt; kept only if
     // every check and gate still passes, otherwise the passing files go back and are checked again
+    let review
     if (checked.status === "pass" && polish) {
       const failures = verdict(readProgress(root, sessionId)).steps.find((s) => s.step === label)?.failures ?? 0
-      const defects = failures + 1 < MAX_ATTEMPTS ? ((await polish.critique(plan.steps[n - 1], n).catch(() => [])) ?? []).filter((d) => d.severity === "major") : []
-      const passing = defects.length ? await polish.snapshot(`step ${n} passed, before polish`).catch(() => undefined) : undefined
-      if (passing) {
+      // On the last attempt no polish can run: the critic still reviews, as advice only, recorded for the proof
+      const advisory = failures + 1 >= MAX_ATTEMPTS
+      // The passing files, saved first: the diff the critic reads, and what a broken polish goes back to
+      const passing = await polish.snapshot(`step ${n} passed, before review`).catch(() => undefined)
+      const found = (await polish.critique(plan.steps[n - 1], n, { ...(base && { from: base }), ...(passing && { to: passing }), ...(advisory && { advisory: true }) }).catch(() => [])) ?? []
+      const defects = advisory ? [] : found.filter((d) => d.severity === "major")
+      if (advisory && found.length) review = { advisory: true, major: found.filter((d) => d.severity === "major").length, minor: found.filter((d) => d.severity === "minor").length, defects: found.slice(0, 6) }
+      if (defects.length && passing) {
         const live = { n, attempt: builders.length + 1, startedAt: now(), steps: 0, polish: true }
         const tier = orchestra?.tier({ attempt: MAX_ATTEMPTS, step: plan.steps[n - 1] })
         if (tier) live.tier = tier
@@ -471,7 +547,7 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
           if (building.get(sessionId) === live) building.delete(sessionId)
         }
         builders.push({ stopReason: built.stopReason ?? "completed", summary: textOf(built.output).slice(-600), steps: live.steps, polish: true })
-        noteBuilder(root, sessionId, { step: label, stopReason: builders.at(-1).stopReason, steps: live.steps, ms: now() - live.startedAt, polish: defects.length, ...(live.tier && { tier: live.tier }), ...(cartridge && { cartridge: `${cartridge.id}@${cartridge.version}` }) })
+        noteBuilder(root, sessionId, { step: label, stopReason: builders.at(-1).stopReason, steps: live.steps, ms: now() - live.startedAt, polish: defects.length, ...(live.tokens && { tokens: live.tokens }), ...(live.tier && { tier: live.tier }), ...(cartridge && { cartridge: `${cartridge.id}@${cartridge.version}` }) })
         const after = await verify(label)
         if (after.status === "pass") return { status: "pass", step: n, title: plan.steps[n - 1].title, attempts: after.attempts, builders, command: after.command, output: "", verdict: after.verdict, polished: defects.length }
         await polish.restore(passing, `polish of step ${n} broke a check`)
@@ -480,10 +556,11 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
       }
     }
     if (checked.status === "pass" || checked.status === "blocked")
-      return { status: checked.status, step: n, title: plan.steps[n - 1].title, attempts: checked.attempts, builders, command: checked.command, output: checked.output ?? "", verdict: checked.verdict, ...(undone && { rolledBack: true }) }
+      return { status: checked.status, step: n, title: plan.steps[n - 1].title, attempts: checked.attempts, builders, command: checked.command, output: checked.output ?? "", verdict: checked.verdict, ...(undone && { rolledBack: true }), ...(review && { review }) }
     const earlier = previous
     earlierRun = earlier
-    previous = { attempt: checked.attempts, command: checked.command, exitCode: checked.exitCode, timedOut: checked.timedOut, output: checked.output, ...(checked.failure && { kind: checked.failure }), ...(checked.signature && { sig: checked.signature }) }
+    const gatesFailed = failedGates(checked)
+    previous = { attempt: checked.attempts, command: checked.command, exitCode: checked.exitCode, timedOut: checked.timedOut, output: checked.output, ...(checked.failure && { kind: checked.failure }), ...(checked.signature && { sig: checked.signature }), ...(gatesFailed.length && { gates: gatesFailed }) }
     const repeated = guard && checked.signature && earlier?.sig === checked.signature
     // A builder that died on an error says nothing about the code; its attempts just run out
     // Only exit 126/127 proves the command can't run; ENOENT or a missing module can be the code's own bug
@@ -518,6 +595,10 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
           note: `Attempt ${checked.attempts} failed further from passing (${checked.failure}) than attempt ${best.attempt} (${best.previous.kind}), so its changes were set aside: the files are as attempt ${best.attempt} left them, and the output above is that attempt's. Try a different fix.`,
         }
       } else best = { rank, tree, attempt: checked.attempts, previous }
+    }
+    if (history) {
+      const b = builders.at(-1)
+      history.push({ attempt: checked.attempts, ...(live.tier && { tier: live.tier === orchestra.head ? "head" : "worker" }), ...(checked.failure && { kind: checked.failure }), ...(checked.signature && { sig: checked.signature }), ...(gatesFailed.length && { gates: gatesFailed }), ...(b.rolledBack && { rolledBack: true }), ...(b.setAside && { setAside: true }), ...(live.stopped && { stopped: live.stopped }), ...(live.adviceNotes?.length && { advice: live.adviceNotes.slice(-2) }) })
     }
     status[n - 1] = { ...before, status: "fail", attempts: checked.attempts }
   }
@@ -556,7 +637,7 @@ async function exploreTakes({ plan, n, label, takes, root, cwd, sessionId, spawn
       if (building.get(sessionId) === live) building.delete(sessionId)
     }
     builders.push({ stopReason: built.stopReason ?? "completed", summary: textOf(built.output).slice(-600), steps: live.steps, take: v })
-    noteBuilder(root, sessionId, { step: label, stopReason: builders.at(-1).stopReason, steps: live.steps, ms: now() - live.startedAt, take: v, direction: hint.id, ...(live.tier && { tier: live.tier }), ...(cartridge && { cartridge: `${cartridge.id}@${cartridge.version}` }) })
+    noteBuilder(root, sessionId, { step: label, stopReason: builders.at(-1).stopReason, steps: live.steps, ms: now() - live.startedAt, take: v, direction: hint.id, ...(live.tokens && { tokens: live.tokens }), ...(live.tier && { tier: live.tier }), ...(cartridge && { cartridge: `${cartridge.id}@${cartridge.version}` }) })
     const tree = await explore.snapshot(`explore take ${v} of step ${n}: ${hint.id}`)
     // The dev server must serve this take before any gate looks at it
     const reload = served !== undefined && explore.reloaded ? await explore.reloaded(served) : { ok: true }
