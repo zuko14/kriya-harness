@@ -171,8 +171,41 @@ export function confirmedCheck(cwd) {
   const root = projectRoot(cwd)
   const fromEnv = (process.env.KRIYA_VERIFY_CHECK ?? "").trim()
   if (fromEnv && fromEnv.length <= COMMAND_LIMIT && !/[\r\n]/.test(fromEnv)) return { root, command: fromEnv, source: "KRIYA_VERIFY_CHECK" }
-  const entry = readChecks()[root]
-  return entry && typeof entry.command === "string" ? { root, ...entry } : undefined
+  const projects = readChecks()
+  const entry = projects[root]
+  if (entry && typeof entry.command === "string") return { root, ...entry }
+  if (process.env.KRIYA_AUTO_CHECK !== "on") return undefined
+  // Auto-check (switch auto-check; on in Standalone, owner 2026-12-05: "Not checked" on every step of a
+  // finished task): with no check of the person's, Kriya picks one by code from the project's own files
+  // and keeps it, so later edits can't swap it. The person's choice (Proof tab, kriya verify use) replaces it.
+  const auto = autoCheck(discoverChecks(root))
+  if (!auto) return undefined
+  projects[root] = { command: auto.command, source: auto.source, auto: true, confirmedAt: new Date().toISOString() }
+  try {
+    writeJson(checksFile(), { version: 1, projects })
+  } catch {
+    // Unsaved: chosen again next time, the same way
+  }
+  return { root, ...projects[root] }
+}
+
+// Package scripts that together prove the work, in the order to run them; build is left out (slow, and a
+// passing typecheck and test cover what it would catch first)
+const AUTO_SCRIPTS = ["typecheck", "lint", "test"]
+
+/**
+ * The check Kriya picks when the person hasn't: the project's "check" script alone, else its typecheck,
+ * lint and test scripts together, else the first check found (make, cargo, go, pytest…).
+ * @param {Array<{ command: string, source: string }>} found discoverChecks' result
+ */
+export function autoCheck(found) {
+  if (!found.length) return undefined
+  const named = (name) => found.find((c) => c.source.endsWith(`script "${name}"`))
+  const whole = named("check")
+  if (whole) return { command: whole.command, source: "chosen by Kriya: the project's check script" }
+  const parts = AUTO_SCRIPTS.map(named).filter(Boolean)
+  if (parts.length) return { command: parts.map((c) => c.command).join(" && "), source: `chosen by Kriya: the project's ${parts.map((c) => c.source.match(/"(\w+)"/)?.[1]).join(", ")} scripts` }
+  return { command: found[0].command, source: `chosen by Kriya: ${found[0].source}` }
 }
 
 /**

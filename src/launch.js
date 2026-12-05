@@ -4,7 +4,7 @@ import { join } from "node:path"
 
 import { broadcastRun } from "./daemon.js"
 import { BODY_ENCODING, ORCHESTRA_ALIAS, startGatewayProxy } from "./gateway-proxy.js"
-import { CASCADE_ALIAS, cascadeName } from "./orchestra.js"
+import { CASCADE_ALIAS, cascadeName, shortName } from "./orchestra.js"
 import { BASE_PATH, KriyaError, models, unreachable } from "./api.js"
 import { applyWorkforce, DEFAULT_MODE, modeEnv, SET_BY_PERSON, STANDALONE_SWITCHES } from "./modes.js"
 import { chosenLocal, LOCAL_WORKER, localPicks, localRoutes, localWorker } from "./local-model.js"
@@ -144,10 +144,10 @@ export async function startTier(device, list = models) {
 }
 
 /** @param {{ url: string, token: string } | null} device */
-/** The picker's name for the Orchestration choice: which model leads and which builds. */
+/** The picker's name for the Orchestration choice: the model that leads, then the one that builds */
 export function orchestraName(orchestra, names = {}) {
-  const plain = (tier) => String(names[tier] ?? `Kriya ${tier}`).replace(/ · (budget|balanced|escalation)$/, "")
-  return `Orchestration · ${plain(orchestra.head)} leads, ${plain(orchestra.worker)} builds`.slice(0, 120)
+  const short = (tier) => shortName(names[tier] ?? `Kriya ${tier}`)
+  return `Orchestration · ${short(orchestra.head)} + ${short(orchestra.worker)}`.slice(0, 64)
 }
 
 export function launchEnv(device, base = process.env, mode = DEFAULT_MODE, tier = START_TIERS[0], allowed = START_TIERS, names = {}, limits = {}, images = [], orchestra, pick = false, local = null, own = null, standalone = false) {
@@ -204,6 +204,7 @@ export function launchEnv(device, base = process.env, mode = DEFAULT_MODE, tier 
   delete env.KRIYA_OWN_MODELS
   delete env.KRIYA_OWN_MODEL_IDS
   delete env.KRIYA_KEY_HASHES
+  delete env.KRIYA_EFFORT_MODELS
   // Standalone Mode only from the launcher, never the shell (plugins read it: src/api.js deviceFromEnv)
   delete env.KRIYA_STANDALONE
   delete env.KRIYA_STANDALONE_REASON
@@ -249,11 +250,7 @@ export function launchEnv(device, base = process.env, mode = DEFAULT_MODE, tier 
         levels.head !== LOCAL_WORKER
       ) {
         env.KRIYA_LOCAL_LEAD_PICK = LOCAL_LEAD_ALIAS
-        env.KRIYA_LOCAL_LEAD_NAME =
-          `Local lead · ${String(named[LOCAL_WORKER] ?? "Local").replace(/^Local · /, "")} + ${named[levels.head] ?? levels.head}`.slice(
-            0,
-            80,
-          )
+        env.KRIYA_LOCAL_LEAD_NAME = `Local lead · ${shortName(named[LOCAL_WORKER] ?? "Local")} + ${shortName(named[levels.head] ?? levels.head)}`.slice(0, 64)
         // KRIYA_LOCAL_LEAD=on: sessions start on it (only ever a choice the launcher offers)
         if (base.KRIYA_LOCAL_LEAD === "on")
           env.KRIYA_START_TIER = LOCAL_LEAD_ALIAS
@@ -275,6 +272,13 @@ export function launchEnv(device, base = process.env, mode = DEFAULT_MODE, tier 
           env.KRIYA_START_TIER = CASCADE_ALIAS
       }
   }
+  }
+  // Effort (src/effort.js): the picker ids that offer effort levels, OpenRouter models (it takes one effort
+  // field for every model it serves) and the Orchestration and Cascade choices they lead
+  if (base.KRIYA_EFFORT === "on") {
+    const ids = ownModels.filter((m) => own?.routes?.[m.id]?.provider === "openrouter").map((m) => m.id)
+    const led = ids.includes(env.KRIYA_ORCHESTRA_HEAD) ? [env.KRIYA_ORCHESTRA_PICK, env.KRIYA_CASCADE_PICK].filter(Boolean) : []
+    if (ids.length) env.KRIYA_EFFORT_MODELS = [...ids, ...led].join(",")
   }
   // The folder sandbox denies writes to ~/.supabase, so the Supabase CLI couldn't start in the agent's shell;
   // a writable home of its own (any mode, since the mode can change mid-session). A home the person set wins

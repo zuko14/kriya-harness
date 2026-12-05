@@ -11,7 +11,7 @@ import { savePlan } from "../src/loop.js"
 import { targetedTests } from "../src/recon.js"
 import { silencers, weakenedTest } from "../src/strict.js"
 import { _reset, classifyCall, linkChild, noteCall, noteInlined, usageOf } from "../src/usage.js"
-import { confirmCheck, verifyStep } from "../src/verify.js"
+import { autoCheck, clearCheck, confirmCheck, confirmedCheck, verifyStep } from "../src/verify.js"
 import { freshHome } from "./helpers.js"
 
 // 2026-12-05 (owner's spec in chat; Kriya-Tavi status.md "Cascade"): the anti-cheat
@@ -327,4 +327,31 @@ test("US-01: the Used panel counts executed calls, builders count for their lead
   assert.deepEqual(u.kriya, [{ name: "kriya_plan", count: 1 }])
   assert.deepEqual(usageOf("b2"), u, "a builder's view is its lead's")
   _reset()
+})
+
+test("AC-AUTO-01: auto-check picks the project's own scripts by code, keeps them, and yields to the person's choice", () => {
+  const home = freshHome()
+  const prev = { home: process.env.KRIYA_HOME, auto: process.env.KRIYA_AUTO_CHECK }
+  process.env.KRIYA_HOME = home
+  try {
+    const dir = repo({ "package.json": JSON.stringify({ scripts: { test: "node --test", lint: "eslint .", typecheck: "tsc", build: "vite build" } }), "pnpm-lock.yaml": "" })
+    clearCheck(dir) // repo() confirms "npm test" for the other tests
+    delete process.env.KRIYA_AUTO_CHECK
+    assert.equal(confirmedCheck(dir), undefined, "off: as before")
+    process.env.KRIYA_AUTO_CHECK = "on"
+    const picked = confirmedCheck(dir)
+    assert.equal(picked.command, "pnpm run typecheck && pnpm run lint && pnpm run test")
+    assert.equal(picked.auto, true)
+    // Kept: a later script change (the agent's edit) doesn't swap it
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { check: "echo ok" } }))
+    assert.equal(confirmedCheck(dir).command, picked.command)
+    // The person's choice replaces it
+    confirmCheck(dir, "pnpm run test")
+    assert.deepEqual([confirmedCheck(dir).command, confirmedCheck(dir).auto], ["pnpm run test", undefined])
+    assert.deepEqual(autoCheck([{ command: "make check", source: 'Makefile target "check"' }]), { command: "make check", source: 'chosen by Kriya: Makefile target "check"' })
+    assert.equal(autoCheck([{ command: "npm run check", source: 'package.json script "check"' }, { command: "npm test", source: 'package.json script "test"' }]).command, "npm run check")
+    assert.equal(autoCheck([]), undefined)
+  } finally {
+    for (const [k, v] of [["KRIYA_HOME", prev.home], ["KRIYA_AUTO_CHECK", prev.auto]]) v === undefined ? delete process.env[k] : (process.env[k] = v)
+  }
 })

@@ -135,9 +135,12 @@
           })() .filter((m) => m && typeof m.id === 'string' &&
           limits[m.id]).map((m) => ({ id: m.id, name: String(m.name || m.id),
           contextWindow: limits[m.id].contextWindow, maxTokens:
-          limits[m.id].maxTokens })))) ((() => { try { return
-          JSON.parse(process.env.KRIYA_MODEL_NAMES || '{}') } catch { return {}
-          } })(), Object.assign((() => { try { return
+          limits[m.id].maxTokens }))) .map((m) =>
+          (process.env.KRIYA_EFFORT_MODELS || '').split(',').includes(m.id) ? {
+          ...m, reasoningEfforts: { low: 'low', medium: 'medium', high: 'high',
+          xhigh: 'xhigh' }, compat: { thinkingFormat: 'openrouter' } } : m))
+          ((() => { try { return JSON.parse(process.env.KRIYA_MODEL_NAMES ||
+          '{}') } catch { return {} } })(), Object.assign((() => { try { return
           JSON.parse(process.env.KRIYA_MODEL_LIMITS || '{}') } catch { return {}
           } })(), Object.fromEntries((() => { try { return
           JSON.parse(process.env.KRIYA_OWN_MODELS || '[]') } catch { return [] }

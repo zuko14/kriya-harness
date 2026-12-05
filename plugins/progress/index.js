@@ -39,8 +39,8 @@ export function handler({ folderOf, verdictOf = currentVerdict }) {
       ? { goal: progress.plan.goal, at: progress.plan.at, steps: planStatus(cwd, id).map((s, i) => ({ ...s, doneWhen: progress.plan.steps[i].doneWhen, files: progress.plan.steps[i].files })) }
       : null
     return {
-      check: check ? { command: check.command, source: check.source ?? "kriya verify use" } : null,
-      ...(!check && { suggestions: discoverChecks(cwd).slice(0, SUGGESTIONS).map((s) => ({ command: s.command, source: s.source })) }),
+      check: check ? { command: check.command, source: check.source ?? "kriya verify use", ...(check.auto === true && { auto: true }) } : null,
+      ...((!check || check.auto) && { suggestions: discoverChecks(cwd).slice(0, SUGGESTIONS).map((s) => ({ command: s.command, source: s.source })) }),
       plan,
       earlierPlans: progress.earlier?.length ?? 0,
       verdict: { status: verdict.status, ...(verdict.stale && { stale: true }), ...(verdict.touched && { touched: verdict.touched }) },

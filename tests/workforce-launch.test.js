@@ -128,7 +128,7 @@ test("WT-WF-05: the picker's Orchestration choice: named by its models, started 
     assert.equal(aliased(b, p, hh, a), b, "anything else passes byte for byte")
   const names = { escalation: "gemini-4-neon", budget: "DeepSeek V4.1 Flash 1017 · budget" }
   const o = { head: "escalation", worker: "budget" }
-  assert.equal(orchestraName(o, names), "Orchestration · gemini-4-neon leads, DeepSeek V4.1 Flash 1017 builds")
+  assert.equal(orchestraName(o, names), "Orchestration · gemini-4-neon + DeepSeek V4.1 Flash 1017")
   const device = { url: "https://kriya.example", token: "t" }
   const picked = launchEnv(device, {}, undefined, "escalation", ["budget", "escalation"], names, {}, [], o, true)
   assert.deepEqual([picked.KRIYA_START_TIER, picked.KRIYA_ORCHESTRA_PICK, picked.KRIYA_ORCHESTRA_HEAD], ["orchestra", "orchestra", "escalation"])

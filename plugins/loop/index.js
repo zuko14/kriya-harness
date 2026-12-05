@@ -8,6 +8,7 @@ import { extname, join, resolve } from "node:path"
 import { cartridgeSource, ROLES, selectCartridge } from "../../src/cartridges.js"
 import { pinFor } from "../../src/crew.js"
 import { checkpoint, restoreTree, trackedRoot, treeChanges, treeFileDiff } from "../../src/checkpoints.js"
+import { autoEffort, noteRequest } from "../../src/effort.js"
 import { architectStep,
   cascadeTierFor,
   criticTier,
@@ -1528,15 +1529,31 @@ export function apply(ctx) {
     return decision
   })
   // Plan todos (switch plan-todos, on): the plan as a ticking checklist in DSH's task list
-  if (process.env.KRIYA_PLAN_TODOS !== "off")
-    ctx.on(
-      "tools/post-execute",
-      todoHook({
-        cwd: host.cwd,
-        isBuilder: loopHost.isBuilder,
-        last: new WeakMap(),
-      }),
-    )
+  if (process.env.KRIYA_PLAN_TODOS !== "off") {
+    const todoHost = { cwd: host.cwd, isBuilder: loopHost.isBuilder, last: new WeakMap() }
+    ctx.on("tools/post-execute", todoHook(todoHost))
+    // DSH clears the todo dock at each turn's start: a plan still open shows again on the turn's first step
+    ctx.on("agent/pre-step", async (args, next) => {
+      const decision = await next()
+      const { agent, step, signal } = args ?? {}
+      if (step !== 1 || !agent?.session || loopHost.isBuilder({ agent })) return decision
+      try {
+        const todos = planTodos(planStatus(await host.cwd({ agent, signal }), String(agent.id)))
+        if (todos.some((t) => t.status !== "completed")) {
+          todoHost.last.set(agent, JSON.stringify(todos))
+          agent.session.append("todo/write", { todos })
+        }
+      } catch {
+        // The checklist is a view; the work goes on without it
+      }
+      return decision
+    })
+  }
+  // Effort (switch effort, src/effort.js): with no effort of the person's, one per turn by code
+  if (process.env.KRIYA_EFFORT === "on") {
+    ctx.on("agent/pre-step", noteRequest)
+    ctx.on("agent/request", autoEffort())
+  }
   // Lean mode (src/lean.js): an agent on a local model sees only the tools coding work uses
   ctx.on("agent/created", ({ agent }) => {
     if (!leanAgent(agent)) return

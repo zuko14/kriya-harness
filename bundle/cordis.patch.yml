@@ -40,6 +40,9 @@
         # ids local-2…local-12, each sized by the launcher), routed the same way.
         # Local lead (KRIYA_LOCAL_LEAD_PICK, src/local-lead.js): the local model's
         # window; the relay sends it to the local server
+        # Effort (src/effort.js): the ids in KRIYA_EFFORT_MODELS (OpenRouter models, set by the
+        # launcher only with switch effort) offer low, medium, high and xhigh, sent as OpenRouter's
+        # reasoning.effort; with none chosen nothing is sent, as before
         models: !!js >-
           ((names, limits) => [...(process.env.KRIYA_CASCADE_PICK && process.env.KRIYA_ORCHESTRA_HEAD && process.env.KRIYA_ORCHESTRA_CODER ? [[process.env.KRIYA_CASCADE_PICK, process.env.KRIYA_CASCADE_NAME || 'Cascade', process.env.KRIYA_ORCHESTRA_HEAD]] : []),
           ...(process.env.KRIYA_ORCHESTRA_PICK && process.env.KRIYA_ORCHESTRA_HEAD ? [[process.env.KRIYA_ORCHESTRA_PICK, process.env.KRIYA_ORCHESTRA_NAME || 'Orchestration', process.env.KRIYA_ORCHESTRA_HEAD]] : []),
@@ -57,7 +60,8 @@
           .filter((m) => m && typeof m.id === 'string' && /^local-\d{1,2}$/.test(m.id)).map((m) => ({ id: m.id, name: String(m.name || m.id).slice(0, 80),
           contextWindow: Math.min(1048576, Math.max(16384, Math.floor(Number(m.contextWindow)) || 32768)), maxTokens: 8192 })) : [])
           .concat((() => { try { return JSON.parse(process.env.KRIYA_OWN_MODELS || '[]') } catch { return [] } })()
-          .filter((m) => m && typeof m.id === 'string' && limits[m.id]).map((m) => ({ id: m.id, name: String(m.name || m.id), contextWindow: limits[m.id].contextWindow, maxTokens: limits[m.id].maxTokens }))))
+          .filter((m) => m && typeof m.id === 'string' && limits[m.id]).map((m) => ({ id: m.id, name: String(m.name || m.id), contextWindow: limits[m.id].contextWindow, maxTokens: limits[m.id].maxTokens })))
+          .map((m) => (process.env.KRIYA_EFFORT_MODELS || '').split(',').includes(m.id) ? { ...m, reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh' }, compat: { thinkingFormat: 'openrouter' } } : m))
           ((() => { try { return JSON.parse(process.env.KRIYA_MODEL_NAMES || '{}') } catch { return {} } })(),
           Object.assign((() => { try { return JSON.parse(process.env.KRIYA_MODEL_LIMITS || '{}') } catch { return {} } })(),
           Object.fromEntries((() => { try { return JSON.parse(process.env.KRIYA_OWN_MODELS || '[]') } catch { return [] } })()

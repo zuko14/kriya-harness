@@ -127,6 +127,13 @@ export const SWITCHES = [
   // Plan todos (plugins/loop todoHook): the plan's steps as DSH's task list, ticked off from the ledger
   // as steps pass. On (owner, 2026-12-05: progress shown as sections marked done); needs the loop
   ["plan-todos", "KRIYA_PLAN_TODOS", true],
+  // Auto-check (src/verify.js autoCheck): with no check of the person's, Kriya picks the project's own
+  // check scripts by code and keeps it; the person's choice replaces it. On in Standalone
+  ["auto-check", "KRIYA_AUTO_CHECK", false],
+  // Effort (src/effort.js): OpenRouter models offer low, medium, high and xhigh in the picker, and with
+  // none chosen Kriya picks one per request by code (low for a short question, high for design or
+  // security work). The person's pick always wins. On in Standalone
+  ["effort", "KRIYA_EFFORT", false],
   // Harness 2.0 role cartridges (Kriya-Tavi docs/kriya-harness/upgrade_2.0, W1):
   // one discipline's guidance per builder; opt-in until measured; needs the loop
   ["cartridges", "KRIYA_CARTRIDGES", false],
@@ -264,7 +271,7 @@ export const WORKFORCE_SWITCHES = Object.freeze(["cartridges", "orchestra", "gat
 // Tiered tests and auto-continue too (owner, 2026-12-05: "everything we built on by default" in
 // Standalone): the plan's last step still runs the full check; continues stay capped (3 a session)
 // and stop at KRIYA_DAILY_CAP_USD
-export const STANDALONE_SWITCHES = Object.freeze([...WORKFORCE_SWITCHES.filter((flag) => flag !== "mcp"), "loop-v2", "anchor", "repo-tools", "provider-tools", "deploy", "tiered-tests", "auto-continue"])
+export const STANDALONE_SWITCHES = Object.freeze([...WORKFORCE_SWITCHES.filter((flag) => flag !== "mcp"), "loop-v2", "anchor", "repo-tools", "provider-tools", "deploy", "tiered-tests", "auto-continue", "auto-check", "effort"])
 
 /**
  * Turns on the owner's Harness 2.0 switches the person didn't set, when Kriya

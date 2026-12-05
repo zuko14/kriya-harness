@@ -235,12 +235,12 @@ window.__ModuleLoader__.load({
             "div",
             { className: "kh-pg-check" },
             data.check
-              ? h(React.Fragment, null, "Checked by ", h("span", { className: "kh-pg-mono" }, data.check.command))
+              ? h(React.Fragment, null, "Checked by ", h("span", { className: "kh-pg-mono" }, data.check.command), data.check.auto ? h("span", { className: "kh-pg-dim" }, ` · ${data.check.source}; pick another below to change it`) : null)
               : data.suggestions?.length
                 ? "No check confirmed, so no step can pass. Pick the command that proves the work, and every step is judged by it:"
                 : "No check confirmed for this project: run kriya verify use \"<command>\" in a terminal."
           ),
-          !data.check &&
+          (!data.check || data.check.auto) &&
             data.suggestions?.length > 0 &&
             h(
               "div",

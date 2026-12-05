@@ -180,16 +180,21 @@ export const criticTier = (orchestra, step, last) =>
       ? orchestra.head
       : orchestra.coder
 
-/** The picker's name for Cascade */
+/**
+ * A model's short name for the picker (owner, 2026-12-05: names were too long): no provider prefix
+ * ("OpenRouter · ", "Local · "), no tier suffix, no vendor path, no ":free"
+ */
+export function shortName(name) {
+  const plain = String(name ?? "")
+    .replace(/ · (budget|balanced|escalation)$/, "")
+    .replace(/^[A-Z][\w ]{0,20} · /, "")
+  return (plain.split("/").pop() || plain).replace(/:free$/, "").slice(0, 28)
+}
+
+/** The picker's name for Cascade: the model that designs, then the one that codes */
 export function cascadeName(orchestra, names = {}) {
-  const plain = (id) =>
-    String(names[id] ?? `Kriya ${id}`)
-      .replace(/ · (budget|balanced|escalation)$/, "")
-      .replace(/^Local · /, "")
-  return `Cascade · ${plain(orchestra.head)} designs, ${plain(orchestra.coder)} builds, ${plain(orchestra.worker)} scouts`.slice(
-    0,
-    120,
-  )
+  const short = (id) => shortName(names[id] ?? `Kriya ${id}`)
+  return `Cascade · ${short(orchestra.head)} + ${short(orchestra.coder)}`.slice(0, 64)
 }
 
 /** A level's word for the ledger and the Run strip */

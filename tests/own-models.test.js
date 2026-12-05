@@ -93,7 +93,7 @@ test("OM-05: launchEnv: the person's orchestration, own models in the picker, ha
   const device = { url: "http://127.0.0.1:9", token: "dev-token" }
   const env = launchEnv(device, { KRIYA_ORCHESTRA: "on", KRIYA_LOOP: "on" }, undefined, "escalation", ["budget", "escalation"], {}, {}, [], own.orchestra, true, null, own)
   assert.deepEqual([env.KRIYA_ORCHESTRA_HEAD, env.KRIYA_ORCHESTRA_WORKER, env.KRIYA_START_TIER], ["own-1", "budget", "orchestra"])
-  assert.equal(env.KRIYA_ORCHESTRA_NAME, "Orchestration · OpenRouter · deepseek/deepseek-chat leads, Kriya budget builds")
+  assert.equal(env.KRIYA_ORCHESTRA_NAME, "Orchestration · deepseek-chat + Kriya budget")
   assert.equal(env.KRIYA_OWN_MODEL_IDS, "own-1")
   assert.equal(env.KRIYA_KEY_HASHES, own.hashes[0])
   assert.ok(!JSON.stringify(env).includes(KEY), "no key in DSH's environment")

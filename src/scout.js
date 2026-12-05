@@ -201,6 +201,7 @@ export const CASCADE_GUIDANCE = [
 // The lead's closing report (owner, 2026-12-05: "what was implemented, how, and what to do next",
 // like Claude Code's): fixed headings, filled only from what kriya_step and kriya_verify proved
 export const REPORT_GUIDANCE = [
+  "Work of three or more steps without kriya_plan: keep a todo_write checklist, one item in progress, ticked as each finishes.",
   "End the turn with a short report in Markdown, under these headings, each only if it has content:",
   "**Done**: each change, one line each, with the files it touched; say which kriya_verify run proved it.",
   "**How**: the approach and the key decisions (patterns, data model, edge cases handled), a few bullets.",

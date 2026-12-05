@@ -103,7 +103,7 @@ test("SA-05: standalone switches are the local Harness 2.0 ones; defaults are un
   assert.equal(env.KRIYA_GATES, "off")
   assert.equal(env.KRIYA_MCP, undefined)
   // Owner, 2026-12-03: Standalone turns on every local feature, each still the person's to turn off
-  for (const flag of ["loop-v2", "anchor", "repo-tools", "provider-tools", "deploy", "tiered-tests", "auto-continue"]) assert.ok(STANDALONE_SWITCHES.includes(flag), flag)
+  for (const flag of ["loop-v2", "anchor", "repo-tools", "provider-tools", "deploy", "tiered-tests", "auto-continue", "auto-check", "effort"]) assert.ok(STANDALONE_SWITCHES.includes(flag), flag)
   for (const flag of STANDALONE_SWITCHES) assert.ok(SWITCHES.some(([f]) => f === flag), `${flag} is a real switch`)
   const all = {}
   const on = applyWorkforce(all, true, STANDALONE_SWITCHES)
@@ -327,7 +327,7 @@ test("SA-WEB: plain `kriya` boots the real Web UI signed out, every plugin activ
     const shown = output.replace(/[A-Za-z0-9_-]{43}/g, "<token>").slice(0, 3000)
     assert.equal(status, 401, shown)
     assert.match(output, /Standalone Mode/, shown)
-    assert.match(output, /Harness 2\.0 is on: anchor, loop-v2, tiered-tests, auto-continue, cartridges, orchestra, gates, critic, milestones, grounding, repo-tools, deploy, explore, runstrip, provider-tools/, shown)
+    assert.match(output, /Harness 2\.0 is on: anchor, loop-v2, tiered-tests, auto-continue, auto-check, effort, cartridges, orchestra, gates, critic, milestones, grounding, repo-tools, deploy, explore, runstrip, provider-tools/, shown)
     assert.match(output, /no model is set up yet: open the Developer tab/, shown)
     assert.doesNotMatch(output, /startup failed|did not activate|Unhandled|unhandled rejection/i, shown)
   } finally {

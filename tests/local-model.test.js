@@ -89,7 +89,7 @@ test("LM-07: launchEnv: the worker becomes local only with a found server and th
   assert.equal(env.KRIYA_ORCHESTRA_HEAD, "escalation")
   assert.equal(env.KRIYA_LOCAL_MODEL_ID, "qwen2.5-coder:14b")
   assert.equal(JSON.parse(env.KRIYA_MODEL_NAMES).local, "Local · qwen2.5-coder:14b")
-  assert.equal(env.KRIYA_ORCHESTRA_NAME, "Orchestration · gemini-4-neon leads, Local · qwen2.5-coder:14b builds")
+  assert.equal(env.KRIYA_ORCHESTRA_NAME, "Orchestration · gemini-4-neon + qwen2.5-coder:14b")
   assert.equal(env.KRIYA_ALLOWED_TIERS, "budget,escalation")
   // No relay, no local; no local, exactly as before; the shell's values are dropped
   const before = launchEnv(device, {}, undefined, "escalation", ["budget", "escalation"], names, {}, [], o, true)
