@@ -409,6 +409,17 @@
       # Web UI only: it needs the web server's connection, which the other profiles lack
       disabled: !!js ctx.get('profileContext')?.name !== 'kriya'
 
+# The Context tab (plugins/context, owner 2026-12-05): what the open session's
+# latest request was made of (system prompt, Kriya's guidance, system, Kriya and
+# MCP tools, skills, memory files, messages, tool results), the window used, the
+# skills installed and used, MCP servers and connectors. Measured through DSH's
+# documented system-prompt/assemble and llm/stream seams; changes no request
+- insert:
+    - id: kriya-context
+      name: '@kriya-ai/harness-context'
+      # Web UI only: it needs the web server's connection, which the other profiles lack
+      disabled: !!js ctx.get('profileContext')?.name !== 'kriya'
+
 # The Developer tab (plugins/cockpit; Kriya-Tavi docs/kriya-harness/
 # DEVELOPER_COCKPIT.md): GitHub, connections through each provider's own CLI,
 # running servers and project health. Off unless KRIYA_COCKPIT=on (the

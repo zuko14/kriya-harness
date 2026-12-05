@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 
 import { router } from "../plugins/router/index.js"
-import { brief, classify, INLINE_SKILLS, inlineSkills, MAX_BRIEF, MAX_INLINE_BODY, rankSkills, tokens } from "../src/intent.js"
+import { brief, classify, INLINE_SKILLS, inlineSkills, MAX_BRIEF, MAX_INLINE_BODY, gateOpen, MIN_MATCHED, pickSkills, rankSkills, tokens } from "../src/intent.js"
 import { startFakeKriya } from "./fake-kriya.js"
 import { freshHome, ROOT } from "./helpers.js"
 
@@ -159,8 +159,9 @@ test("IR-08: the best one or two small picks ride along whole; a large or unread
   const text = r.text(agent)
   assert.match(text, /<skill_content name="kriya-debug">\nReproduce first\.\nRead the real error\.\n<\/skill_content>/)
   assert.doesNotMatch(text, /x{100}/)
-  assert.match(text, /kriya-debug and kriya-browser-test are loaded below: follow them where they fit\. Load the others that fit with the skill tool/)
-  assert.match(text, /<skill_content name="kriya-browser-test">/)
+  // kriya-browser-test shares one word ("fix") with a checkout crash: not named since MIN_MATCHED (2026-12-05)
+  assert.match(text, /kriya-debug is loaded below: follow it where it fits\. Load the others that fit with the skill tool/)
+  assert.doesNotMatch(text, /kriya-browser-test/)
   assert.ok((text.match(/<skill_content /g) ?? []).length <= INLINE_SKILLS)
   // A newer message drops the old bodies until its own are loaded
   await r.onMessage({ agent, message: { source: { kind: "user" }, content: [{ type: "text", text: "commit and branch this" }] } })
@@ -170,4 +171,28 @@ test("IR-08: the best one or two small picks ride along whole; a large or unread
   await plain.onMessage({ agent, message: { source: { kind: "user" }, content: [{ type: "text", text: "fix the crash in checkout" }] } })
   assert.doesNotMatch(plain.text(agent), /skill_content|loaded below/)
   assert.equal(inlineSkills([{ name: 'a"><x', content: "ok" }]), '\n\n<skill_content name="ax">\nok\n</skill_content>')
+})
+
+test("IR-09: one shared word doesn't pick a skill; two do (the Context tab showed a video skill for a package.json question)", () => {
+  const catalog = [
+    ...CATALOG,
+    { name: "kriya-edit-handoff", description: "Use when someone wants to finish an edit in Premiere, Final Cut or DaVinci Resolve: export a handoff package, say plainly what each format can't carry, and how to relink media." },
+  ]
+  assert.equal(MIN_MATCHED, 2)
+  assert.deepEqual(pickSkills("In one sentence, what does package.json in this folder define?", catalog), [])
+  assert.ok(pickSkills("fix the failing date test", catalog).includes("kriya-debug"))
+  assert.deepEqual(pickSkills("hand this edit off to DaVinci Resolve", catalog), ["kriya-edit-handoff"])
+  assert.ok(rankSkills("export a premiere handoff", catalog).every((r) => Number.isInteger(r.matched)))
+})
+
+test("IR-10: Kriya's video-editing skills are offered only when the request names their own keywords", () => {
+  const catalog = [
+    ...CATALOG,
+    { name: "kriya-edit-captions", description: "Use when someone wants captions or subtitles on a video: read the transcript, one line at a time, styled and burned in." },
+  ]
+  assert.deepEqual(pickSkills("Read package.json in this folder and tell me in one sentence what it defines.", catalog), [])
+  assert.equal(gateOpen("kriya-edit-captions", "read package.json"), false)
+  assert.equal(gateOpen("kriya-edit-captions", "add burned in captions to my video"), true)
+  assert.equal(gateOpen("kriya-debug", "anything"), true, "ungated")
+  assert.ok(pickSkills("add burned in captions and subtitles to the video", catalog).includes("kriya-edit-captions"))
 })

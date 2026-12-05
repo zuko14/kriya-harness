@@ -261,7 +261,10 @@ export const WORKFORCE_SWITCHES = Object.freeze(["cartridges", "orchestra", "gat
  * person's own MCP servers, `my-mcp`, are on by default anyway). Each still
  * yields to the person's own flag, variable or saved Developer-tab choice.
  */
-export const STANDALONE_SWITCHES = Object.freeze([...WORKFORCE_SWITCHES.filter((flag) => flag !== "mcp"), "loop-v2", "anchor", "repo-tools", "provider-tools", "deploy"])
+// Tiered tests and auto-continue too (owner, 2026-12-05: "everything we built on by default" in
+// Standalone): the plan's last step still runs the full check; continues stay capped (3 a session)
+// and stop at KRIYA_DAILY_CAP_USD
+export const STANDALONE_SWITCHES = Object.freeze([...WORKFORCE_SWITCHES.filter((flag) => flag !== "mcp"), "loop-v2", "anchor", "repo-tools", "provider-tools", "deploy", "tiered-tests", "auto-continue"])
 
 /**
  * Turns on the owner's Harness 2.0 switches the person didn't set, when Kriya

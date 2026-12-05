@@ -639,6 +639,9 @@
 - id: kriya-overview
   name: '@kriya-ai/harness-overview'
   disabled: !!js ctx.get('profileContext')?.name !== 'kriya'
+- id: kriya-context
+  name: '@kriya-ai/harness-context'
+  disabled: !!js ctx.get('profileContext')?.name !== 'kriya'
 - id: kriya-cockpit
   name: '@kriya-ai/harness-cockpit'
   disabled: !!js >-

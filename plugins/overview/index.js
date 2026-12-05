@@ -3,6 +3,7 @@ import { platform } from "node:os"
 import { ChangesError, listChanges } from "../../src/changes.js"
 import { jobRows, meterFigures, originOf } from "../../src/overview.js"
 import { readDevice } from "../../src/store.js"
+import { serverStatus } from "../my-mcp/index.js"
 
 // The Overview tab, node half: one read-only route on DSH's shared /api
 // channel, inside Connection's fence (as plugins/changes). For one session:
@@ -50,7 +51,7 @@ export function handler(host) {
       ...(session ? meterFigures(host.meter(session)) : { context: null, usage: null }),
       changes: changes.git ? { count: changes.files.length, truncated: changes.truncated, added: changes.added, deleted: changes.deleted, files: changes.files.slice(0, FILES) } : null,
       jobs: jobRows(host.jobs(id)),
-      connectors: { kriya: kriya ?? null, mcp: [] },
+      connectors: { kriya: kriya ?? null, mcp: host.mcp?.() ?? [] },
     }
   }
 }
@@ -89,6 +90,14 @@ export function apply(ctx) {
       }
     },
     kriyaUrl: () => readDevice()?.url,
+    // The person's MCP servers (plugins/my-mcp); before 2026-12-05 this list was always empty
+    mcp: () => {
+      try {
+        return serverStatus().map((m) => ({ id: m.id, name: m.id, status: m.state }))
+      } catch {
+        return []
+      }
+    },
   })
   const log = (error) => ctx.logger("kriya-overview").warn(error)
   ctx.effect(() => ctx.connection.fetch.register({ path: ROUTE, methods: ["GET"], requestBody: "buffered", fetch: (request) => answer(route, request, log) }))

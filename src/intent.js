@@ -1,3 +1,5 @@
+import { createRequire } from "node:module"
+
 // The intent router's brief (plugins/router; Kriya-Tavi
 // docs/kriya-harness/INTENT_ROUTER_AND_LONG_HORIZON.md): from the person's
 // request, by code, which skills of the live catalog are likely to help
@@ -8,7 +10,7 @@
 // guessing. Deterministic: the same request and catalog give the same brief.
 
 const STOP = new Set(
-  "a an and are as at be but by can could do does for from had has have how i if in into is it its me my of on or our please should so that the their them then there these this to us was we were what when where which who why will with would you your".split(" ")
+  "a an and are as at be but by can could do does for from had has have how i if in into is it its me my of on one or our please should so tell that the their them then there these this to us was we were what when where which who why will with would you your".split(" ")
 )
 
 /** Lower-case word stems: letters and digits, simple plural and -ing/-ed endings dropped */
@@ -47,13 +49,15 @@ export function rankSkills(query, skills) {
     .map((s, i) => {
       const d = docs[i]
       let score = 0
+      let matched = 0
       for (const t of q) {
         const f = d.filter((w) => w === t).length
         if (!f) continue
+        matched++
         const idf = Math.log(1 + (N - df.get(t) + 0.5) / (df.get(t) + 0.5))
         score += idf * ((f * 2.2) / (f + 1.2 * (1 - 0.75 + (0.75 * d.length) / avg)))
       }
-      return { name: s.name, score: Math.round(score * 1000) / 1000 }
+      return { name: s.name, score: Math.round(score * 1000) / 1000, matched }
     })
     .filter((r) => r.score > 0)
     .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
@@ -102,11 +106,36 @@ const SMALL = 160
 
 /** The model-invocable skills of the catalog likely to help, best first (at most MAX_SKILLS) */
 export function pickSkills(request, skills, intents = classify(request)) {
-  const usable = skills.filter((s) => s.invocation?.modelInvocable !== false)
+  const said = String(request ?? "").toLowerCase()
+  const usable = skills.filter((s) => s.invocation?.modelInvocable !== false && gateOpen(s.name, said))
   // The intents' own words join the query, so "it crashes" finds debugging skills
   const query = [request, ...intents.map((i) => i.label)].join(" ")
-  return rankSkills(query, usable).slice(0, MAX_SKILLS).map((r) => r.name)
+  return rankSkills(query, usable)
+    .filter((r) => r.matched >= MIN_MATCHED)
+    .slice(0, MAX_SKILLS)
+    .map((r) => r.name)
 }
+
+// Kriya's editing skills (kriya-skills/index.json, editing: true) are for video work only: one is offered
+// only when the request says one of its own keywords (owner, 2026-12-05: the Context tab showed captions
+// and handoff skills inlined into questions about package.json). Other skills are ungated.
+const GATES = (() => {
+  try {
+    const { items } = createRequire(import.meta.url)("../kriya-skills/index.json")
+    return new Map(items.filter((s) => s.editing && Array.isArray(s.keywords) && s.keywords.length).map((s) => [s.id, s.keywords.map((k) => String(k).toLowerCase())]))
+  } catch {
+    // No index (a trimmed install): nothing gated
+    return new Map()
+  }
+})()
+
+/** Whether a skill may be offered for this (lower-cased) request */
+export const gateOpen = (name, said) => !GATES.has(name) || GATES.get(name).some((k) => said.includes(k))
+
+// A skill is named (and maybe inlined) only when it shares at least two distinct words with the request
+// (owner, 2026-12-05, the Context tab: "what does package.json define?" inlined a video-editing skill on
+// the one word "package"). One shared word is how unrelated skills got in; two kept every real pick.
+export const MIN_MATCHED = 2
 
 // The best picks' bodies ride along in the router's section (owner, 2026-12-03: a real run named four
 // skills and the model loaded none). Only small ones, whole: a cut skill misleads; larger ones stay named
