@@ -381,6 +381,8 @@ select.kh-dv-input { padding-right: 6px; }
       const [model, setModel] = useState("")
       const [head, setHead] = useState(own.orchestra?.head ?? "")
       const [worker, setWorker] = useState(own.orchestra?.worker ?? "")
+      // Cascade's third level: empty means two levels (Orchestration), as before
+      const [coder, setCoder] = useState(own.orchestra?.coder ?? "")
       const saved = own.providers.filter((p) => p.saved)
       useEffect(() => {
         if (!saved.some((p) => p.id === provider)) setProvider(saved[0]?.id ?? "")
@@ -455,16 +457,37 @@ select.kh-dv-input { padding-right: 6px; }
             )
           )
       }
-      const options = (role) => [h("option", { key: "", value: "" }, role === "head" ? "Choose the head…" : "Choose the worker…"), ...own.choices.filter((c) => role === "worker" || c.id !== "local").map((c) => h("option", { key: c.id, value: c.id }, c.name))]
+      const coderClash =
+        Boolean(coder) &&
+        (coder === head || coder === worker || coder === "local")
+      const options = (role) => [h("option", { key: "", value: "" }, role === "head" ? "Choose the head…"
+            : role === "coder"
+              ? "None (two levels)"
+              : "Choose the worker…"), ...own.choices.filter((c) => role === "worker" || c.id !== "local").map((c) => h("option", { key: c.id, value: c.id }, c.name))]
       push("oh", h("h4", { className: "kh-dv-sub" }, "Your orchestration"))
-      push("on", h("p", { className: "kh-dv-note" }, `The head plans, reviews and takes over when the worker is stuck; the worker builds each step. Mix your models${standalone ? "" : ", Kriya's"} and a local one.`))
+      push("on", h("p", { className: "kh-dv-note" }, `The head plans, reviews and takes over when the worker is stuck; the worker builds each step. Mix your models${standalone ? "" : ", Kriya's"} and a local one. Add a coder for Cascade: the head designs, the coder builds, the worker (your local model) scouts for free.`))
       push(
         "os",
         h(
           "div",
           { className: "kh-dv-grid" },
           h("label", { className: "kh-dv-field" }, h("span", { className: "kh-dv-dim" }, "Head"), h("select", { className: "kh-dv-input", value: head, "aria-label": "Head model", onChange: (e) => setHead(e.target.value) }, ...options("head"))),
-          h("label", { className: "kh-dv-field" }, h("span", { className: "kh-dv-dim" }, "Worker"), h("select", { className: "kh-dv-input", value: worker, "aria-label": "Worker model", onChange: (e) => setWorker(e.target.value) }, ...options("worker")))
+          h("label", { className: "kh-dv-field" }, h("span", { className: "kh-dv-dim" }, "Worker"), h("select", { className: "kh-dv-input", value: worker, "aria-label": "Worker model", onChange: (e) => setWorker(e.target.value) }, ...options("worker"))),
+          h(
+            "label",
+            { className: "kh-dv-field" },
+            h("span", { className: "kh-dv-dim" }, "Coder (Cascade, optional)"),
+            h(
+              "select",
+              {
+                className: "kh-dv-input",
+                value: coder,
+                "aria-label": "Coder model",
+                onChange: (e) => setCoder(e.target.value),
+              },
+              ...options("coder"),
+            ),
+          ),
         )
       )
       push(
@@ -472,12 +495,30 @@ select.kh-dv-input { padding-right: 6px; }
         h(
           "div",
           { className: "kh-dv-row" },
-          h("span", { className: "kh-dv-val kh-dv-dim kh-dv-wrap" }, own.orchestra ? `Saved: ${name(own.orchestra.head)} leads, ${name(own.orchestra.worker)} builds.` : standalone ? "Not set: one model runs the whole session." : "Not set: Kriya's orchestration is used."),
-          own.orchestra && h("button", { type: "button", className: "kh-dv-btn", disabled: busy, onClick: () => run({ action: "own.orchestra", orchestra: null }).then(() => (setHead(""), setWorker(""))) }, "Clear"),
-          h("button", { type: "button", className: "kh-dv-btn primary", disabled: busy || !head || !worker || head === worker || (own.orchestra?.head === head && own.orchestra?.worker === worker), onClick: () => run({ action: "own.orchestra", orchestra: { head, worker } }) }, "Save")
+          h("span", { className: "kh-dv-val kh-dv-dim kh-dv-wrap" }, own.orchestra ? own.orchestra.coder
+                ? `Saved (Cascade): ${name(own.orchestra.head)} designs, ${name(own.orchestra.coder)} builds, ${name(own.orchestra.worker)} scouts.`
+                : `Saved: ${name(own.orchestra.head)} leads, ${name(own.orchestra.worker)} builds.` : standalone ? "Not set: one model runs the whole session." : "Not set: Kriya's orchestration is used."),
+          own.orchestra && h("button", { type: "button", className: "kh-dv-btn", disabled: busy, onClick: () => run({ action: "own.orchestra", orchestra: null }).then(() => (setHead(""), setWorker(""), setCoder(""))) }, "Clear"),
+          h("button", { type: "button", className: "kh-dv-btn primary", disabled: busy || !head || !worker || head === worker ||
+                coderClash ||
+                (own.orchestra?.head === head && own.orchestra?.worker === worker &&
+                  (own.orchestra?.coder ?? "") === coder), onClick: () => run({ action: "own.orchestra", orchestra: { head, worker, ...(coder && { coder }) },
+                }) }, "Save")
         )
       )
-      if (head && head === worker) push("ow", h("p", { className: "kh-dv-note kh-dv-warn" }, "Choose two different models."))
+      if (head && head === worker) push("ow", h("p", { className: "kh-dv-note kh-dv-warn" }, "Choose two different models.",
+          ),
+        )
+      if (coderClash)
+        push(
+          "oc",
+          h(
+            "p",
+            { className: "kh-dv-note kh-dv-warn" },
+            coder === "local"
+              ? "The coder writes production code: choose a paid model; the local model scouts."
+              : "The coder must differ from the head and the worker.",
+          ))
       if (changed) push("rs", h("p", { className: "kh-dv-note", role: "status" }, "Saved. Restart Kriya Harness to use these changes."))
       return Section("Your models", rows)
     }

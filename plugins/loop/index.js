@@ -8,7 +8,23 @@ import { extname, join, resolve } from "node:path"
 import { cartridgeSource, ROLES, selectCartridge } from "../../src/cartridges.js"
 import { pinFor } from "../../src/crew.js"
 import { checkpoint, restoreTree, trackedRoot, treeChanges, treeFileDiff } from "../../src/checkpoints.js"
-import { architectStep, escalateAfterFromEnv, orchestraFromEnv, sessionOrchestrated, tierFor } from "../../src/orchestra.js"
+import { architectStep,
+  cascadeTierFor,
+  criticTier,
+  DESIGN_ROLES,
+  escalateAfterFromEnv, orchestraFromEnv, sessionOrchestrated, tierFor } from "../../src/orchestra.js"
+import { linkChild, noteCall, noteInlined } from "../../src/usage.js"
+import {
+  CASCADE_GUIDANCE,
+  REPORT_CHARS,
+  REPORT_GUIDANCE,
+  SCOUT_CALLS,
+  SCOUT_MINUTES,
+  SCOUT_STEPS,
+  scoutDossier,
+  scoutPrompt,
+} from "../../src/scout.js"
+import { inlineSkills, MAX_INLINE_BODY } from "../../src/intent.js"
 import { contractSlices, CONTRACT_NAMES } from "../../src/contracts.js"
 import { recordOutcome } from "../../src/outcomes.js"
 import { bindPlan, checkPlanAllowed, MAX_MILESTONES, milestonesText, saveMilestones, syncMilestones } from "../../src/milestones.js"
@@ -16,6 +32,34 @@ import { runGates } from "../../src/gates/index.js"
 import { scopedResources } from "../../src/gates/tenant.js"
 import { CRITIC_MS, critiquePrompt, DIFF_CHARS, diffExcerpt, parseDefects } from "../../src/critic.js"
 import { rankSkills } from "../../src/intent.js"
+import {
+  budgetStops,
+  continueCap,
+  continueDecision,
+  continuePrompt,
+} from "../../src/continue.js"
+import {
+  cascadeLeadDeny,
+  HEAVY_FAMILIES,
+  LEAN_GUIDANCE,
+  LEAN_READ_LINES,
+  leanAgent,
+  leanDeny,
+  smartDeny,
+  smartLean,
+} from "../../src/lean.js"
+import { capFromEnv, spendGuard } from "../../src/spend.js"
+import { kriyaHome } from "../../src/paths.js"
+import {
+  advicePrompt,
+  contextPack,
+  diagnosePrompt,
+  headBudget,
+  headCall,
+  LOCAL_LEAD_GUIDANCE,
+  parseHeadPlan,
+  planPrompt,
+} from "../../src/local-lead.js"
 import { fingerprint, takeQuestion, waitForReload } from "../../src/explore.js"
 import { readStack } from "../../src/stack.js"
 import { builderLimits, loopStateText, MAX_STEPS, nextStep, planStatus, readPlan, runStep, savePlan, seededPlan, stepLabel, writeSnapshot } from "../../src/loop.js"
@@ -344,7 +388,22 @@ export function planTool(host) {
         throw new VerifyError("This project's auth matrix has tenant-scoped resources, so the plan needs a step with role \"security\" that proves tenants are isolated (G-TENANT, with .kriya/gates/tenants.json).")
       // Harness 2.0 milestones: a plan is for the first milestone not yet done
       if (host.milestones) checkPlanAllowed(projectRoot(cwd))
-      savePlan(cwd, id, seed ?? args, undefined, { v2: Boolean(host.v2), strict: Boolean(host.strict), defensive: Boolean(host.defensive), ...(host.roles && { roles: host.roles }), ...(host.contracts && { contracts: host.contracts, specTests: true }), ...(host.explore && { explore: true }), ...(host.blueprint && { blueprint: true }) })
+      const options = { v2: Boolean(host.v2), strict: Boolean(host.strict), defensive: Boolean(host.defensive), ...(host.roles && { roles: host.roles }), ...(host.contracts && { contracts: host.contracts, specTests: true }), ...(host.explore && { explore: true }), ...(host.blueprint && { blueprint: true }) }
+      // Local lead: the head turns the draft into a precise plan; a refined plan the rules refuse leaves the draft
+      const refined =
+        !seed && host.refinePlan
+          ? await host.refinePlan(exec, cwd, args).catch(() => undefined)
+          : undefined
+      let saved = false
+      if (refined) {
+        try {
+          savePlan(cwd, id, refined, undefined, options)
+          saved = true
+        } catch {
+          // The draft below
+        }
+      }
+      if (!saved) savePlan(cwd, id, seed ?? args, undefined, options)
       writeSnapshot(cwd, id)
       if (host.milestones) await bindPlan(projectRoot(cwd), id)
       // Harness 2.0 W16: with repository tools on, the plan's base commit is "the code before this session"
@@ -415,7 +474,8 @@ export function stepTool(host) {
         ...(host.guardSteps && { guard: host.guardSteps(exec, cwd) }),
         ...(host.questions && { pickCheck: (found) => askCheck(host.questions(), exec, found) }),
         ...(host.cartridge && { cartridge: host.cartridge }),
-        ...(host.orchestra && (host.orchestrated?.(exec) ?? true) && { orchestra: host.orchestra }),
+        ...(host.orchestra && (host.orchestrated?.(exec) ?? true) && { orchestra: host.orchestraFor?.(exec, cwd) ?? host.orchestra,
+          }),
         ...(host.contracts && { slices: (step) => contractSlices(projectRoot(cwd), step.contracts) }),
         ...(host.polish && { polish: host.polish(exec, cwd) }),
         ...(host.explore && { explore: host.explore(exec, cwd) }),
@@ -557,6 +617,18 @@ export const GUIDANCE_DEFENSIVE =
   "failures (each with the test that proves it can't happen), blast_radius and negatives. Tests of neighbouring code run before any pass; the diff is " +
   "checked for broken callers and missing awaits; anything new needs a test with a bad input."
 
+// The local environment (owner, 2026-12-03). Ask and Auto run commands in DSH's folder sandbox, where
+// writes outside the folder and the temp folder fail; nothing there can be approved in Auto
+export function devenvGuidance(platform = process.platform) {
+  const docker =
+    platform === "darwin"
+      ? "`open -g -a Docker` (or `open -g -a OrbStack` if that is what's installed)"
+      : platform === "win32"
+        ? '`Start-Process "$env:ProgramFiles\\Docker\\Docker\\Docker Desktop.exe"`'
+        : "`systemctl --user start docker-desktop`"
+  return ` Local environment: in Ask and Auto, commands run in a folder sandbox, so writes outside this folder and the temp folder fail with "Operation not permitted". Never set HOME or move a tool's settings to get around it (it breaks the project's own commands); if a tool still can't run, say exactly what failed. Node versions: \`fnm exec --using=<version> -- <command>\`, never \`fnm use\` (it writes outside the folder). Docker: when \`docker info\` says the daemon isn't running, start it yourself with ${docker}, then run \`docker info\` every 5 s for up to 2 minutes; ask the person only if Docker isn't installed or still isn't up. Local Supabase (\`supabase start\`, \`status\`, \`db reset\`, \`migration up\`) is yours to run; --linked and hosted databases are the person's. Every step resends the whole conversation, so make independent searches and reads in one step, and don't re-read a file you already have.`
+}
+
 export const GUIDANCE_RECON =
   ` Before reading a file, call code_outline for its symbols and read only the lines you need (at most ${MAX_READ_LINES} per read). Before changing something shared, call code_impact to see what imports it.`
 
@@ -594,12 +666,62 @@ function reconTools(host) {
 }
 
 /** tools/post-execute (recon): a long read reaches the model as one page, never as a refusal */
-export function readHook() {
+export function readHook(env = process.env) {
   return async (exec, result, next) => {
     const decision = await next()
     if (exec.name !== "read" || !exec.agent || decision.kind !== "accept" || result.isError || Object.hasOwn(decision, "content")) return decision
-    const text = readPage(result.value ?? {})
+    const text = readPage(result.value ?? {},
+      leanAgent(exec.agent, env) ? LEAN_READ_LINES : undefined,
+    )
     return text ? { ...decision, content: [{ type: "text", text }] } : decision
+  }
+}
+
+/**
+ * Plan todos (owner, 2026-12-05: "categorized into sections, each marked done"): the plan's steps as
+ * DSH's task list, from the ledger only, so the person sees a checklist tick off as kriya_verify passes
+ * steps; no model call writes it. One in progress: the first open step. Blocked and skipped say so.
+ * @param {Array<{ n: number, title: string, status: string }> | undefined} rows planStatus
+ */
+export function planTodos(rows) {
+  if (!rows?.length) return []
+  const open = rows.find(
+    (r) => !["pass", "blocked", "skipped"].includes(r.status),
+  )
+  return rows.map((r) => ({
+    content: `${r.n}. ${String(r.title).slice(0, 180)}${r.status === "blocked" ? " (blocked: needs you)" : r.status === "skipped" ? " (skipped)" : ""}`,
+    status:
+      r.status === "pass"
+        ? "completed"
+        : r === open
+          ? "in_progress"
+          : "pending",
+  }))
+}
+
+/** tools/post-execute: after a lead's kriya_plan, kriya_step or kriya_verify, the plan's todos on its own session */
+export function todoHook(host) {
+  return async (exec, result, next) => {
+    const decision = await next()
+    if (
+      !["kriya_plan", "kriya_step", "kriya_verify"].includes(exec.name) ||
+      !exec.agent?.session ||
+      host.isBuilder(exec)
+    )
+      return decision
+    try {
+      const todos = planTodos(
+        planStatus(await host.cwd(exec), String(exec.agent.id)),
+      )
+      const key = JSON.stringify(todos)
+      if (todos.length && host.last.get(exec.agent) !== key) {
+        host.last.set(exec.agent, key)
+        exec.agent.session.append("todo/write", { todos })
+      }
+    } catch {
+      // The checklist is a view; the work goes on without it
+    }
+    return decision
   }
 }
 
@@ -626,10 +748,8 @@ export function syntaxHook(host) {
 }
 
 // Heavy tools by name, and the words in a step that need them
-const HEAVY = [
-  [/^browser_/, /\b(browser|page|ui|css|layout|frontend|screen|visual|html|render\w*|click|form|button)\b/i],
-  [/^rea_/, /\b(reverse|binary|decompil\w*|disassembl\w*|apk|firmware)\b/i],
-]
+// The heavy tool families and the words that call for them (src/lean.js; browser, Playwright MCP, rea, hosted DB and deploys)
+const HEAVY = HEAVY_FAMILIES
 
 /** The tools a builder doesn't need for this step */
 export function toolsToHide(names, step) {
@@ -646,6 +766,12 @@ export const ADVICE_LIMIT = 2
 export const ADVICE_MS = 60_000
 export const ADVICE_CHARS = 4000
 export const ADVISOR_TOOLS = new Set(["read", "read_image", "grep", "glob"])
+// Cascade's scout reads like the advisor, with the outline and impact tools
+export const SCOUT_TOOLS = new Set([
+  ...ADVISOR_TOOLS,
+  "code_outline",
+  "code_impact",
+])
 
 const blocksText = (blocks) =>
   (Array.isArray(blocks) ? blocks : [])
@@ -683,7 +809,40 @@ export function adviseTool(host) {
       render: (_args, value) => [{ type: "text", text: value.advice }],
     },
     execute: (args, exec) => host.advise(exec, typeof args.question === "string" ? args.question : ""),
-    presentCall: (args) => ({ card: "generic", title: "Ask for advice", kind: "think", rawInput: typeof args.question === "string" ? args.question.slice(0, 120) : "" }),
+    presentCall: (args) => ({ card: "generic", title: "Ask for advice", kind: "think",
+      rawInput:
+        typeof args.question === "string" ? args.question.slice(0, 120) : "",
+    }),
+  })
+}
+
+// Cascade (src/scout.js): the head asks the cheapest level a read-only question instead of reading itself
+export function scoutTool(host) {
+  return defineTool({
+    name: "kriya_scout",
+    description: `Ask a free scout one precise question about this project (where is X, what calls Y, what does this error come from). It reads files on this computer's model and answers with paths, line numbers and symbols; it changes nothing. Cheaper than reading many files yourself. At most ${SCOUT_CALLS} per session.`,
+    parameters: {
+      question: {
+        type: "string",
+        required: true,
+        description:
+          "One precise question, with any error text it is about (up to 1,500 characters).",
+      },
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: true,
+        properties: { report: { type: "string", required: true } },
+      },
+      render: (_args, value) => [{ type: "text", text: value.report }],
+    },
+    execute: (args, exec) =>
+      host.scout(exec, typeof args.question === "string" ? args.question : ""),
+    presentCall: (args) => ({
+      card: "generic",
+      title: "Scout",
+      kind: "search", rawInput: typeof args.question === "string" ? args.question.slice(0, 120) : "" }),
   })
 }
 
@@ -801,9 +960,13 @@ export function apply(ctx) {
   const strictOn = defensiveOn || process.env.KRIYA_STRICT_LOOP === "on"
   const reconOn = process.env.KRIYA_RECON === "on"
   const jitOn = process.env.KRIYA_JIT_TOOLS === "on"
+  const devenvOn = process.env.KRIYA_DEVENV === "on"
   // The strict loop stands on the guard: it needs signatures and snapshots
   const guarded = strictOn || process.env.KRIYA_LOOP_GUARD === "on"
-  const strict = strictOn ? (exec) => ({ readOnly: readOnly(exec), defensive: defensiveOn }) : undefined
+  const tieredOn = process.env.KRIYA_TIERED_TESTS === "on"
+  const strict = strictOn ? (exec) => ({ readOnly: readOnly(exec), defensive: defensiveOn,
+        ...(tieredOn && { tiered: true }),
+      }) : undefined
   // Each agent's folder, as its loop tools last resolved it (loop v2's state section)
   const folders = new WeakMap()
   const host = {
@@ -846,6 +1009,12 @@ export function apply(ctx) {
   const guard = builderGuard(limits, { tokens: (agent) => { try { return ctx.get("tokenMeter")?.measure(agent.session).totalTokens } catch { return undefined } } })
   // A builder's mask, waiting for that builder (agent/created runs before its first step)
   const masks = new Map()
+  // Cascade's scouts (src/scout.js): their own small step and time bound, and calls per session
+  const scouts = builderGuard({
+    maxSteps: SCOUT_STEPS,
+    maxMinutes: SCOUT_MINUTES,
+  })
+  const scoutsUsed = new Map()
   // Harness 2.0 cartridges (--cartridges): one role's guidance per builder, chosen by code
   const cartridgesOn = process.env.KRIYA_CARTRIDGES === "on" && ROLES.length > 0
   const cartridges = cartridgesOn ? cartridgeSource() : undefined
@@ -880,7 +1049,42 @@ export function apply(ctx) {
   // With the picker's Orchestration choice (KRIYA_ORCHESTRA_PICK), the split is for the sessions that chose it;
   // a session on a single model runs its steps on that model. Without the choice, every session, as before
   const pick = process.env.KRIYA_ORCHESTRA_PICK
-  const orchestrated = (exec) => sessionOrchestrated(levels, pick, exec.agent?.session?.requestHeader?.()?.config?.model ?? exec.agent?.options?.model)
+  const modelOf = (agent) =>
+    agent?.session?.requestHeader?.()?.config?.model ?? agent?.options?.model
+  // Local lead (src/local-lead.js): the session on the local worker, the head in counted tool-less calls
+  const localLeadPick = levels ? process.env.KRIYA_LOCAL_LEAD_PICK : undefined
+  const localLed = (agent) =>
+    Boolean(localLeadPick) && modelOf(agent) === localLeadPick
+  // Cascade (src/orchestra.js): three levels, when the orchestration has a coder and the session chose it
+  const cascadePick = levels?.coder
+    ? process.env.KRIYA_CASCADE_PICK
+    : undefined
+  const cascaded = (agent) =>
+    Boolean(cascadePick) && modelOf(agent) === cascadePick
+  const orchestrated = (exec) =>
+    localLed(exec.agent) ||
+    cascaded(exec.agent) ||
+    sessionOrchestrated(levels, pick, modelOf(exec.agent))
+  const heads = headBudget()
+  /** One counted head call for a local-led session; undefined when the cap is reached or the call fails */
+  const askHead = async (agent, cwd, kind, user) => {
+    const id = String(agent.id)
+    if (!heads.use(id, kind)) return undefined
+    const progress = readProgress(projectRoot(cwd), id)
+    writeProgress(projectRoot(cwd), id, {
+      ...progress,
+      headCalls: {
+        used: heads.used(id),
+        cap: heads.cap,
+        kinds: heads.kinds(id),
+      },
+    })
+    try {
+      return await headCall({ model: levels.head, user })
+    } catch {
+      return undefined
+    }
+  }
   // KRHE's escalateAfter (W10): a profile pins it through the environment; else the default
   const escalateAfter = escalateAfterFromEnv()
   // Harness 2.0 milestones (--milestones, WD-12)
@@ -914,13 +1118,25 @@ export function apply(ctx) {
     const notes = (readProgress(projectRoot(cwd), id).runs.findLast((r) => r.step === label)?.gates ?? []).map((g) => g.note && `${g.id}: ${g.note}`).filter(Boolean)
     const changed = (await workTree(cwd).catch(() => undefined))?.changed ?? []
     const diff = await stepDiff(cwd, from, to).catch(() => "")
-    masks.set(exec.agent, ctx.tools.schemas(exec.agent).map((s) => s.name).filter((name) => !ADVISOR_TOOLS.has(name)))
+    // Never on a small local model (it can't judge root causes reliably): Local lead's routine steps go
+    // unreviewed; its design and last steps, and Cascade's, are reviewed on the level criticTier names
+    const last = advisory || n === plan?.steps?.length
+    if (
+      localLed(exec.agent) &&
+      !(DESIGN_ROLES.includes(step?.role) || architectStep(step) || last)
+    )
+      return []
+    masks.set(exec.agent, ctx.tools.schemas().map((s) => s.name).filter((name) => !ADVISOR_TOOLS.has(name)))
     let activation
     try {
       activation = await subagents.startActivation({
         provider: "spawn",
         label: `Review step ${n}`,
-        request: { prompt: [{ type: "text", text: critiquePrompt({ role: chosen?.cartridge.role, judgement: chosen?.cartridge.judgement, plan, n, changed, notes, diff, advisory }) }], parent: exec.agent, signal: exec.signal, maxDepth: 1, ...(orchestrated(exec) && { agentOptions: { model: levels.head } }) },
+        request: { prompt: [{ type: "text", text: critiquePrompt({ role: chosen?.cartridge.role, judgement: chosen?.cartridge.judgement, plan, n, changed, notes, diff, advisory }) }], parent: exec.agent, signal: exec.signal, maxDepth: 1, ...(orchestrated(exec) && { agentOptions: { model: cascaded(exec.agent)
+                ? criticTier(levels, step, last)
+                : levels.head,
+            },
+          }) },
         signal: exec.signal,
         delivery: "caller",
       })
@@ -956,7 +1172,57 @@ export function apply(ctx) {
     ...(gatesOn && { contracts: CONTRACT_NAMES }),
     ...(levels && { orchestrated }),
     // Code picks the level: architect and spec-test steps start on the head; else KRHE's escalateAfter, the cartridge's, then the default
-    ...(levels && { orchestra: { head: levels.head, tier: (input) => tierFor({ orchestra: levels, ...input, role: input.step?.role, specTests: Boolean(input.step?.specTests), architect: architectStep(input.step), ...(escalateAfter !== undefined && { escalateAfter }) }) } }),
+    ...(levels && { orchestra: { head: levels.head,
+        worker: levels.worker,
+        tier: (input) => tierFor({ orchestra: levels, ...input, role: input.step?.role, specTests: Boolean(input.step?.specTests), architect: architectStep(input.step), ...(escalateAfter !== undefined && { escalateAfter }) }),
+      },
+    }),
+    ...((localLeadPick || cascadePick) && {
+      // Local lead: the same escalation points, each a diagnosis by the head instead of a head builder.
+      // Cascade: the coder builds, the head designs and takes over, the worker scouts (cascadeTierFor)
+      orchestraFor: (exec, cwd) =>
+        localLed(exec.agent)
+          ? {
+              ...loopHost.orchestra,
+              localLead: true,
+              diagnose: async ({ step, n, previous, history, from, to }) =>
+                askHead(
+                  exec.agent,
+                  cwd,
+                  "diagnosis",
+                  diagnosePrompt({
+                    step,
+                    n,
+                    previous,
+                    history,
+                    diff: await stepDiff(cwd, from, to).catch(() => ""),
+                  }),
+                ),
+            }
+          : cascaded(exec.agent)
+            ? {
+                head: levels.head,
+                worker: levels.worker,
+                coder: levels.coder,
+                tier: (input) =>
+                  cascadeTierFor({
+                    orchestra: levels,
+                    ...input,
+                    architect: architectStep(input.step),
+                    ...(escalateAfter !== undefined && { escalateAfter }),
+                  }),
+              }
+            : undefined,
+      refinePlan: async (exec, cwd, draft) => {
+        if (!localLeadPick || !localLed(exec.agent)) return undefined
+        const answer = await askHead(
+          exec.agent,
+          cwd,
+          "plan",
+          planPrompt(contextPack(projectRoot(cwd)), draft),
+        )
+        return answer ? parseHeadPlan(answer, draft) : undefined
+      } }),
     ...((levels || cartridgesOn) && { blueprint: true }),
     ...(milestonesOn && { milestones: true }),
     // Harness 2.0 W14 (WD-18): Explore takes; never in Read only (runStep refuses), needs roles
@@ -1012,8 +1278,31 @@ export function apply(ctx) {
       if (!subagents) return { advice: "No advisor is available in this profile." }
       state.live.advice = (state.live.advice ?? 0) + 1
       const plan = readPlan(state.cwd, String(state.head.id))
+      // Local lead: one tool-less, counted call instead of a head agent that explores
+      if (localLed(state.head) || cascaded(state.head)) {
+        const advice = await askHead(
+          state.head,
+          state.cwd,
+          "advice",
+          advicePrompt({
+            step: plan?.steps[state.n - 1],
+            n: state.n,
+            question: asked,
+          }),
+        )
+        if (!advice)
+          return {
+            advice:
+              "No more frontier calls this session (or it didn't answer); decide with what you have.",
+          }
+        state.live.adviceNotes = [
+          ...(state.live.adviceNotes ?? []),
+          advice.replace(/\s+/g, " ").slice(0, 300),
+        ]
+        return { advice: advice.slice(0, ADVICE_CHARS) }
+      }
       // The advisor reads only: every other tool of the head is hidden from it before its first step
-      masks.set(state.head, ctx.tools.schemas(state.head).map((s) => s.name).filter((name) => !ADVISOR_TOOLS.has(name)))
+      masks.set(state.head, ctx.tools.schemas().map((s) => s.name).filter((name) => !ADVISOR_TOOLS.has(name)))
       let activation
       try {
         activation = await subagents.startActivation({
@@ -1041,12 +1330,98 @@ export function apply(ctx) {
         clearTimeout(timer)
       }
     },
+    async scout(exec, question) {
+      if (!cascaded(exec.agent) || builders.has(String(exec.agent.id)))
+        throw new VerifyError("Only a Cascade session's lead asks the scout.")
+      const asked = question.trim().slice(0, 1500)
+      if (!asked) throw new VerifyError("Ask a question.")
+      const id = String(exec.agent.id)
+      const used = scoutsUsed.get(id) ?? 0
+      if (used >= SCOUT_CALLS)
+        return {
+          report: `Scout limit reached (${SCOUT_CALLS} a session). Plan with what you have, or read the one file you need.`,
+          limited: true,
+        }
+      scoutsUsed.set(id, used + 1)
+      const subagents = ctx.get("subagents")
+      if (!subagents)
+        return { report: "No scout in this profile; read the file you need." }
+      // Read-only: every other tool of the lead is hidden from the scout before its first step
+      // From every tool (not the lead's planning set), so nothing the lead lacks reaches the scout
+      masks.set(
+        exec.agent,
+        ctx.tools
+          .schemas()
+          .map((s) => s.name)
+          .filter((name) => !SCOUT_TOOLS.has(name)),
+      )
+      let activation
+      try {
+        activation = await subagents.startActivation({
+          provider: "spawn",
+          label: "Scout",
+          request: {
+            prompt: [{ type: "text", text: scoutPrompt(asked) }],
+            parent: exec.agent,
+            signal: exec.signal,
+            maxDepth: 1,
+            agentOptions: { model: levels.worker },
+          },
+          signal: exec.signal,
+          delivery: "caller",
+        })
+      } finally {
+        masks.delete(exec.agent)
+      }
+      const child = String(activation.childId)
+      helpers.add(child)
+      linkChild(child, exec.agent.id)
+      const live = { n: 0, attempt: 1, startedAt: Date.now(), steps: 0 }
+      scouts.start(child, live)
+      const timer = setTimeout(
+        () => activation.dispose().catch(() => {}),
+        (SCOUT_MINUTES * 60 + 15) * 1000,
+      )
+      timer.unref?.()
+      try {
+        const report = blocksText((await activation.result)?.output).slice(
+          0,
+          REPORT_CHARS,
+        )
+        const progress = readProgress(projectRoot(await host.cwd(exec)), id)
+        writeProgress(projectRoot(await host.cwd(exec)), id, {
+          ...progress,
+          scouts: (progress.scouts ?? 0) + 1,
+        })
+        return {
+          report: report
+            ? `${report}\n(From the scout, on ${levels.worker}: facts to plan from; check anything a step depends on.)`
+            : `The scout found nothing in ${SCOUT_STEPS} steps; ask more precisely or read the file.`,
+        }
+      } catch {
+        return {
+          report:
+            "The scout didn't answer in time; read the one file you need.",
+        }
+      } finally {
+        clearTimeout(timer)
+        scouts.end(child)
+      }
+    },
     async spawn(exec, prompt, label, live) {
       const subagents = ctx.get("subagents")
       if (!subagents) throw new VerifyError("kriya_step needs DSH's subagents, which this profile doesn't load.")
-      if (jitOn && live) {
+      if ((jitOn || smartLean()) && live) {
         const step = readPlan(await host.cwd(exec), String(exec.agent.id))?.steps[live.n - 1]
-        const deny = step ? toolsToHide(ctx.tools.schemas(exec.agent).map((s) => s.name), step) : []
+        // Smart lean: a builder's skills come inline in its briefing (below), so DSH's skill catalog
+        // (thousands of characters on every step) isn't sent to it
+        // Every tool, not the lead's own view (a Cascade or smart-lean lead sees fewer than a builder may need)
+        const names = ctx.tools.schemas().map((s) => s.name)
+        // DSH refuses a mask naming a tool it doesn't know, so "skill" only where the profile has it
+        const deny = [
+          ...(jitOn && step ? toolsToHide(names, step) : []),
+          ...(smartLean() && jitOn && names.includes("skill") ? ["skill"] : []),
+        ]
         if (deny.length) masks.set(exec.agent, deny)
       }
       const activation = await subagents.startActivation({
@@ -1058,6 +1433,7 @@ export function apply(ctx) {
       })
       const id = String(activation.childId)
       builders.add(id)
+      linkChild(id, exec.agent.id)
       if (levels && live?.tier) advising.set(id, { head: exec.agent, live, cwd: await host.cwd(exec), n: live.n })
       if (live) guard.start(id, live)
       masks.delete(exec.agent)
@@ -1096,9 +1472,32 @@ export function apply(ctx) {
             if (using.length) lines.push(`Files that import what this step touches, which a change can break: ${using.join(", ")}`)
           }
           if (jitOn) {
-            const skills = await ctx.get("skills")?.list({ cwd, scope: exec.agent }).catch(() => [])
+            const registry = ctx.get("skills")
+            const skills = await registry
+              ?.list({ cwd, scope: exec.agent }).catch(() => [])
             const names = rankSkills(`${step.title} ${step.doneWhen}`, (skills ?? []).filter((s) => s.invocation?.modelInvocable !== false)).slice(0, 2).map((r) => r.name)
-            if (names.length) lines.push(`Skills likely to help this step: ${names.join(", ")}. Load the ones that fit with the skill tool.`)
+            if (smartLean()) {
+              // The builder has no skill tool (smart lean): its best skill rides along whole, when small
+              const bodies = []
+              for (const name of names) {
+                const skill = await registry
+                  ?.get(name, { cwd, scope: exec.agent })
+                  .catch(() => undefined)
+                if (
+                  typeof skill?.content === "string" &&
+                  skill.content.trim() &&
+                  skill.content.length <= MAX_INLINE_BODY
+                )
+                  bodies.push({ name, content: skill.content })
+                if (bodies.length) break
+              }
+              if (bodies.length) {
+                noteInlined(exec.agent.id, bodies[0].name)
+                lines.push(
+                  `Skill for this step (follow it where it fits):${inlineSkills(bodies)}`,
+                )
+              }
+            } else if (names.length) lines.push(`Skills likely to help this step: ${names.join(", ")}. Load the ones that fit with the skill tool.`)
           }
           return lines
         },
@@ -1121,6 +1520,39 @@ export function apply(ctx) {
     ctx.on("tools/post-execute", readHook())
   }
   if (strictOn) ctx.on("tools/post-execute", syntaxHook({ cwd: host.cwd }))
+  // What the session used (src/usage.js): from executed calls only
+  ctx.on("tools/post-execute", async (exec, result, next) => {
+    const decision = await next()
+    if (exec.agent && !result?.isError)
+      noteCall(exec.agent.id, exec.name, exec.arguments)
+    return decision
+  })
+  // Plan todos (switch plan-todos, on): the plan as a ticking checklist in DSH's task list
+  if (process.env.KRIYA_PLAN_TODOS !== "off")
+    ctx.on(
+      "tools/post-execute",
+      todoHook({
+        cwd: host.cwd,
+        isBuilder: loopHost.isBuilder,
+        last: new WeakMap(),
+      }),
+    )
+  // Lean mode (src/lean.js): an agent on a local model sees only the tools coding work uses
+  ctx.on("agent/created", ({ agent }) => {
+    if (!leanAgent(agent)) return
+    try {
+      const deny = leanDeny(ctx.tools.schemas(agent).map((s) => s.name))
+      if (deny.length) agent.ctx.tools.restrict({ deny })
+    } catch {
+      // Every tool stays: a full belt beats a broken one
+    }
+  })
+  ctx.systemPrompt.section({
+    name: "kriya:lean",
+    order: 10255,
+    interpolate: false,
+    text: ({ scope }) => (scope && leanAgent(scope) ? LEAN_GUIDANCE : ""),
+  })
   if (jitOn || levels || criticOn)
     ctx.on("agent/created", ({ agent }) => {
       for (const [parent, deny] of masks) if (ctx.get("agents")?.isOwnedBy(agent.id, parent)) agent.ctx.tools.restrict({ deny })
@@ -1128,6 +1560,10 @@ export function apply(ctx) {
   ctx.tools.register(planTool(loopHost))
   ctx.tools.register(stepTool(loopHost))
   if (levels) ctx.tools.register(adviseTool(loopHost))
+  if (cascadePick) {
+    ctx.tools.register(scoutTool(loopHost))
+    ctx.on("agent/pre-step", scouts.preStep)
+  }
   if (milestonesOn) {
     ctx.tools.register(milestonesTool(loopHost))
     // Where the long work stands, for a new or resumed session: before the plan's own state
@@ -1156,6 +1592,70 @@ export function apply(ctx) {
   )
   ctx.on("agent/pre-step", guard.preStep)
   ctx.on("tools/pre-execute", guard.preExecute)
+  // Auto-continue (src/continue.js): a lead the turn budget stopped with plan steps open gets a new turn
+  if (process.env.KRIYA_AUTO_CONTINUE === "on") {
+    const cap = continueCap()
+    const continued = new WeakMap()
+    const capMicroUsd = capFromEnv()
+    const spend =
+      capMicroUsd === null
+        ? null
+        : spendGuard({
+            file: join(kriyaHome(), "own-spend.json"),
+            capMicroUsd,
+          })
+    ctx.on("agent/status", ({ agent, status }) => {
+      if (
+        status !== "idle" ||
+        builders.has(String(agent?.id)) ||
+        helpers.has(String(agent?.id))
+      )
+        return
+      const stoppedBy = budgetStops.get(agent)
+      if (!stoppedBy) return
+      budgetStops.delete(agent)
+      const cwd = folders.get(agent) ?? agent.session?.header?.cwd
+      let rows
+      try {
+        rows = cwd ? planStatus(cwd, String(agent.id)) : undefined
+      } catch {
+        rows = undefined
+      }
+      const used = continued.get(agent) ?? 0
+      const decision = continueDecision({
+        stoppedBy,
+        rows,
+        used,
+        cap,
+        spendRefusal: spend?.refusal() ?? null,
+      })
+      const log = ctx.logger("kriya-loop")
+      if (!decision.go)
+        return log.info?.(`auto-continue: not continuing (${decision.why})`)
+      continued.set(agent, used + 1)
+      try {
+        agent.followup(
+          createUserMessage({
+            content: [
+              {
+                type: "text",
+                text: continuePrompt({ open: decision.open, n: used + 1, cap }),
+              },
+            ],
+            source: {
+              kind: "kriya-loop",
+              form: "notice",
+              summary: "auto-continue",
+            },
+          }),
+        )
+      } catch (error) {
+        log.warn(
+          `auto-continue: could not queue the next turn (${String(error?.message ?? error)})`,
+        )
+      }
+    })
+  }
   ctx.on("agent/turn-stopping", recheckHook({ cwd: host.cwd }))
   if (guarded) ctx.on("agent/turn-stopping", finishHook({ cwd: host.cwd, readOnly }))
   // Harness 2.0 orchestra: the lead's discipline, only for the session that runs split, never its builders
@@ -1166,10 +1666,62 @@ export function apply(ctx) {
       name: "kriya:orchestra",
       order: 10230,
       interpolate: false,
-      text: ({ scope }) => (scope && !builders.has(String(scope.id)) && !helpers.has(String(scope.id)) && orchestrated({ agent: scope }) ? text : ""),
+      text: ({ scope }) => (scope && !builders.has(String(scope.id)) && !helpers.has(String(scope.id)) && orchestrated({ agent: scope }) ? `${localLed(scope) ? LOCAL_LEAD_GUIDANCE : cascaded(scope) ? `${text}\n\n${CASCADE_GUIDANCE}` : text}\n\n${REPORT_GUIDANCE}`
+          : ""),
     })
   }
-  ctx.systemPrompt.section({ name: "tool:kriya_verify", order: ctx.systemPrompt.getSectionOrder("TOOL_BASH"), text: `${GUIDANCE}${v2 ? GUIDANCE_V2 : ""}${strictOn ? GUIDANCE_STRICT : ""}${defensiveOn ? GUIDANCE_DEFENSIVE : ""}${reconOn ? GUIDANCE_RECON : ""}` })
+  // Cascade: the scout dossier for the lead's latest request, built by code once per request (src/scout.js)
+  const latest = new WeakMap()
+  const isLead = (agent) =>
+    agent && !builders.has(String(agent.id)) && !helpers.has(String(agent.id))
+  if (cascadePick)
+    ctx.systemPrompt.section({
+      name: "kriya:scout",
+      order: 10235,
+      interpolate: false,
+      text: ({ scope }) => {
+        const seen = scope && latest.get(scope)
+        if (!seen || !isLead(scope) || !cascaded(scope)) return ""
+        if (seen.dossier === undefined) {
+          const cwd = folders.get(scope) ?? scope.session?.header?.cwd
+          try {
+            seen.dossier = cwd ? scoutDossier(projectRoot(cwd), seen.text) : ""
+          } catch {
+            seen.dossier = ""
+          }
+        }
+        return seen.dossier
+      },
+    })
+  // Smart lean (src/lean.js): a lead sees a heavy tool family only when its latest message calls for it;
+  // Cascade's lead sees only its planning tools. Recomputed per message, lifted before each recompute
+  const leadMasks = new WeakMap()
+  ctx.on("agent/inbox/inserted", ({ agent, message }) => {
+    if (message?.source?.kind !== "user" || !isLead(agent)) return
+    const text = (Array.isArray(message.content) ? message.content : [])
+      .filter((p) => p?.type === "text")
+      .map((p) => p.text)
+      .join("\n")
+    latest.set(agent, { text })
+    if (!smartLean()) return
+    try {
+      leadMasks.get(agent)?.dispose?.()
+      leadMasks.get(agent)?.()
+    } catch {
+      // Already lifted
+    }
+    leadMasks.delete(agent)
+    try {
+      const names = ctx.tools.schemas(agent).map((t) => t.name)
+      const deny = cascaded(agent)
+        ? cascadeLeadDeny(names, text)
+        : smartDeny(names, text)
+      if (deny.length) leadMasks.set(agent, agent.ctx.tools.restrict({ deny }))
+    } catch {
+      // Every tool stays: a full belt beats a broken one
+    }
+  })
+  ctx.systemPrompt.section({ name: "tool:kriya_verify", order: ctx.systemPrompt.getSectionOrder("TOOL_BASH"), text: `${GUIDANCE}${v2 ? GUIDANCE_V2 : ""}${strictOn ? GUIDANCE_STRICT : ""}${defensiveOn ? GUIDANCE_DEFENSIVE : ""}${reconOn ? GUIDANCE_RECON : ""}${devenvOn ? devenvGuidance() : ""}` })
   // Long tasks: the plan's state per agent, in a late section that
   // compaction never condenses (after DSH's suffix, before the anchor's), so
   // the cached prefix stays the same. The folder is the one the agent's last

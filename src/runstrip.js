@@ -70,6 +70,16 @@ export function stripState({ sessionId, progress, live, ledger, orchestra, names
     gates: (runs.at(-1)?.gates ?? []).map((g) => chipOf(g, { pending: true })),
     elapsedMs: Math.max(0, now - (since ?? live.startedAt)),
     spend,
+    // Local lead (src/local-lead.js): the frontier calls this session used, of its cap, by kind
+    frontier: progress.headCalls
+      ? {
+          used: progress.headCalls.used,
+          cap: progress.headCalls.cap,
+          kinds: Object.entries(progress.headCalls.kinds ?? {})
+            .map(([k, v]) => `${v} ${k}`)
+            .join(", "),
+        }
+      : null,
     split: levelSplit(progress, orchestra),
     attempts: [
       ...runs.map((r, i) => ({
@@ -97,20 +107,40 @@ const kTokens = (n) => (n >= 1000 ? `${Math.round(n / 100) / 10}k` : String(n))
 export function levelSplit(progress, orchestra) {
   const builders = (progress?.builders ?? []).filter((b) => typeof b.tier === "string" && b.tier)
   if (!orchestra || !builders.length) return null
-  const out = { head: { builds: 0, tokens: 0 }, worker: { builds: 0, tokens: 0 }, local: 0, reviews: (progress.critiques ?? []).length, advice: 0 }
+  const cascade = Boolean(orchestra.coder)
+  const out = { head: { builds: 0, tokens: 0 }, worker: { builds: 0, tokens: 0 },
+    ...(cascade && { coder: { builds: 0, tokens: 0 } }),
+    local: 0, reviews: (progress.critiques ?? []).length, advice: 0,
+    scouts: Number.isSafeInteger(progress.scouts) ? progress.scouts : 0 }
   for (const b of builders) {
-    const level = b.tier === orchestra.head ? out.head : out.worker
+    const level = b.tier === orchestra.head ? out.head
+        : cascade && b.tier === orchestra.coder
+          ? out.coder
+          : out.worker
     level.builds += 1
     level.tokens += Number.isSafeInteger(b.tokens) && b.tokens > 0 ? b.tokens : 0
     if (b.tier === LOCAL_WORKER) out.local += 1
     out.advice += Number.isSafeInteger(b.advice) && b.advice > 0 ? b.advice : 0
   }
-  const all = out.head.builds + out.worker.builds
-  out.workerShare = Math.round((out.worker.builds / all) * 100)
-  out.text = [
-    `Builds: ${out.worker.builds} on the worker (${kTokens(out.worker.tokens)} tokens${out.local ? `; ${out.local} on the local model, $0` : ""}), ${out.head.builds} on the head (${kTokens(out.head.tokens)} tokens)`,
+  const all = out.head.builds + out.worker.builds + (out.coder?.builds ?? 0)
+  out.workerShare = Math.round(((out.worker.builds + (out.coder?.builds ?? 0)) / all) * 100,
+  )
+  // Cascade's scouts are the worker's too: read-only, so they're counted apart from builds
+  const extras = [
     ...(out.reviews ? [`${out.reviews} review${out.reviews === 1 ? "" : "s"}`] : []),
     ...(out.advice ? [`${out.advice} advice call${out.advice === 1 ? "" : "s"}`] : []),
+    ...(out.scouts
+      ? [`${out.scouts} scout${out.scouts === 1 ? "" : "s"}`]
+      : []),
+  ]
+  out.text = cascade
+    ? [
+        `Builds: ${out.coder.builds} on the coder (${kTokens(out.coder.tokens)} tokens), ${out.head.builds} on the head (${kTokens(out.head.tokens)} tokens), ${out.worker.builds} on the scout level (${kTokens(out.worker.tokens)} tokens${out.local ? `; ${out.local} local, $0` : ""})`,
+        ...extras,
+      ].join(" · ")
+    : [
+        `Builds: ${out.worker.builds} on the worker (${kTokens(out.worker.tokens)} tokens${out.local ? `; ${out.local} on the local model, $0` : ""}), ${out.head.builds} on the head (${kTokens(out.head.tokens)} tokens)`,
+        ...extras,
   ].join(" · ")
   return out
 }

@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
-import { dirname, extname, join, normalize, relative, resolve, sep } from "node:path"
+import {
+  basename,
+  dirname, extname, join, normalize, relative, resolve, sep } from "node:path"
 
 // Code reconnaissance (KRIYA_RECON=on, `--recon`): look before reading. The
 // outline lists a file's symbols with their line numbers; impact lists the
@@ -169,6 +171,48 @@ export function affectedTests(root, changed) {
   return [...tests].sort()
 }
 
+export const MAX_TARGETED = 20
+const caseName = (rel) =>
+  basename(rel)
+    .replace(/\.(test|spec)\.[^.]+$/, "")
+    .replace(/^test_/, "")
+    .replace(/_test\.(py|go)$/, "")
+    .replace(/\.[^.]+$/, "")
+
+/**
+ * Tiered tests (2026-12-05): the tests a change most likely breaks, wider than affectedTests but
+ * still a few files: the changed tests, tests importing a changed file within two hops of the
+ * import graph, and tests named after a changed file (foo.ts: foo.test.ts, test_foo.py, foo_test.go).
+ * Read once from one graph; at most MAX_TARGETED, sorted.
+ */
+export function targetedTests(root, changed, graph = importGraph(root)) {
+  const tests = new Set(
+    changed.filter((rel) => TEST.test(rel) && existsSync(join(root, rel))),
+  )
+  const sources = changed
+    .filter((f) => FAMILY[extname(f)] && !TEST.test(f))
+    .slice(0, 20)
+    .map(normalize)
+  const seen = new Set(sources)
+  let frontier = sources
+  for (let hop = 0; hop < 2 && frontier.length; hop++) {
+    const next = []
+    for (const rel of frontier)
+      for (const by of graph.importedBy.get(rel) ?? []) {
+        if (TEST.test(by)) tests.add(by)
+        else if (!seen.has(by)) (seen.add(by), next.push(by))
+      }
+    frontier = next
+  }
+  const names = new Set(
+    sources.map(caseName).filter((n) => n && n !== "index"),
+  )
+  if (names.size)
+    for (const rel of graph.files)
+      if (TEST.test(rel) && names.has(caseName(rel))) tests.add(rel)
+  return [...tests].sort().slice(0, MAX_TARGETED)
+}
+
 // A file that defines shared data: everything naming its tables is in reach, imported or not
 const SCHEMA = /(^|\/)(schema\.(ts|js|prisma|py|rb)|models?\.(py|ts|js))$|(^|\/)migrations?\//
 const ROUTE = /(^|\/)(app\/api\/(.+)\/route\.[jt]sx?|pages\/api\/(.+)\.[jt]sx?)$/
@@ -235,9 +279,11 @@ export function blastRadius(graph, diffs, { depth = 3 } = {}) {
 }
 
 /** A long read's first page, in the read tool's own format, saying what's left; undefined when it fits */
-export function readPage({ path, offset, lines, totalLines }) {
-  if (!(lines?.length > MAX_READ_LINES)) return undefined
-  const page = lines.slice(0, MAX_READ_LINES)
+export function readPage({ path, offset, lines, totalLines },
+  max = MAX_READ_LINES,
+) {
+  if (!(lines?.length > max)) return undefined
+  const page = lines.slice(0, max)
   const end = page.at(-1).number
   const body = page.map((line) => `${line.number}: ${line.text}`).join("\n")
   return `<path>${path}</path>\n<type>file</type>\n<content>\n${body}\n\n(Showing lines ${offset}-${end} of ${totalLines}. Use offset=${end + 1} to continue, or code_outline to find the part you need.)\n</content>`

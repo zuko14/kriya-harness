@@ -30,21 +30,27 @@
         # Kriya says takes images (KRIYA_MODEL_IMAGES) declares it, else
         # DSH refuses every image for it
         # Harness 2.0: with the owner's orchestra and the local relay, an
-        # "Orchestration" choice first (KRIYA_ORCHESTRA_PICK, from the launcher):
+        # Cascade first when the orchestration has a coder (KRIYA_CASCADE_PICK, src/orchestra.js),
+        # sized as the head it runs on; then the "Orchestration" choice (KRIYA_ORCHESTRA_PICK, from the launcher):
         # the head's limits and images; the relay sends it to Kriya as the head tier
         # S-1: with --local-model and the owner's harness.localModels, a "Local ·
         # <model>" entry last (KRIYA_LOCAL_MODEL_ID, set by the launcher only when
         # it found the server); the relay sends its requests to that server.
         # Then every other tool-capable model on that server (KRIYA_LOCAL_MODELS:
-        # ids local-2…local-12, each sized by the launcher), routed the same way
+        # ids local-2…local-12, each sized by the launcher), routed the same way.
+        # Local lead (KRIYA_LOCAL_LEAD_PICK, src/local-lead.js): the local model's
+        # window; the relay sends it to the local server
         models: !!js >-
-          ((names, limits) => [...(process.env.KRIYA_ORCHESTRA_PICK && process.env.KRIYA_ORCHESTRA_HEAD ? [[process.env.KRIYA_ORCHESTRA_PICK, process.env.KRIYA_ORCHESTRA_NAME || 'Orchestration', process.env.KRIYA_ORCHESTRA_HEAD]] : []),
+          ((names, limits) => [...(process.env.KRIYA_CASCADE_PICK && process.env.KRIYA_ORCHESTRA_HEAD && process.env.KRIYA_ORCHESTRA_CODER ? [[process.env.KRIYA_CASCADE_PICK, process.env.KRIYA_CASCADE_NAME || 'Cascade', process.env.KRIYA_ORCHESTRA_HEAD]] : []),
+          ...(process.env.KRIYA_ORCHESTRA_PICK && process.env.KRIYA_ORCHESTRA_HEAD ? [[process.env.KRIYA_ORCHESTRA_PICK, process.env.KRIYA_ORCHESTRA_NAME || 'Orchestration', process.env.KRIYA_ORCHESTRA_HEAD]] : []),
           ...[['balanced', 'Kriya balanced'], ['budget', 'Kriya budget'], ['escalation', 'Kriya escalation']]
           .filter(([id]) => (process.env.KRIYA_ALLOWED_TIERS || 'balanced,budget,escalation').split(',').includes(id))
           .map(([id, name]) => [id, typeof names[id] === 'string' && names[id] ? names[id] : name, id])]
           .map(([id, name, tier]) => ({ id, name,
           ...((process.env.KRIYA_MODEL_IMAGES || '').split(',').includes(tier) ? { input: ['text', 'image'] } : {}),
           ...(limits[tier] ? { contextWindow: limits[tier].contextWindow, maxTokens: limits[tier].maxTokens } : {}) }))
+          .concat(process.env.KRIYA_LOCAL_MODEL_ID && process.env.KRIYA_LOCAL_LEAD_PICK ? [{ id: process.env.KRIYA_LOCAL_LEAD_PICK, name: process.env.KRIYA_LOCAL_LEAD_NAME || 'Local lead',
+          contextWindow: Math.min(1048576, Math.max(16384, Math.floor(Number(process.env.KRIYA_LOCAL_CONTEXT)) || 32768)), maxTokens: 8192 }] : [])
           .concat(process.env.KRIYA_LOCAL_MODEL_ID ? [{ id: 'local', name: process.env.KRIYA_LOCAL_MODEL_LABEL || 'Local model',
           contextWindow: Math.min(1048576, Math.max(16384, Math.floor(Number(process.env.KRIYA_LOCAL_CONTEXT)) || 32768)), maxTokens: 8192 }] : [])
           .concat(process.env.KRIYA_LOCAL_MODEL_ID ? (() => { try { return JSON.parse(process.env.KRIYA_LOCAL_MODELS || '[]') } catch { return [] } })()
@@ -68,12 +74,24 @@
       Object.fromEntries((() => { try { return JSON.parse(process.env.KRIYA_OWN_MODELS || '[]') } catch { return [] } })()
       .filter((m) => m && typeof m.id === 'string' && /^own-\d{1,3}$/.test(m.id))
       .map((m) => [m.id, { headroomTokens: Math.floor(Math.min(2000000, Math.max(16384, Math.floor(Number(m.contextWindow)) || 131072)) / 4) }]))))
-      .flatMap(([model, l]) => [model, ...(process.env.KRIYA_ORCHESTRA_PICK && process.env.KRIYA_ORCHESTRA_HEAD === model ? [process.env.KRIYA_ORCHESTRA_PICK] : [])]
+      .flatMap(([model, l]) => [model, ...(process.env.KRIYA_ORCHESTRA_PICK && process.env.KRIYA_ORCHESTRA_HEAD === model ? [process.env.KRIYA_ORCHESTRA_PICK] : []), ...(process.env.KRIYA_CASCADE_PICK && process.env.KRIYA_ORCHESTRA_CODER && process.env.KRIYA_ORCHESTRA_HEAD === model ? [process.env.KRIYA_CASCADE_PICK] : [])]
       .map((id) => ({ provider: 'kriya', model: id, headroomTokens: l.headroomTokens })))
-      .concat(process.env.KRIYA_LOCAL_MODEL_ID ? [{ provider: 'kriya', model: 'local', headroomTokens: Math.floor(Math.min(1048576, Math.max(16384, Math.floor(Number(process.env.KRIYA_LOCAL_CONTEXT)) || 32768)) / 4) }] : [])
+      .concat(process.env.KRIYA_LOCAL_MODEL_ID ? ['local', ...(process.env.KRIYA_LOCAL_LEAD_PICK ? [process.env.KRIYA_LOCAL_LEAD_PICK] : [])].map((model) => ({ provider: 'kriya', model, headroomTokens: Math.floor(Math.min(1048576, Math.max(16384, Math.floor(Number(process.env.KRIYA_LOCAL_CONTEXT)) || 32768)) / 4) })) : [])
       .concat(process.env.KRIYA_LOCAL_MODEL_ID ? (() => { try { return JSON.parse(process.env.KRIYA_LOCAL_MODELS || '[]') } catch { return [] } })()
       .filter((m) => m && typeof m.id === 'string' && /^local-\d{1,2}$/.test(m.id))
       .map((m) => ({ provider: 'kriya', model: m.id, headroomTokens: Math.floor(Math.min(1048576, Math.max(16384, Math.floor(Number(m.contextWindow)) || 32768)) / 4) })) : [])
+
+# DSH's tool-result pruner, off in DSH's own bundle (owner, 2026-12-03): when a
+# compaction trigger qualifies, a tool result past 6,000 characters keeps its
+# first 3,000 and last 1,500 (where test runners report) before anything is
+# summarized; no model call, and the full result stays in the session log.
+# KRIYA_PRUNER=off: as before
+- id: tool-result-pruner
+  config:
+    thresholdChars: 6000
+    headChars: 3000
+    tailChars: 1500
+  disabled: !!js process.env.KRIYA_PRUNER !== 'on'
 
 # The starting tier: balanced, or the best tier the plan allows, chosen by
 # the launcher from GET /models (src/launch.js startTier)
@@ -353,6 +371,11 @@
 - id: tool-workflow
   disabled: !!js ctx.get('profileContext')?.name === 'kriya' || process.env.KRIYA_MINIMAL === 'on'
 - id: tool-skill
+  # Lean (2026-12-05): each skill's catalog line capped at 160 characters (DSH's default 500); a
+  # skill's name and first sentence pick it, and loading it gives the whole body. A constant: the
+  # row's config takes no expression here (cordis validates it before evaluation)
+  config:
+    catalogDescriptionMaxLength: 160
   disabled: !!js ctx.get('profileContext')?.name === 'kriya' || process.env.KRIYA_MINIMAL === 'on'
 - id: plan-mode
   disabled: !!js ctx.get('profileContext')?.name === 'kriya' || process.env.KRIYA_MINIMAL === 'on'

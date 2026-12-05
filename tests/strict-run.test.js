@@ -60,7 +60,10 @@ test("ST-RUN-06: recon and the syntax hook on a builder's real calls; JIT takes 
   assert.ok(on.builderTools.includes("code_outline"), report)
   assert.ok(!on.builderTools.some((t) => t.startsWith("browser_") || t.startsWith("rea_")), report)
   assert.ok(off.builderTools.some((t) => t.startsWith("browser_") || t.startsWith("rea_")), report)
-  assert.ok(on.parentTools.some((t) => t.startsWith("browser_") || t.startsWith("rea_")), report)
+    // Smart lean (2026-12-05): the lead's message ("Tidy the parser") calls for no browser or rea either,
+    // so the lead doesn't get them; a mask on the lead never reaches its builders (off.builderTools above)
+    assert.ok(
+      !on.parentTools.some((t) => t.startsWith("browser_") || t.startsWith("rea_")), report)
   assert.ok(on.builderToolChars < off.builderToolChars, report)
   console.log(`ST-RUN-06 builder tool schema chars: ${off.builderToolChars} → ${on.builderToolChars}`)
 })

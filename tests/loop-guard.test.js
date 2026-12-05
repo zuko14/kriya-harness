@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 
-import { finishHook, finishNotice } from "../plugins/loop/index.js"
+import { devenvGuidance, finishHook, finishNotice } from "../plugins/loop/index.js"
 import { builderPrompt, MAX_INTERRUPTIONS, nextStep, planStatus, runStep, savePlan } from "../src/loop.js"
 import { SWITCHES, switchEnv } from "../src/modes.js"
 import { confirmCheck, latestSession, readProgress, sessionReport, trajectory, verdict, verifyStep } from "../src/verify.js"
@@ -235,4 +235,23 @@ test("LG-SW-01: the owner's six switches default on (2026-11-05); the flags turn
 test("LG-PR-01: an unchanged builder prompt with the guard off", () => {
   const plan = { goal: "g", steps: [{ title: "one", doneWhen: "x", files: [] }] }
   assert.doesNotMatch(builderPrompt(plan, 1, { attempt: 1, command: "c", exitCode: 1, output: "o" }), /same failure/)
+})
+
+test("LG-SW-02: local environment guidance is on by default and says to start Docker, use fnm exec and never fake HOME", () => {
+  assert.equal(SWITCHES.find(([name]) => name === "devenv")[2], true)
+  const env = {}
+  switchEnv([], env)
+  assert.equal(env.KRIYA_DEVENV, "on")
+  switchEnv(["--no-devenv"], env)
+  assert.equal(env.KRIYA_DEVENV, "off")
+  for (const platform of ["darwin", "win32", "linux"]) {
+    const text = devenvGuidance(platform)
+    assert.match(text, /start it yourself with /)
+    assert.match(text, /Never set HOME/)
+    assert.match(text, /fnm exec --using=/)
+    assert.match(text, /--linked and hosted databases are the person's/)
+    assert.match(text, /make independent searches and reads in one step/)
+    assert.ok(text.length < 1000, `${platform} ${text.length}`)
+  }
+  assert.match(devenvGuidance("darwin"), /`open -g -a Docker`/)
 })

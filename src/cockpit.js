@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process"
 import { appendFileSync, existsSync, readFileSync, realpathSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join, relative, sep } from "node:path"
 
 import { confirmedCheck } from "./verify.js"
@@ -15,11 +16,18 @@ export class CockpitError extends Error {}
 // Telemetry off and no prompts for every provider CLI Kriya runs
 const QUIET = { NO_COLOR: "1", DO_NOT_TRACK: "1", RENDER_CLI_DISABLE_ANALYTICS: "1", GH_NO_UPDATE_NOTIFIER: "1", GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0", SUPABASE_TELEMETRY_DISABLED: "1" }
 
+// The agent's shell gets this Supabase home (src/launch.js): the folder sandbox denies writes to ~/.supabase,
+// so the CLI couldn't even start. It's also why the agent's shell never holds the person's Supabase login
+export const AGENT_SUPABASE_HOME = join(tmpdir(), "kriya-supabase")
+
 /** argv only, bounded, stdin closed. Resolves { code, stdout, stderr, missing }. */
 export function runner({ env = process.env, timeoutMs = 20_000, platform = process.platform, execImpl = execFile } = {}) {
+  // Provider tools run as the person, with their own Supabase login
+  const { SUPABASE_HOME, ...rest } = env
+  const own = { ...(SUPABASE_HOME === undefined || SUPABASE_HOME === AGENT_SUPABASE_HOME ? rest : env), ...QUIET }
   const once = (file, args, cwd, extra = {}) =>
     new Promise((done) => {
-      const child = execImpl(file, args, { cwd, env: { ...env, ...QUIET }, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, ...extra }, (error, stdout, stderr) =>
+      const child = execImpl(file, args, { cwd, env: own, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, ...extra }, (error, stdout, stderr) =>
         done({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), missing: error?.code === "ENOENT" })
       )
       child.stdin?.end()

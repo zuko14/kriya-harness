@@ -100,19 +100,36 @@ export const MAX_BRIEF = 900
 // A request this short, in one line, is rarely several parts
 const SMALL = 160
 
+/** The model-invocable skills of the catalog likely to help, best first (at most MAX_SKILLS) */
+export function pickSkills(request, skills, intents = classify(request)) {
+  const usable = skills.filter((s) => s.invocation?.modelInvocable !== false)
+  // The intents' own words join the query, so "it crashes" finds debugging skills
+  const query = [request, ...intents.map((i) => i.label)].join(" ")
+  return rankSkills(query, usable).slice(0, MAX_SKILLS).map((r) => r.name)
+}
+
+// The best picks' bodies ride along in the router's section (owner, 2026-12-03: a real run named four
+// skills and the model loaded none). Only small ones, whole: a cut skill misleads; larger ones stay named
+export const INLINE_SKILLS = 2
+export const MAX_INLINE_BODY = 1500
+
+/** The inlined skills, as the section's tail: "" when none */
+export function inlineSkills(bodies) {
+  const kept = bodies.filter((b) => b && typeof b.content === "string" && b.content.trim() && b.content.length <= MAX_INLINE_BODY).slice(0, INLINE_SKILLS)
+  return kept.map((b) => `\n\n<skill_content name="${String(b.name).replace(/[^\w.:-]/g, "")}">\n${b.content.trim()}\n</skill_content>`).join("")
+}
+
 /**
  * The brief for one request, or "" when nothing is worth saying.
  * @param {string} request the person's latest message
  * @param {Array<{ name: string, description?: string, whenToUse?: string, invocation?: { modelInvocable?: boolean } }>} skills the live catalog
  * @param {Iterable<string>} toolNames the tools this agent has
+ * @param {string[]} [loaded] the picks whose bodies the router attaches after the brief
  */
-export function brief(request, skills, toolNames) {
+export function brief(request, skills, toolNames, loaded = []) {
   const have = new Set(toolNames)
-  const usable = skills.filter((s) => s.invocation?.modelInvocable !== false)
   const intents = classify(request)
-  // The intents' own words join the query, so "it crashes" finds debugging skills
-  const query = [request, ...intents.map((i) => i.label)].join(" ")
-  const picked = rankSkills(query, usable).slice(0, MAX_SKILLS).map((r) => r.name)
+  const picked = pickSkills(request, skills, intents)
   const seen = new Set()
   const tools = intents
     .flatMap((i) => i.tools)
@@ -123,7 +140,11 @@ export function brief(request, skills, toolNames) {
   if (intents.length) lines.push(`Intent: ${intents.map((i) => i.label).join("; ")}.`)
   if (intents[0]?.loop) lines.push(`Way of working: ${intents[0].loop}.`)
   if (have.has("kriya_plan") && intents.length && request.length <= SMALL && !request.includes("\n")) lines.push("This reads as one small change: do it directly; kriya_plan is for several parts.")
-  if (picked.length) lines.push(`Skills likely to help: ${picked.join(", ")}.${have.has("skill") ? " Load the ones that fit with the skill tool before you start." : ""}`)
+  if (picked.length) {
+    const inline = picked.filter((n) => loaded.includes(n))
+    const rest = picked.length > inline.length && have.has("skill") ? ` Load the ${inline.length ? "others" : "ones"} that fit with the skill tool before you start.` : ""
+    lines.push(`Skills likely to help: ${picked.join(", ")}.${inline.length ? ` ${inline.join(" and ")} ${inline.length > 1 ? "are" : "is"} loaded below: follow ${inline.length > 1 ? "them" : "it"} where ${inline.length > 1 ? "they fit" : "it fits"}.` : ""}${rest}`)
+  }
   if (tools.length) lines.push(`Start with: ${tools.map(([name, why]) => `${name} (${why})`).join(", ")}.`)
   if (have.has("kriya_verify") && intents.some((i) => ["fix", "build", "test", "refactor"].includes(i.id))) lines.push("Finish with kriya_verify: only its result says the work passes.")
   const text = lines.join("\n")

@@ -355,6 +355,8 @@ export function builderPrompt(plan, n, previous, rules = [], { limits = builderL
   if (previous?.kind === "tests changed")
     lines.push("The check passed only with changed tests or check files; on the originals it fails (above). Fix the code so the original tests pass; don't change existing tests.")
   if (previous?.note) lines.push(previous.note)
+  // Local lead: the head's reading of the failure; guidance, not evidence (the check still decides)
+  if (previous?.diagnosis) lines.push("", "A stronger model read this failure and the change so far. Its diagnosis (check it against the code before you follow it):", "```", trimOutput(previous.diagnosis, 2000), "```")
   // Section [5]: every earlier attempt's tier and outcome (orchestra only), after [1]–[4] so the cached prefix holds
   if (history?.length) lines.push(...ledgerLines(history))
   // Harness 2.0 W6: one polish attempt after a pass, with the critic's major defects
@@ -479,7 +481,17 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
     const before = status[n - 1]
     if (before.status === "pass") return { status: "pass", step: n, title: plan.steps[n - 1].title, attempts: before.attempts, builders, note: "This step already passed." }
     const live = { n, attempt: builders.length + 1, startedAt: now(), steps: 0 }
-    const tier = orchestra?.tier({ attempt: (before.attempts ?? 0) + 1, previous, earlier: earlierRun, force: forceHead, step: plan.steps[n - 1], ...escalation })
+    let tier = orchestra?.tier({ attempt: (before.attempts ?? 0) + 1, previous, earlier: earlierRun, force: forceHead, step: plan.steps[n - 1], ...escalation })
+    // Local lead (src/local-lead.js): the head never builds; where it would take over, it diagnoses the
+    // failure in one tool-less call and the local worker builds again with that diagnosis
+    if (orchestra?.localLead && tier === orchestra.head) {
+      tier = orchestra.worker
+      if (previous && !previous.diagnosis && orchestra.diagnose) {
+        const diagnosis = await orchestra.diagnose({ step: plan.steps[n - 1], n, previous, history: history ?? [], from: base, to: start }).catch(() => undefined)
+        if (diagnosis) previous = { ...previous, diagnosis }
+      }
+      headTried = true
+    }
     if (tier) {
       live.tier = tier
       if (tier === orchestra.head) headTried = true
@@ -598,7 +610,7 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
     }
     if (history) {
       const b = builders.at(-1)
-      history.push({ attempt: checked.attempts, ...(live.tier && { tier: live.tier === orchestra.head ? "head" : "worker" }), ...(checked.failure && { kind: checked.failure }), ...(checked.signature && { sig: checked.signature }), ...(gatesFailed.length && { gates: gatesFailed }), ...(b.rolledBack && { rolledBack: true }), ...(b.setAside && { setAside: true }), ...(live.stopped && { stopped: live.stopped }), ...(live.adviceNotes?.length && { advice: live.adviceNotes.slice(-2) }) })
+      history.push({ attempt: checked.attempts, ...(live.tier && { tier: live.tier === orchestra.head ? "head" : orchestra.coder && live.tier === orchestra.coder ? "coder" : "worker" }), ...(checked.failure && { kind: checked.failure }), ...(checked.signature && { sig: checked.signature }), ...(gatesFailed.length && { gates: gatesFailed }), ...(b.rolledBack && { rolledBack: true }), ...(b.setAside && { setAside: true }), ...(live.stopped && { stopped: live.stopped }), ...(live.adviceNotes?.length && { advice: live.adviceNotes.slice(-2) }) })
     }
     status[n - 1] = { ...before, status: "fail", attempts: checked.attempts }
   }

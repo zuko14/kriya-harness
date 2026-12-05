@@ -13,8 +13,11 @@ import { orchestraFromEnv } from "../../src/orchestra.js"
 import { kriyaHome } from "../../src/paths.js"
 import { readState } from "../../src/release.js"
 import { receiptFiles, verifyReceipt } from "../../src/receipts.js"
-import { formatInr, levelSplit, liveGates, missionRows, stepChips, stripState } from "../../src/runstrip.js"
+import { usageOf } from "../../src/usage.js"
+import {
+  formatInr, levelSplit, liveGates, missionRows, stepChips, stripState } from "../../src/runstrip.js"
 import { projectRoot } from "../../src/skill-switches.js"
+import { capFromEnv, spendGuard, usd } from "../../src/spend.js"
 import { readProgress } from "../../src/verify.js"
 import { activeDevice as readDevice } from "../../src/store.js"
 import { createRepo } from "../repo/repo.js"
@@ -139,6 +142,17 @@ export function handlers(host) {
     }
   }
 
+  // The person's own paid models today, against KRIYA_DAILY_CAP_USD (src/spend.js); null with no limit set
+  const daily = () => {
+    const cap = capFromEnv(env)
+    if (cap === null) return null
+    const used = spendGuard({
+      file: join(host.home ?? kriyaHome(), "own-spend.json"),
+      capMicroUsd: cap,
+    }).today().microUsd
+    return { used: usd(used), cap: usd(cap), over: used >= cap }
+  }
+
   async function strip() {
     const runs = []
     for (const id of host.running()) {
@@ -150,7 +164,7 @@ export function handlers(host) {
       const root = projectRoot(cwd)
       const { since, spend: money } = spend.get(id, progress.plan.at, live)
       const state = stripState({ sessionId: id, progress, live, ledger: readMilestones(root), orchestra: orchestraFromEnv(env), names: names(env), since, spend: money, now: now() })
-      if (state.running) runs.push(state)
+      if (state.running) runs.push({ ...state, daily: daily() })
     }
     return { runs }
   }
@@ -202,6 +216,7 @@ export function handlers(host) {
       return {
         steps: stepChips(progress),
         split: levelSplit(progress, orchestraFromEnv(env)),
+        used: usageOf(id),
         release: ready ? { commit: String(ready.commit).slice(0, 12), ready: Boolean(ready.ready), at: ready.at, lines: ready.lines ?? [] } : null,
         receipt: receipt && { verdict: receipt.verdict, chain: receipt.chain, runs: receipt.runs, commit: receipt.commit ? String(receipt.commit).slice(0, 12) : null, markdown: receipt.markdown },
       }

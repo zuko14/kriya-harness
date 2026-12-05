@@ -92,7 +92,10 @@ export function runArgs(payload) {
 }
 
 // The harness switches a flow may set (KU-ADR-16: nothing protected has a name)
-const PROFILE_ENV = /^KRIYA_(LOOP|LOOP_V2|LOOP_GUARD|STRICT_LOOP|DEFENSIVE|RECON|JIT_TOOLS|BUDGET|ANCHOR|MINIMAL|MAX_STEPS|TURN_MINUTES|MAX_REPEATS)$/
+// Every name Kriya's profiles send (Kriya-Tavi lib/harness/evolve/profile.ts toEnv, contract RunProfile);
+// KRHE's cartridge, orchestra, gates, critic and milestones arms were dropped here before 2026-12-05
+const PROFILE_ENV =
+  /^KRIYA_(LOOP|LOOP_V2|LOOP_GUARD|STRICT_LOOP|DEFENSIVE|RECON|JIT_TOOLS|BUDGET|ANCHOR|MINIMAL|MAX_STEPS|TURN_MINUTES|MAX_REPEATS|CARTRIDGES|ORCHESTRA|GATES|CRITIC|MILESTONES|ESCALATE_AFTER)$/
 const FLOW_REPORT_MS = 3_000
 
 /**

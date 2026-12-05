@@ -42,7 +42,10 @@ export function readOwn(file = ownFile()) {
       version: 1,
       keys: v.keys && typeof v.keys === "object" ? Object.fromEntries(Object.entries(v.keys).filter(([p, k]) => PROVIDERS.some((x) => x.id === p) && typeof k?.key === "string" && KEY.test(k.key))) : {},
       models: Array.isArray(v.models) ? v.models.filter((m) => typeof m?.id === "string" && MODEL.test(m.model ?? "") && v.keys?.[m.provider]).slice(0, MAX_MODELS) : [],
-      orchestra: v.orchestra && typeof v.orchestra.head === "string" && typeof v.orchestra.worker === "string" ? { head: v.orchestra.head, worker: v.orchestra.worker } : null,
+      orchestra: v.orchestra && typeof v.orchestra.head === "string" && typeof v.orchestra.worker === "string" ? { head: v.orchestra.head, worker: v.orchestra.worker,
+              ...(typeof v.orchestra.coder === "string" &&
+                v.orchestra.coder && { coder: v.orchestra.coder }),
+            } : null,
     }
   } catch {
     return empty()
@@ -89,6 +92,9 @@ export function removeKey(provider, file = ownFile()) {
   const gone = new Set(state.models.filter((m) => m.provider === provider).map((m) => m.id))
   state.models = state.models.filter((m) => !gone.has(m.id))
   if (state.orchestra && (gone.has(state.orchestra.head) || gone.has(state.orchestra.worker))) state.orchestra = null
+  // Cascade's coder gone: the two levels stay, as Orchestration
+  if (state.orchestra?.coder && gone.has(state.orchestra.coder))
+    delete state.orchestra.coder
   return write(state, file)
 }
 
@@ -107,10 +113,15 @@ export function removeModel(id, file = ownFile()) {
   const state = readOwn(file)
   state.models = state.models.filter((m) => m.id !== id)
   if (state.orchestra && (state.orchestra.head === id || state.orchestra.worker === id)) state.orchestra = null
+  if (state.orchestra?.coder === id) delete state.orchestra.coder
   return write(state, file)
 }
 
-/** The person's orchestration: head and worker, each a Kriya tier, one of their models, or "local"; null clears it */
+/**
+ * The person's orchestration: head and worker, each a Kriya tier, one of their models, or "local"; null
+ * clears it. An optional coder (Cascade, src/orchestra.js cascadeTierFor) makes three levels: the head
+ * designs, the coder builds, the worker (usually the local model) scouts. Without one, as before.
+ */
 export function setOrchestra(choice, file = ownFile()) {
   const state = readOwn(file)
   if (choice === null) return write({ ...state, orchestra: null }, file)
@@ -118,7 +129,22 @@ export function setOrchestra(choice, file = ownFile()) {
   if (!ok(choice?.head) || !ok(choice?.worker)) throw new OwnModelsError("Choose the head and the worker from the lists.")
   if (choice.head === choice.worker) throw new OwnModelsError("The head and the worker must be different models.")
   if (choice.head === "local") throw new OwnModelsError("The local model builds; the head plans, so choose a stronger model for it.")
-  return write({ ...state, orchestra: { head: choice.head, worker: choice.worker } }, file)
+  const coder = choice.coder || undefined
+  if (coder !== undefined) {
+    if (!ok(coder)) throw new OwnModelsError("Choose the coder from the list.")
+    if (coder === "local")
+      throw new OwnModelsError(
+        "The coder writes production code; choose a paid model for it. The local model scouts.",
+      )
+    if (coder === choice.head || coder === choice.worker)
+      throw new OwnModelsError(
+        "The head, the coder and the scout must be three different models.",
+      )
+  }
+  return write({ ...state, orchestra: { head: choice.head, worker: choice.worker,
+        ...(coder && { coder }),
+      },
+    }, file)
 }
 
 // Short in the model picker: "Custom", not "Custom (OpenAI-compatible)"
@@ -171,6 +197,11 @@ export function launchOwn(file = ownFile(), { allowed = TIERS, local = false } =
   const models = s.models.map((m) => ({ id: m.id, name: label(m), contextWindow: clampContext(m.contextWindow) }))
   const routes = Object.fromEntries(s.models.map((m) => [m.id, { url: providerUrl(m.provider, s.keys[m.provider]), model: m.model, key: s.keys[m.provider].key, provider: m.provider }]))
   const usable = (id) => allowed.includes(id) || Boolean(routes[id]) || (id === "local" && local)
-  const orchestra = s.orchestra && usable(s.orchestra.head) && usable(s.orchestra.worker) ? s.orchestra : undefined
+  const both = s.orchestra && usable(s.orchestra.head) && usable(s.orchestra.worker)
+  // A coder that isn't usable now (a plan change) drops Cascade, never the two levels
+  const orchestra = both
+    ? s.orchestra.coder && !usable(s.orchestra.coder)
+      ? { head: s.orchestra.head, worker: s.orchestra.worker }
+      : s.orchestra : undefined
   return { models, routes, ...(orchestra && { orchestra }), hashes: keyHashes(file) }
 }

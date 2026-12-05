@@ -151,6 +151,44 @@ test("OM-06: the relay: an own model's request goes to its provider with the per
   }
 })
 
+test("OM-06b: the relay asks again after OpenRouter's in-flight 402; a 402 for no credit is passed on as it came", async () => {
+  let calls = 0
+  const provider = createServer(async (req, res) => {
+    for await (const _ of req);
+    const model = req.url.includes("broke") ? "broke" : "busy"
+    calls++
+    if (model === "broke") return res.writeHead(402, { "content-type": "application/json" }).end('{"error":{"message":"Insufficient credits","code":402}}')
+    if (calls <= 2) return res.writeHead(402, { "content-type": "application/json", "retry-after": "0" }).end('{"error":{"message":"in_flight_budget_exhausted: Retry after in-flight requests settle","code":402}}')
+    res.writeHead(200, { "content-type": "application/json" }).end('{"choices":[{"message":{"content":"ok"}}]}')
+  })
+  await new Promise((done) => provider.listen(0, "127.0.0.1", done))
+  const at = `http://127.0.0.1:${provider.address().port}`
+  const logs = []
+  const relay = await startGatewayProxy({
+    target: null,
+    offline: "offline",
+    encode: false,
+    retryMs: 1,
+    log: (t) => logs.push(t),
+    routes: { "own-1": { url: `${at}/busy`, model: "m", key: KEY, provider: "openrouter" }, "own-2": { url: `${at}/broke`, model: "m", key: KEY, provider: "openrouter" } },
+  })
+  const send = (model) => fetch(`${relay.url}/api/harness/v1/chat/completions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, messages: [] }) })
+  try {
+    const ok = await send("own-1")
+    assert.equal(ok.status, 200)
+    assert.match(await ok.text(), /"ok"/)
+    assert.equal(calls, 3)
+    assert.equal(logs.filter((l) => /still settling/.test(l)).length, 2)
+    const broke = await send("own-2")
+    assert.equal(broke.status, 402)
+    assert.match(await broke.text(), /Insufficient credits/)
+    assert.equal(calls, 4, "no credit: asked once")
+  } finally {
+    await relay.close()
+    await new Promise((done) => provider.close(done))
+  }
+})
+
 test("OM-07: usage figures from JSON, SSE and Groq's x_groq; none when absent", () => {
   assert.deepEqual(usageOf('{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":4}}'), { inputTokens: 3, outputTokens: 4 })
   assert.deepEqual(usageOf('data: {"x_groq":{"usage":{"prompt_tokens":9,"completion_tokens":1}}}\n\ndata: [DONE]\n'), { inputTokens: 9, outputTokens: 1 })

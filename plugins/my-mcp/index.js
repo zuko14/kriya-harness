@@ -14,7 +14,17 @@ export const name = "kriya-my-mcp"
 export const inject = ["tools"]
 
 // One per process: the Web UI's MCP page (plugins/mcp-servers) reads and syncs it
-const hub = { ctx: null, entries: new Map(), queue: Promise.resolve(), home: undefined }
+const hub = { ctx: null, entries: new Map(), queue: Promise.resolve(),
+  listed: Promise.resolve(),
+  waited: null,
+  home: undefined }
+
+// TE-RUN-01: how long the first agent waits for the person's quick local servers to list their tools
+export const READY_MS = 2000
+// Package runners download on first use: never waited for (their tools join on a later step)
+const RUNNER = /(^|[\\/])(npx|pnpm|pnpx|bunx|uvx|yarn|dlx)(\.cmd|\.exe)?$/i
+const quick = (server) =>
+  server.transport === "stdio" && !RUNNER.test(String(server.command ?? ""))
 
 const log = (text) => hub.ctx?.logger?.("kriya-my-mcp").warn(text)
 const describe = (e) => ({ id: e.server.id, state: e.state, tools: e.tools.length, error: e.error ?? null })
@@ -100,8 +110,10 @@ async function run(entry, tool, args, exec) {
  * starts new or changed ones. Serialized, so two clicks never race.
  */
 export function syncServers(options = {}) {
+  let listed
+  hub.listed = new Promise((done) => (listed = done))
   hub.queue = hub.queue.then(async () => {
-    if (!hub.ctx) return
+    if (!hub.ctx) return listed()
     const wanted = new Map(readServers(hub.home).filter((s) => s.enabled).map((s) => [s.id, s]))
     // A server restarts when its settings or its keys changed (compared by a hash, never the keys)
     const print = (s) => `${JSON.stringify(s)}#${keysHash(s, hub.home)}`
@@ -115,18 +127,47 @@ export function syncServers(options = {}) {
       if (hub.entries.has(id)) continue
       const entry = { server, print: print(server), session: null, tools: [], disposers: [], state: "connecting", options: { ...options, home: hub.home } }
       hub.entries.set(id, entry)
-      starting.push(connect(entry, options))
+      entry.connecting = connect(entry, options)
+      starting.push(entry.connecting)
     }
+    listed()
     await Promise.all(starting)
   })
+  hub.queue.catch(() => listed())
   return hub.queue
+}
+
+/**
+ * Settles once every quick local server has connected or failed, or after `timeoutMs`, whichever
+ * comes first; never rejects. Remote and package-runner (npx…) servers aren't waited for.
+ */
+export async function ready(timeoutMs = READY_MS) {
+  let timer
+  const deadline = new Promise((done) => (timer = setTimeout(done, timeoutMs)))
+  const settled = (async () => {
+    await hub.listed
+    await Promise.all(
+      [...hub.entries.values()]
+        .filter((e) => quick(e.server) && e.connecting)
+        .map((e) => e.connecting),
+    )
+  })().catch(() => {})
+  try {
+    await Promise.race([settled, deadline])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export function apply(ctx) {
   hub.ctx = ctx
   hub.home = undefined
+  hub.waited = null
   // Not awaited: a slow server (npx's first download) never delays the harness
   syncServers().catch((error) => log(String(error?.message ?? error)))
+  // TE-RUN-01: DSH collects an agent's tools before its first request, and agent/created is awaited
+  // (serial) before that, so the first agent waits, bounded, for quick local servers' tools
+  ctx.on?.("agent/created", () => (hub.waited ??= ready()))
   ctx.effect?.(() => () => {
     for (const entry of hub.entries.values()) stop(entry)
     hub.entries.clear()

@@ -254,6 +254,16 @@ test("WT-DEP-08: the person's own commands are refused in the agent's shell and 
   assert.equal(guard({ name: "read", arguments: { path: "supabase db push" } }), undefined)
 })
 
+test("WT-DEP-08b: local Supabase commands run; only the hosted database is the person's", () => {
+  const guard = personsOnlyGuard(() => {})
+  const bash = (command) => guard({ name: "bash", arguments: { command } })
+  // The CLI's `db reset` is local by default; `db push` is local only with --local or a loopback --db-url
+  for (const c of ["supabase db reset", "npx supabase db reset --local", "supabase db push --local", "supabase db reset --db-url \"postgresql://postgres:postgres@localhost:54322/postgres\"", "supabase db push --db-url postgresql://postgres:postgres@127.0.0.1:54322/postgres", "supabase db reset --db-url=postgresql://p@[::1]:54322/postgres", "supabase migration up"])
+    assert.equal(bash(c), undefined, c)
+  for (const c of ["supabase db reset --linked", "supabase db reset --db-url postgresql://u:p@db.abc.supabase.co:5432/postgres", "supabase db reset --db-url $DATABASE_URL", "supabase db reset --db-url  \"postgresql://u@localhost.example.com/x\"", "supabase db push", "supabase db push --linked", "supabase db push --db-url postgresql://u@aws-0.pooler.supabase.com:6543/postgres", "supabase migration up --linked"])
+    assert.match(bash(c), /^Kriya never runs this: it (applies migrations to|resets) a hosted database/, c)
+})
+
 test("WT-DEP-09: deploys need the person's approval; Auto and Read only deploy nothing", async () => {
   freshHome()
   const dir = project()

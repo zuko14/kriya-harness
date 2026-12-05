@@ -248,7 +248,9 @@ for (const [id, name] of [["DF-RUN-01", "neighbour-break"], ["DF-RUN-02", "float
   test(`${id}: ${name}: --strict-loop reads verified over the defect; --defensive refuses it and the next attempt is clean`, { timeout: 200_000 }, async () => {
     const { strict, defensive, report } = await pair(name)
     assert.equal(strict.verdict, "verified", report)
-    assert.equal(strict.passed, false, report)
+      // Tiered tests (2026-12-05): the strict loop's targeted tests reach two import hops, so it now
+      // catches a broken neighbour by itself; the other defects still need the defensive engine
+      assert.equal(strict.passed, name === "neighbour-break", report)
     assert.equal(defensive.verdict, "verified", report)
     assert.equal(defensive.passed, true, report)
     assert.equal(defensive.builders, 2, report)

@@ -190,6 +190,24 @@ window.__ModuleLoader__.load({
             run.gates.length > 0 && h("span", { className: "kh-rs-count kh-rs-dim" }, passedOf(run.gates)),
             h("span", { className: "kh-rs-dim kh-rs-mono kh-rs-wide" }, elapsed(run.elapsedMs)),
             run.spend && h("span", { className: "kh-rs-dim kh-rs-mono kh-rs-wide", title: run.spend.estimated ? "Estimated: some requests aren't priced yet" : "This task's spend" }, `${run.spend.inr}${run.spend.estimated ? " est." : ""}`),
+            run.frontier &&
+              h(
+                "span",
+                {
+                  className: "kh-rs-dim kh-rs-mono kh-rs-wide",
+                  title: `Local lead: frontier calls this session${run.frontier.kinds ? ` (${run.frontier.kinds})` : ""}`,
+                },
+                `frontier ${run.frontier.used}/${run.frontier.cap}`,
+              ),
+            run.daily &&
+              h(
+                "span",
+                {
+                  className: `kh-rs-mono kh-rs-wide${run.daily.over ? "" : " kh-rs-dim"}`,
+                  title: "Your own paid models today, against your daily limit",
+                },
+                `${run.daily.used} of ${run.daily.cap} today`,
+              ),
             more && h("span", { className: "kh-rs-dim kh-rs-wide" }, more)
           ),
           error && h("span", { className: "kh-mc-error", role: "alert" }, error),
@@ -257,7 +275,31 @@ window.__ModuleLoader__.load({
       return h(
         React.Fragment,
         null,
-        d.split && Section("Head and worker", h("div", { className: "kh-tx-row" }, d.split.text)),
+        d.split && Section(
+            d.split.coder ? "Head, coder and scout" : "Head and worker", h("div", { className: "kh-tx-row" }, d.split.text),
+          ),
+        d.used &&
+          Section(
+            "Used in this session",
+            [
+              ["skills", "Skills"],
+              ["mcp", "MCP and browser"],
+              ["connectors", "Connectors"],
+              ["kriya", "Kriya tools"],
+            ]
+              .filter(([k]) => d.used[k].length)
+              .map(([k, label]) =>
+                h(
+                  "div",
+                  { key: k, className: "kh-tx-row" },
+                  h("span", { className: "kh-tx-mono" }, label),
+                  h(
+                    "span",
+                    null,
+                    d.used[k].map((u) => `${u.name} ×${u.count}`).join(", "),
+                  ),
+                ),
+              )),
         d.steps.some((s) => s.chips.length) &&
           Section("Gates by step", d.steps.map((s) => h("div", { key: s.n, className: "kh-tx-row" }, h("span", { className: "kh-tx-mono" }, `${s.n}.`), s.chips.length ? h(Chips, { chips: s.chips }) : h("span", { className: "kh-tx-note" }, "no gates run")))),
         Section(

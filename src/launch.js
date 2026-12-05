@@ -4,12 +4,16 @@ import { join } from "node:path"
 
 import { broadcastRun } from "./daemon.js"
 import { BODY_ENCODING, ORCHESTRA_ALIAS, startGatewayProxy } from "./gateway-proxy.js"
+import { CASCADE_ALIAS, cascadeName } from "./orchestra.js"
 import { BASE_PATH, KriyaError, models, unreachable } from "./api.js"
 import { applyWorkforce, DEFAULT_MODE, modeEnv, SET_BY_PERSON, STANDALONE_SWITCHES } from "./modes.js"
 import { chosenLocal, LOCAL_WORKER, localPicks, localRoutes, localWorker } from "./local-model.js"
 import { launchOwn, ownFile, readOwn } from "./own-models.js"
 import { usageReporter } from "./own-usage.js"
+import { capFromEnv, spendGuard, usd } from "./spend.js"
+import { headCallCap, LOCAL_LEAD_ALIAS } from "./local-lead.js"
 import { CLIENT_VERSION, DSH_BIN, kriyaHome } from "./paths.js"
+import { AGENT_SUPABASE_HOME } from "./cockpit.js"
 import { ensureProfile } from "./profiles.js"
 import { relinkMovedSkills } from "./local-skills.js"
 
@@ -46,7 +50,15 @@ export async function planTiers(device, list = models, { standalone = false } = 
     const allowed = START_TIERS.filter((tier) => offered.has(tier))
     // Harness 2.0 W2: the owner's head and worker levels, only if both are offered and differ
     const o = answer.orchestra
-    const orchestra = o && allowed.includes(o.head) && allowed.includes(o.worker) && o.head !== o.worker ? { head: o.head, worker: o.worker } : undefined
+    // Cascade (ORCHESTRA.md §8): Kriya's third level, only a different tier the plan allows
+    const coder =
+      o &&
+      allowed.includes(o.coder) &&
+      o.coder !== o.head &&
+      o.coder !== o.worker
+        ? o.coder
+        : undefined
+    const orchestra = o && allowed.includes(o.head) && allowed.includes(o.worker) && o.head !== o.worker ? { head: o.head, worker: o.worker, ...(coder && { coder }) } : undefined
     // Harness 2.0: the owner turned the workforce on for this device (Kriya's harness.workforce)
     const workforce = answer.workforce === 1
     // S-1: the owner offers local models (Kriya's harness.localModels)
@@ -179,6 +191,11 @@ export function launchEnv(device, base = process.env, mode = DEFAULT_MODE, tier 
   delete env.KRIYA_ORCHESTRA_HEAD
   delete env.KRIYA_ORCHESTRA_WORKER
   delete env.KRIYA_ORCHESTRA_PICK
+  delete env.KRIYA_ORCHESTRA_CODER
+  delete env.KRIYA_CASCADE_PICK
+  delete env.KRIYA_CASCADE_NAME
+  delete env.KRIYA_LOCAL_LEAD_PICK
+  delete env.KRIYA_LOCAL_LEAD_NAME
   delete env.KRIYA_ORCHESTRA_NAME
   delete env.KRIYA_LOCAL_MODEL_ID
   delete env.KRIYA_LOCAL_MODEL_LABEL
@@ -224,8 +241,44 @@ export function launchEnv(device, base = process.env, mode = DEFAULT_MODE, tier 
       env.KRIYA_ORCHESTRA_PICK = ORCHESTRA_ALIAS
       env.KRIYA_ORCHESTRA_NAME = orchestraName(levels, named)
       env.KRIYA_START_TIER = ORCHESTRA_ALIAS
-    }
+      // Local lead (src/local-lead.js): the session on the local worker, the head only in a few counted calls.
+      // A choice next to Orchestration whenever the worker is this computer's model and the head isn't
+      if (
+        localOn &&
+        levels.worker === LOCAL_WORKER &&
+        levels.head !== LOCAL_WORKER
+      ) {
+        env.KRIYA_LOCAL_LEAD_PICK = LOCAL_LEAD_ALIAS
+        env.KRIYA_LOCAL_LEAD_NAME =
+          `Local lead · ${String(named[LOCAL_WORKER] ?? "Local").replace(/^Local · /, "")} + ${named[levels.head] ?? levels.head}`.slice(
+            0,
+            80,
+          )
+        // KRIYA_LOCAL_LEAD=on: sessions start on it (only ever a choice the launcher offers)
+        if (base.KRIYA_LOCAL_LEAD === "on")
+          env.KRIYA_START_TIER = LOCAL_LEAD_ALIAS
+      }
+      // Cascade (src/orchestra.js): a third level, the coder, when the orchestration names one the picker
+      // offers; then sessions start on it unless the person asked for another (KRIYA_CASCADE=off)
+      const coder = levels.coder
+      if (
+        coder &&
+        coder !== levels.head &&
+        coder !== levels.worker &&
+        coder !== LOCAL_WORKER &&
+        (personal ? usable(coder) : START_TIERS.includes(coder))
+      ) {
+        env.KRIYA_ORCHESTRA_CODER = coder
+        env.KRIYA_CASCADE_PICK = CASCADE_ALIAS
+        env.KRIYA_CASCADE_NAME = cascadeName(levels, named)
+        if (base.KRIYA_CASCADE !== "off" && base.KRIYA_LOCAL_LEAD !== "on")
+          env.KRIYA_START_TIER = CASCADE_ALIAS
+      }
   }
+  }
+  // The folder sandbox denies writes to ~/.supabase, so the Supabase CLI couldn't start in the agent's shell;
+  // a writable home of its own (any mode, since the mode can change mid-session). A home the person set wins
+  if (!base.SUPABASE_HOME) env.SUPABASE_HOME = AGENT_SUPABASE_HOME
   // A token from the person's environment never stands in for the sign-in
   delete env[TOKEN_ENV]
   delete env.KRIYA_GATEWAY_URL
@@ -439,7 +492,10 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
   if (standalone && !own?.models.length && !local) say("no model is set up yet: open the Developer tab and add an API key (OpenRouter, OpenAI, …), or start Ollama (ollama pull qwen2.5-coder:7b) or LM Studio and restart kriya, or run kriya login.")
   if (orchestra && orchestra === own?.orchestra) {
     const name = (id) => own.models.find((m) => m.id === id)?.name ?? (id === LOCAL_WORKER ? `Local · ${local?.base ?? local?.model}` : tiers.names?.[id] ?? `Kriya ${id}`)
-    process.stderr.write(`kriya: your orchestration: ${name(orchestra.head)} leads, ${name(orchestra.worker)} builds.\n`)
+    process.stderr.write(
+      orchestra.coder
+        ? `kriya: your Cascade: ${name(orchestra.head)} designs, ${name(orchestra.coder)} builds, ${name(orchestra.worker)} scouts.\n`
+        : `kriya: your orchestration: ${name(orchestra.head)} leads, ${name(orchestra.worker)} builds.\n`)
   }
   // What the Developer tab may offer (plugins/cockpit): from Kriya's advert only, never the shell
   process.env.KRIYA_OWN_MODELS_OFFER = tiers.ownModels && relayOn ? "on" : "off"
@@ -453,6 +509,19 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
   if (keep) say(`your saved default model is Kriya ${keep}; in Standalone Mode it runs on ${keepName}.`)
   // Standalone, nothing is sent: there is no Kriya to count for
   const reporter = own && device && !standalone ? usageReporter({ device, log: say }) : null
+  // The person's daily limit on their own paid models (KRIYA_DAILY_CAP_USD), Standalone too
+  const cap = capFromEnv()
+  const spend = own
+    ? spendGuard({
+        file: join(kriyaHome(), "own-spend.json"),
+        capMicroUsd: cap,
+      })
+    : null
+  if (spend && cap !== null)
+    say(
+      `your own paid models stop for today at ${usd(cap)} (${usd(spend.today().microUsd)} used so far).`,
+    )
+  const usage = [reporter?.add, spend?.add].filter(Boolean)
   // DSH and the Kriya plugins reach Kriya through the local relay
   // (src/gateway-proxy.js): encoded bodies past the host's firewall, and a
   // block said as such. KRIYA_RELAY=off talks to Kriya directly, as before
@@ -464,11 +533,14 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
           ...(standalone && { offline: OFFLINE[tiers.reason] }),
           encode: tiers.encodings.includes(BODY_ENCODING),
           // Harness 2.0: the picker's Orchestration choice reaches Kriya as the head tier
-          ...((orchestra || keep) && { aliases: { ...(orchestra && { [ORCHESTRA_ALIAS]: orchestra.head }), ...(keep && { [keep]: keepTo }) } }),
+          ...((orchestra || keep) && { aliases: { ...(orchestra && { [ORCHESTRA_ALIAS]: orchestra.head }), ...(orchestra?.coder && { [CASCADE_ALIAS]: orchestra.head }),
+            ...(orchestra && local && { [LOCAL_LEAD_ALIAS]: LOCAL_WORKER }),
+            ...(keep && { [keep]: keepTo }) } }),
           ...(local && { local }),
           // The person's own models and every other local model, each to its own endpoint
           ...((own || local?.others?.length) && { routes: { ...(own?.routes ?? {}), ...localRoutes(local) } }),
-          ...(reporter && { onUsage: reporter.add }),
+          ...(usage.length && { onUsage: (u) => usage.forEach((add) => add(u)) }),
+        ...(spend && { spend }),
           // A Kriya deployed after launch is picked up without a restart
           ...(!standalone && { checkSupport: async () => ((await models(device.url, device.token)).bodyEncodings ?? []).includes(BODY_ENCODING) }),
           log: (text) => process.stderr.write(`kriya: ${text}\n`),
@@ -481,13 +553,18 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
     mode,
     switches: { loop: on("KRIYA_LOOP"), loopV2: on("KRIYA_LOOP_V2"), budget: on("KRIYA_BUDGET"), anchor: on("KRIYA_ANCHOR"), browser: on("KRIYA_BROWSER") },
   })
+  // Standalone: a stand-in token (DSH's route needs one; the relay never sends it anywhere)
+  const childEnv = launchEnv(relay ? { ...(standalone ? { token: STANDALONE_TOKEN } : device), url: relay.url } : device, process.env, mode, orchestra ? orchestra.head : tiers.start, tiers.allowed, tiers.names, tiers.limits, tiers.images, orchestra, Boolean(relay), local ?? null, own, standalone && { reason: tiers.reason, keep, keepName })
+  if (childEnv.KRIYA_LOCAL_LEAD_PICK)
+    say(
+      `${childEnv.KRIYA_LOCAL_LEAD_NAME}: the session and its builders run on this computer; the frontier model only refines plans and diagnoses stuck steps, at most ${headCallCap()} calls a session.${childEnv.KRIYA_START_TIER === LOCAL_LEAD_ALIAS ? " Sessions start on it." : " Pick it in the model list."}`,
+    )
   return new Promise((done, fail) => {
     const child = spawn(process.execPath, args(profile, rest), {
       // stdout: the answer (kriya run) and ACP's protocol frames pass untouched;
       // the Web UI's stdout carries only log lines, rebranded like stderr
       stdio: ["inherit", profile === "kriya" ? "pipe" : "inherit", "pipe"],
-      // Standalone: a stand-in token (DSH's route needs one; the relay never sends it anywhere)
-      env: launchEnv(relay ? { ...(standalone ? { token: STANDALONE_TOKEN } : device), url: relay.url } : device, process.env, mode, orchestra ? orchestra.head : tiers.start, tiers.allowed, tiers.names, tiers.limits, tiers.images, orchestra, Boolean(relay), local ?? null, own, standalone && { reason: tiers.reason, keep, keepName }),
+      env: childEnv,
     })
     let explained = null
     const filter = htmlFilter((text) => process.stderr.write(rebrand(text)))

@@ -1,5 +1,7 @@
 import { createUserMessage } from "@deepseek-ai/dsh-llm"
 
+import { budgetStops } from "../../src/continue.js"
+
 // The turn budget (harness upgrade U2, KU-ADR-04 in the Kriya repository's
 // docs/kriya-harness/harness_upgradation). DSH's loop has no turn budget of
 // its own (dsh-agent-loop README, "No built-in turn budget"): a model that
@@ -76,7 +78,7 @@ export function budgetGuard(limits, host = {}) {
               ? `${s.repeats} identical calls in a row`
               : null
       if (reason) {
-        host.stopped?.(reason)
+        host.stopped?.(reason, agent)
         return { kind: "reject" }
       }
       const decision = await next()
@@ -102,7 +104,12 @@ export function budgetGuard(limits, host = {}) {
 export function apply(ctx) {
   const limits = budgetLimits()
   const log = ctx.logger("kriya-budget")
-  const guard = budgetGuard(limits, { stopped: (reason) => log.warn(`turn stopped by its budget: ${reason}`) })
+  const guard = budgetGuard(limits, { stopped: (reason, agent) => {
+      log.warn(`turn stopped by its budget: ${reason}`)
+      // Auto-continue (src/continue.js) reads why, once the agent is idle
+      if (agent) budgetStops.set(agent, reason)
+    },
+  })
   ctx.on("agent/pre-step", guard.preStep)
   ctx.on("tools/post-execute", guard.postExecute)
 }

@@ -97,7 +97,11 @@
         headers:
           X-Kriya-Harness: !!js process.env.KRIYA_CLIENT_VERSION ?? '0.0.0'
         models: !!js >-
-          ((names, limits) => [...(process.env.KRIYA_ORCHESTRA_PICK &&
+          ((names, limits) => [...(process.env.KRIYA_CASCADE_PICK &&
+          process.env.KRIYA_ORCHESTRA_HEAD && process.env.KRIYA_ORCHESTRA_CODER
+          ? [[process.env.KRIYA_CASCADE_PICK, process.env.KRIYA_CASCADE_NAME ||
+          'Cascade', process.env.KRIYA_ORCHESTRA_HEAD]] : []),
+          ...(process.env.KRIYA_ORCHESTRA_PICK &&
           process.env.KRIYA_ORCHESTRA_HEAD ? [[process.env.KRIYA_ORCHESTRA_PICK,
           process.env.KRIYA_ORCHESTRA_NAME || 'Orchestration',
           process.env.KRIYA_ORCHESTRA_HEAD]] : []), ...[['balanced', 'Kriya
@@ -110,9 +114,15 @@
           { input: ['text', 'image'] } : {}), ...(limits[tier] ? {
           contextWindow: limits[tier].contextWindow, maxTokens:
           limits[tier].maxTokens } : {}) }))
-          .concat(process.env.KRIYA_LOCAL_MODEL_ID ? [{ id: 'local', name:
-          process.env.KRIYA_LOCAL_MODEL_LABEL || 'Local model', contextWindow:
+          .concat(process.env.KRIYA_LOCAL_MODEL_ID &&
+          process.env.KRIYA_LOCAL_LEAD_PICK ? [{ id:
+          process.env.KRIYA_LOCAL_LEAD_PICK, name:
+          process.env.KRIYA_LOCAL_LEAD_NAME || 'Local lead', contextWindow:
           Math.min(1048576, Math.max(16384,
+          Math.floor(Number(process.env.KRIYA_LOCAL_CONTEXT)) || 32768)),
+          maxTokens: 8192 }] : []) .concat(process.env.KRIYA_LOCAL_MODEL_ID ? [{
+          id: 'local', name: process.env.KRIYA_LOCAL_MODEL_LABEL || 'Local
+          model', contextWindow: Math.min(1048576, Math.max(16384,
           Math.floor(Number(process.env.KRIYA_LOCAL_CONTEXT)) || 32768)),
           maxTokens: 8192 }] : []) .concat(process.env.KRIYA_LOCAL_MODEL_ID ?
           (() => { try { return JSON.parse(process.env.KRIYA_LOCAL_MODELS ||
@@ -288,6 +298,8 @@
 # == @deepseek-ai/dsh-base, patched by @kriya-ai/harness
 - id: tool-skill
   name: '@deepseek-ai/dsh-tool-skill'
+  config:
+    catalogDescriptionMaxLength: 160
   disabled: !!js >-
     ctx.get('profileContext')?.name === 'kriya' || process.env.KRIYA_MINIMAL ===
     'on'
@@ -374,14 +386,19 @@
       Math.floor(Number(m.contextWindow)) || 131072)) / 4) }]))))
       .flatMap(([model, l]) => [model, ...(process.env.KRIYA_ORCHESTRA_PICK &&
       process.env.KRIYA_ORCHESTRA_HEAD === model ?
-      [process.env.KRIYA_ORCHESTRA_PICK] : [])] .map((id) => ({ provider:
-      'kriya', model: id, headroomTokens: l.headroomTokens })))
-      .concat(process.env.KRIYA_LOCAL_MODEL_ID ? [{ provider: 'kriya', model:
-      'local', headroomTokens: Math.floor(Math.min(1048576, Math.max(16384,
-      Math.floor(Number(process.env.KRIYA_LOCAL_CONTEXT)) || 32768)) / 4) }] :
-      []) .concat(process.env.KRIYA_LOCAL_MODEL_ID ? (() => { try { return
-      JSON.parse(process.env.KRIYA_LOCAL_MODELS || '[]') } catch { return [] }
-      })() .filter((m) => m && typeof m.id === 'string' &&
+      [process.env.KRIYA_ORCHESTRA_PICK] : []),
+      ...(process.env.KRIYA_CASCADE_PICK && process.env.KRIYA_ORCHESTRA_CODER &&
+      process.env.KRIYA_ORCHESTRA_HEAD === model ?
+      [process.env.KRIYA_CASCADE_PICK] : [])] .map((id) => ({ provider: 'kriya',
+      model: id, headroomTokens: l.headroomTokens })))
+      .concat(process.env.KRIYA_LOCAL_MODEL_ID ? ['local',
+      ...(process.env.KRIYA_LOCAL_LEAD_PICK ?
+      [process.env.KRIYA_LOCAL_LEAD_PICK] : [])].map((model) => ({ provider:
+      'kriya', model, headroomTokens: Math.floor(Math.min(1048576,
+      Math.max(16384, Math.floor(Number(process.env.KRIYA_LOCAL_CONTEXT)) ||
+      32768)) / 4) })) : []) .concat(process.env.KRIYA_LOCAL_MODEL_ID ? (() => {
+      try { return JSON.parse(process.env.KRIYA_LOCAL_MODELS || '[]') } catch {
+      return [] } })() .filter((m) => m && typeof m.id === 'string' &&
       /^local-\d{1,2}$/.test(m.id)) .map((m) => ({ provider: 'kriya', model:
       m.id, headroomTokens: Math.floor(Math.min(1048576, Math.max(16384,
       Math.floor(Number(m.contextWindow)) || 32768)) / 4) })) : [])
@@ -449,12 +466,15 @@
     maxInlineTokens: 12500
 - id: session-checkpoint-policy
   name: '@deepseek-ai/dsh-session-checkpoint-policy'
+# == @deepseek-ai/dsh-base, patched by @kriya-ai/harness
 - id: tool-result-pruner
   name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
   config:
-    thresholdChars: 8192
-    headChars: 4096
-    tailChars: 1024
+    thresholdChars: 6000
+    headChars: 3000
+    tailChars: 1500
+  disabled: !!js process.env.KRIYA_PRUNER !== 'on'
+# == @deepseek-ai/dsh-base
 - id: image-offload
   name: '@deepseek-ai/dsh-compaction-image-offload'
 # == @deepseek-ai/dsh-base, patched by @kriya-ai/harness

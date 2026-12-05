@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { gzipSync } from "node:zlib"
 
 import { BASE_PATH } from "./api.js"
+import { localQueue, repairingStream, withThinking } from "./local-stream.js"
 
 // The local relay between DSH and the Kriya gateway (2026-11-04, owner
 // decision in chat: "Encode bodies (I approve)"). Kriya's host (Render,
@@ -35,6 +36,10 @@ export const MAX_BODY = 64 * 1024 * 1024
 export const RECHECK_MS = 60_000
 // Before a blocked request is sent once more, unencoded
 export const RETRY_MS = 2_000
+// A provider's "in-flight budget" refusal (OpenRouter 402): how many more times, and the longest wait between
+export const IN_FLIGHT_TRIES = 4
+// OpenRouter has asked for 120 s; past 3 minutes, the person is better told
+const IN_FLIGHT_MAX_WAIT_MS = 180_000
 // How long one request waits out a network outage. Under DSH's 5-minute stream timeout, and DSH
 // retries a 502 five times, so a long task survives about 20 minutes offline: its own retries alone
 // run out in about 15 seconds. Connections only: nothing below can have reached Kriya
@@ -167,10 +172,10 @@ function counting(onEnd) {
  * A request the firewall blocked never reached Kriya, so it is sent once
  * more: encoded if Kriya now decodes it, else after RETRY_MS. Only then is
  * the block reported.
- * @param {{ target: string, encode: boolean, checkSupport?: () => Promise<boolean>, fetchImpl?: typeof fetch, log?: (text: string) => void, now?: () => number, retryMs?: number }} options
+ * @param {{ target: string, encode: boolean, spend?: { refusal: () => string | null } | null, checkSupport?: () => Promise<boolean>, fetchImpl?: typeof fetch, log?: (text: string) => void, now?: () => number, retryMs?: number }} options
  * @returns {Promise<{ url: string, close: () => Promise<void>, encoding: () => boolean }>} url stands in for device.url inside DSH
  */
-export async function startGatewayProxy({ target = null, offline = null, encode, checkSupport, aliases = {}, local = null, routes = null, onUsage = () => {}, fetchImpl = fetch, log = () => {}, now = Date.now, retryMs = RETRY_MS, outageMs = OUTAGE_MS, outageWaitMs = OUTAGE_WAIT_MS }) {
+export async function startGatewayProxy({ target = null, offline = null, encode, checkSupport, aliases = {}, local = null, routes = null, onUsage = () => {}, spend = null, fetchImpl = fetch, log = () => {}, now = Date.now, retryMs = RETRY_MS, outageMs = OUTAGE_MS, outageWaitMs = OUTAGE_WAIT_MS }) {
   // Standalone Mode: no Kriya behind the relay; only routed models answer, anything else gets `offline`
   const origin = target ? new URL(target).origin : null
   if (!origin && !offline) throw new Error("The relay needs a Kriya address, or an offline answer")
@@ -192,6 +197,7 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
       })
     return support.pending.then(() => support.on)
   }
+  const localTurns = localQueue()
   const server = createServer(async (req, res) => {
     const upstream = new AbortController()
     res.on("close", () => upstream.abort())
@@ -212,41 +218,70 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
       const plain = aliased(body?.length ? body : undefined, path, headers, aliases)
       const routed = routedBody(plain, path, headers, Object.keys(table).length ? table : null)
       if (routed) {
-        const { route } = routed
-        const local = route.provider === "local"
-        // Only the body, its type and the person's own key for that provider: never the device token or Kriya's headers
-        let answer
-        const send = (payload) =>
-          fetchImpl(`${route.url}/chat/completions`, {
-            method: "POST",
-            headers: { "content-type": "application/json", accept: headers.accept ?? "*/*", ...(route.key && { authorization: `Bearer ${route.key}` }) },
-            body: payload,
-            signal: upstream.signal,
-            redirect: "error",
-          })
-        try {
-          answer = await send(routed.body)
-          // A provider that refuses stream_options: once more without it (a refused request generated nothing)
-          if ((answer.status === 400 || answer.status === 422) && routed.body.includes('"stream_options"')) {
-            const value = JSON.parse(routed.body.toString("utf8"))
-            delete value.stream_options
-            await answer.body?.cancel().catch(() => {})
-            answer = await send(Buffer.from(JSON.stringify(value)))
+        const local = routed.route.provider === "local"
+        // One local request at a time, held until its answer has streamed (src/local-stream.js)
+        const answerRouted = async () => {
+          if (upstream.signal.aborted) return
+          const { route } = routed
+          // The person's daily limit on their own paid models (src/spend.js); shown, never retried
+          const capped = local ? null : spend?.refusal()
+          if (capped) return reply(402, JSON.stringify({ error: { message: capped, type: "kriya_daily_cap", code: "kriya_daily_cap" } }))
+          // Only the body, its type and the person's own key for that provider: never the device token or Kriya's headers
+          let answer
+          let payload = routed.body
+          const send = (payload) =>
+            fetchImpl(`${route.url}/chat/completions`, {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: headers.accept ?? "*/*", ...(route.key && { authorization: `Bearer ${route.key}` }) },
+              body: payload,
+              signal: upstream.signal,
+              redirect: "error",
+            })
+          try {
+            payload = local ? withThinking(routed.body) : routed.body
+            answer = await send(payload)
+            // A provider that refuses stream_options: once more without it (a refused request generated nothing)
+            if ((answer.status === 400 || answer.status === 422) && payload.includes('"stream_options"')) {
+              const value = JSON.parse(payload.toString("utf8"))
+              delete value.stream_options
+              await answer.body?.cancel().catch(() => {})
+              payload = Buffer.from(JSON.stringify(value))
+              answer = await send(payload)
+            }
+            // OpenRouter's 402 in_flight_budget_exhausted: the key's credit is held by requests still running, so this
+            // one was refused before generating anything, and it settles in seconds (a real run's turn ended on it).
+            // Waits and asks again a few times; any other 402 (no credit) is passed on as it came
+            // A 429 (rate limit) is the same kind of refusal: nothing was generated, so it's asked again too
+            for (let tries = 0; !local && (answer.status === 402 || answer.status === 429) && tries < IN_FLIGHT_TRIES; tries++) {
+              const status = answer.status
+              const text = await answer.text().catch(() => "")
+              const type = answer.headers.get("content-type") ?? "application/json"
+              const after = Number(answer.headers.get("retry-after"))
+              answer = new Response(text, { status, headers: { "content-type": type } })
+              if (status === 402 && !/in_flight_budget_exhausted/.test(text)) break
+              const wait = Math.min(Number.isFinite(after) && after > 0 ? after * 1000 : retryMs * 2 ** tries, IN_FLIGHT_MAX_WAIT_MS)
+              log(`relay: ${route.provider} ${status === 429 ? "is rate-limiting this key" : "is still settling this key's other requests"}; asking again in ${Math.round(wait / 1000)} s`)
+              await sleep(wait, undefined, { signal: upstream.signal })
+              answer = await send(payload)
+            }
+          } catch (e) {
+            if (e?.name === "AbortError") return
+            log(`relay: ${local ? "the local model server" : route.provider} didn't answer (${e?.cause?.code ?? e?.name ?? "error"})`)
+            return error(502, local ? `Your local model server at ${route.url} isn't answering; start it again, or restart kriya without --local-model.` : `${new URL(route.url).host} isn't answering; try again, or choose another model.`)
           }
-        } catch (e) {
-          if (e?.name === "AbortError") return
-          log(`relay: ${local ? "the local model server" : route.provider} didn't answer (${e?.cause?.code ?? e?.name ?? "error"})`)
-          return error(502, local ? `Your local model server at ${route.url} isn't answering; start it again, or restart kriya without --local-model.` : `${new URL(route.url).host} isn't answering; try again, or choose another model.`)
+          const out = {}
+          answer.headers.forEach((value, name) => {
+            if (!DROP_RESPONSE.has(name)) out[name] = value
+          })
+          res.writeHead(answer.status, out)
+          if (!answer.body) return res.end()
+          // Counts only, from the answer's own usage figures: never its text
+          // A small local model's tool calls, repaired before DSH reads them (src/local-stream.js)
+          const repaired = local && answer.ok && /event-stream/i.test(answer.headers.get("content-type") ?? "") && payload.includes('"tools"') ? answer.body.pipeThrough(repairingStream()) : answer.body
+          const counted = answer.ok ? repaired.pipeThrough(counting((u) => onUsage({ provider: route.provider, model: route.model, requests: 1, inputTokens: u?.inputTokens ?? 0, outputTokens: u?.outputTokens ?? 0, ...(u?.reportedCostMicroUsd !== undefined && { reportedCostMicroUsd: u.reportedCostMicroUsd }) }))) : answer.body
+          return await pipeline(Readable.fromWeb(counted), res)
         }
-        const out = {}
-        answer.headers.forEach((value, name) => {
-          if (!DROP_RESPONSE.has(name)) out[name] = value
-        })
-        res.writeHead(answer.status, out)
-        if (!answer.body) return res.end()
-        // Counts only, from the answer's own usage figures: never its text
-        const counted = answer.ok ? answer.body.pipeThrough(counting((u) => onUsage({ provider: route.provider, model: route.model, requests: 1, inputTokens: u?.inputTokens ?? 0, outputTokens: u?.outputTokens ?? 0, ...(u?.reportedCostMicroUsd !== undefined && { reportedCostMicroUsd: u.reportedCostMicroUsd }) }))) : answer.body
-        return await pipeline(Readable.fromWeb(counted), res)
+        return await (local ? localTurns.run(answerRouted) : answerRouted())
       }
       // A 400 is shown and not retried (DSH retries 5xx), so the person reads what to do at once
       if (!origin) return reply(400, JSON.stringify({ error: { message: offline, type: "kriya_offline", code: "kriya_offline" } }))

@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 
 import { router } from "../plugins/router/index.js"
-import { brief, classify, MAX_BRIEF, rankSkills, tokens } from "../src/intent.js"
+import { brief, classify, INLINE_SKILLS, inlineSkills, MAX_BRIEF, MAX_INLINE_BODY, rankSkills, tokens } from "../src/intent.js"
 import { startFakeKriya } from "./fake-kriya.js"
 import { freshHome, ROOT } from "./helpers.js"
 
@@ -149,4 +149,25 @@ test("IR-STEM: a plural and its singular stem the same, so a skill about 'PDF fi
   for (const [one, many] of [["file", "files"], ["page", "pages"], ["image", "images"], ["fix", "fixes"], ["box", "boxes"], ["match", "matches"], ["class", "classes"], ["pass", "passes"]]) assert.deepEqual(tokens(one), tokens(many), `${one} / ${many}`)
   const ranked = rankSkills("convert a pdf file", [{ name: "pdf-tools", description: "Merge and split PDF files" }, { name: "zip", description: "Archive things" }])
   assert.equal(ranked[0]?.name, "pdf-tools")
+})
+
+test("IR-08: the best one or two small picks ride along whole; a large or unreadable one stays named only", async () => {
+  const agent = {}
+  const bodies = { "kriya-debug": "Reproduce first.\nRead the real error.", "systematic-debugging": "x".repeat(MAX_INLINE_BODY + 1), "kriya-browser-test": "Open the app." }
+  const r = router({ listSkills: async () => CATALOG, toolNames: () => TOOLS, getSkill: async (name) => (name === "kriya-plan" ? Promise.reject(new Error("gone")) : bodies[name] && { name, content: bodies[name] }) })
+  await r.onMessage({ agent, message: { source: { kind: "user" }, content: [{ type: "text", text: "fix the crash in checkout" }] } })
+  const text = r.text(agent)
+  assert.match(text, /<skill_content name="kriya-debug">\nReproduce first\.\nRead the real error\.\n<\/skill_content>/)
+  assert.doesNotMatch(text, /x{100}/)
+  assert.match(text, /kriya-debug and kriya-browser-test are loaded below: follow them where they fit\. Load the others that fit with the skill tool/)
+  assert.match(text, /<skill_content name="kriya-browser-test">/)
+  assert.ok((text.match(/<skill_content /g) ?? []).length <= INLINE_SKILLS)
+  // A newer message drops the old bodies until its own are loaded
+  await r.onMessage({ agent, message: { source: { kind: "user" }, content: [{ type: "text", text: "commit and branch this" }] } })
+  assert.doesNotMatch(r.text(agent), /Reproduce first/)
+  // No getSkill (older hosts): the brief as before
+  const plain = router({ listSkills: async () => CATALOG, toolNames: () => TOOLS })
+  await plain.onMessage({ agent, message: { source: { kind: "user" }, content: [{ type: "text", text: "fix the crash in checkout" }] } })
+  assert.doesNotMatch(plain.text(agent), /skill_content|loaded below/)
+  assert.equal(inlineSkills([{ name: 'a"><x', content: "ok" }]), '\n\n<skill_content name="ax">\nok\n</skill_content>')
 })

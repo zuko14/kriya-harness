@@ -4,6 +4,7 @@ import { createRequire } from "node:module"
 import { join } from "node:path"
 import { test } from "node:test"
 
+import { AGENT_SUPABASE_HOME, runner } from "../src/cockpit.js"
 import { explain, htmlFilter, launchEnv, modelLimits, modelNames, planTiers, startTier, TOKEN_ENV } from "../src/launch.js"
 import { freshHome, ROOT } from "./helpers.js"
 
@@ -172,4 +173,19 @@ test("HU-CL-01: model limits reach the provider row and compaction, never from t
   assert.deepEqual(run(models, { KRIYA_ALLOWED_TIERS: "budget" }), [{ id: "budget", name: "Kriya budget" }])
   assert.deepEqual(run(policies, {}), [])
   assert.deepEqual(run(policies, { KRIYA_MODEL_LIMITS: "{not json" }), [])
+})
+
+test("the agent's shell gets a writable Supabase home; provider tools keep the person's own", async () => {
+  const device = { url: "https://k.example", token: "t1" }
+  // The folder sandbox denies ~/.supabase, where the CLI writes before it does anything
+  assert.equal(launchEnv(device, {}).SUPABASE_HOME, AGENT_SUPABASE_HOME)
+  assert.equal(launchEnv(device, {}, "full").SUPABASE_HOME, AGENT_SUPABASE_HOME)
+  assert.equal(launchEnv(device, { SUPABASE_HOME: "/Users/me/.sb" }).SUPABASE_HOME, "/Users/me/.sb")
+  const seen = []
+  const execImpl = (file, args, opts, cb) => (seen.push(opts.env), cb(null, "", ""), { stdin: null })
+  await runner({ env: { PATH: "/bin", SUPABASE_HOME: AGENT_SUPABASE_HOME }, execImpl })("supabase", ["projects", "list"], "/")
+  await runner({ env: { PATH: "/bin", SUPABASE_HOME: "/Users/me/.sb" }, execImpl })("supabase", ["projects", "list"], "/")
+  assert.equal("SUPABASE_HOME" in seen[0], false)
+  assert.equal(seen[0].PATH, "/bin")
+  assert.equal(seen[1].SUPABASE_HOME, "/Users/me/.sb")
 })

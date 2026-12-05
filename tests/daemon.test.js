@@ -4,7 +4,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 
-import { broadcastRun, LAUNCHD_LABEL, offeredProjects, projectId, projectRules, runArgs, serviceDefinition } from "../src/daemon.js"
+import { broadcastRun,
+  flowEnv, LAUNCHD_LABEL, offeredProjects, projectId, projectRules, runArgs, serviceDefinition } from "../src/daemon.js"
 import { freshHome } from "./helpers.js"
 
 // `kriya daemon` (the Control Center), CC-D-*: what this computer offers and
@@ -113,4 +114,41 @@ test("CC-D-06: a running process sends a heartbeat until it ends", async () => {
   await new Promise((wake) => setTimeout(wake, 60))
   assert.equal(sent.length, after, "no heartbeat after the end")
   assert.equal(sent.at(-1), "completed")
+})
+
+test("CC-D-07: a KRHE profile's cartridge, orchestra, gates, critic and milestones arms reach the run; nothing else does", () => {
+  const env = flowEnv({
+    profile: {
+      env: {
+        KRIYA_LOOP: "on",
+        KRIYA_CARTRIDGES: "on",
+        KRIYA_ORCHESTRA: "on",
+        KRIYA_GATES: "on",
+        KRIYA_CRITIC: "off",
+        KRIYA_MILESTONES: "on",
+        KRIYA_ESCALATE_AFTER: "1",
+        KRIYA_SANDBOX: "off",
+        KRIYA_CARTRIDGES_X: "on",
+      },
+    },
+  })
+  for (const [k, v] of Object.entries({
+    KRIYA_LOOP: "on",
+    KRIYA_CARTRIDGES: "on",
+    KRIYA_ORCHESTRA: "on",
+    KRIYA_GATES: "on",
+    KRIYA_CRITIC: "off",
+    KRIYA_MILESTONES: "on",
+    KRIYA_ESCALATE_AFTER: "1",
+  }))
+    assert.equal(env[k], v, k)
+  assert.equal(env.KRIYA_SANDBOX, undefined)
+  assert.equal(env.KRIYA_CARTRIDGES_X, undefined)
+  // Crew stays off in an experiment, so only the profile decides whether cartridges run
+  assert.equal(env.KRIYA_CREW, "off")
+  assert.equal(
+    flowEnv({ profile: { env: { KRIYA_CARTRIDGES: "maybe" } } })
+      .KRIYA_CARTRIDGES,
+    undefined,
+  )
 })

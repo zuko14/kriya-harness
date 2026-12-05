@@ -260,9 +260,15 @@ export function productionAllowed(root, commit) {
 
 /* ─────────────────────────── WD-22: the person's ─────────────────────────── */
 
-// Commands the harness never runs; each is written down for the person instead
+// A --db-url that points at this computer (localhost, 127.0.0.1, ::1); the lookaheads skip the gap themselves, so backtracking can't step around them
+const LOCAL_DB = String.raw`--db-url[\s=]+(?=[\s=]*["']?[a-z+]+:\/\/(?:[^@\s\/"']*@)?(?:localhost|127\.0\.0\.1|\[::1\])(?:[:\/\s"'?]|$))`
+const REMOTE_DB = String.raw`--db-url[\s=]+(?![\s=]*["']?[a-z+]+:\/\/(?:[^@\s\/"']*@)?(?:localhost|127\.0\.0\.1|\[::1\])(?:[:\/\s"'?]|$))`
+
+// Commands the harness never runs; each is written down for the person instead.
+// The Supabase CLI's `db reset` is local unless --linked or --db-url says otherwise; `db push` is remote unless --local
 export const PERSONS_ONLY = [
-  [/\bsupabase\s+db\s+(push|reset)\b/i, "applies migrations to a hosted database"],
+  [new RegExp(String.raw`\bsupabase\s+db\s+push\b(?![^\n]*(?:--local\b|${LOCAL_DB}))`, "i"), "applies migrations to a hosted database"],
+  [new RegExp(String.raw`\bsupabase\s+db\s+reset\b(?=[^\n]*(?:--linked\b|${REMOTE_DB}))`, "i"), "resets a hosted database"],
   [/\bsupabase\s+migration\s+up\b[^\n]*--linked/i, "applies migrations to a hosted database"],
   [/\bprisma\s+(migrate\s+(deploy|reset)|db\s+push)\b/i, "changes the schema of the database DATABASE_URL points at"],
   [/\b(drizzle-kit|knex|sequelize|typeorm|alembic|flyway|liquibase)\b[^\n]*\b(migrate|push|upgrade|migration:run)\b/i, "runs database migrations"],

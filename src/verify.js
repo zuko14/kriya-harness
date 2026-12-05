@@ -7,7 +7,7 @@ import { checkpoint } from "./checkpoints.js"
 import { classify, signature } from "./failure.js"
 import { kriyaHome } from "./paths.js"
 import { noteFailure } from "./rules.js"
-import { affectedTests, blastRadius, importGraph } from "./recon.js"
+import { blastRadius, importGraph, targetedTests } from "./recon.js"
 import { hasBoundaryTest, newSurface, reviewDiff, sentinel } from "./sentinel.js"
 import { projectRoot } from "./skill-switches.js"
 import { isSource, ladder, silencers, weakenedTest } from "./strict.js"
@@ -307,7 +307,7 @@ const matches = (pattern, rel) => (/\*+$/.test(pattern) ? rel.startsWith(pattern
  * HEAD, so outside a repository none of this applies.
  * @returns {Promise<undefined | { exitCode: number | null, timedOut: boolean, output: string, command: string, kind?: string, level?: number }>}
  */
-async function strictBefore(cwd, plan, work, run, defensive) {
+async function strictBefore(cwd, plan, work, run, defensive, seen = {}) {
   const root = await gitRoot(cwd)
   if (!root || !work?.changed.length) return undefined
   const base = baseOf(plan)
@@ -325,10 +325,10 @@ async function strictBefore(cwd, plan, work, run, defensive) {
     const added = now === null ? [] : silencers(await head(rel), now)
     if (added.length) return refusal("silenced", "the changed source", `${rel} adds ${added.join(" and ")} to get past a check. Fix the cause instead.`)
   }
-  const tests = affectedTests(root, work.changed)
+  const graph = importGraph(root)
+  const tests = targetedTests(root, work.changed, graph)
   let neighbours = []
   if (defensive) {
-    const graph = importGraph(root)
     const diffs = await diffsOf(root, work.changed, base)
     const found = sentinel(diffs, { tenancy: graph.files.some((rel) => /\bwithUser\(/.test(graph.text(rel))) })
     if (found.length) return refusal("invariant violated", "the invariant sentinel", findings(found.map((f) => `${f.file}:${f.line} [${f.rule}] ${f.why}`)))
@@ -338,7 +338,11 @@ async function strictBefore(cwd, plan, work, run, defensive) {
   for (const rung of ladder(root, work.changed, tests, neighbours)) {
     const result = await run(rung.command)
     if (result.aborted) throw new VerifyError("The check was stopped.")
-    if (result.exitCode === 0 && !result.timedOut) continue
+    if (result.exitCode === 0 && !result.timedOut) {
+      // Tiered tests: the targeted suites passed (a step may pass on them while others stay open)
+      if (rung.targeted) seen.targeted = rung.command
+      continue
+    }
     // A type error in a file this work never touched is older than it
     if (rung.names && !rung.names.some((rel) => result.output.includes(rel))) continue
     return { ...result, command: rung.command, level: rung.level, ...(rung.kind && { kind: rung.kind }) }
@@ -527,8 +531,35 @@ export async function verifyStep({ cwd, sessionId, step, run, now = () => new Da
   const started = now()
   const hard = strict && !strict.readOnly && expect !== "red"
   const plan = hard ? readProgress(check.root, sessionId).plan : undefined
-  const early = hard ? await strictBefore(cwd, plan, work, run, strict.defensive) : undefined
-  const result = early ?? (await run(check.command))
+  const seen = {}
+  const early = hard ? await strictBefore(cwd, plan, work, run, strict.defensive, seen) : undefined
+  // Tiered tests (--tiered-tests): a step that isn't the plan's last open one passes on its targeted
+  // tests; the step that would finish the plan always runs the person's whole confirmed check, so
+  // "verified" still means that check exited 0 on the final tree
+  const othersOpen = () =>
+    plan.steps.some(
+      (_, i) =>
+        stepLabel(plan, i + 1) !== label &&
+        verdict(readProgress(check.root, sessionId)).steps.find(
+          (s) => s.step === stepLabel(plan, i + 1),
+        )?.status !== "pass",
+    )
+  const tiered =
+    !early &&
+    strict?.tiered &&
+    seen.targeted &&
+    expect !== "red" &&
+    plan?.steps?.length > 1 &&
+    othersOpen()
+  const result = early ?? (tiered
+      ? {
+          exitCode: 0,
+          timedOut: false,
+          output: "",
+          command: seen.targeted,
+          tiered: true,
+        }
+      : await run(check.command))
   if (result.aborted) throw new VerifyError("The check was stopped.")
   const passes = (r) => r.exitCode === 0 && !r.timedOut
   let status = passes(result) ? "pass" : "fail"
@@ -594,6 +625,7 @@ export async function verifyStep({ cwd, sessionId, step, run, now = () => new Da
     ...(sig && { sig, excerpt: failure.excerpt.slice(0, KEPT_OUTPUT) }),
     ...(checked.level && { level: checked.level }),
     ...(checked.red && { red: true }),
+    ...(checked.tiered && { scope: "targeted" }),
     ...(gated && { gates: gated.results.map(({ id, status: s, reason, note }) => ({ id, status: s, ...(reason && { reason }), ...(note && { note: String(note).slice(0, 600) }) })) }),
   })
   // The owning role's contracts, hashed once its step passes (the contract bus's ledger)
@@ -611,6 +643,10 @@ export async function verifyStep({ cwd, sessionId, step, run, now = () => new Da
     timedOut: checked.timedOut,
     output: status === "pass" ? "" : failure ? failure.excerpt : trimOutput(result.output),
     verdict: after.status,
+    ...(checked.tiered && {
+      scope: "targeted",
+      note: "Passed on its targeted tests; the plan's last step runs the whole check.",
+    }),
     ...(touched.length && { touched }),
     ...(failure && { failure: failure.kind }),
     ...(weakened && { weakened }),

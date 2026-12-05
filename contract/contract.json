@@ -293,6 +293,10 @@
               "worker": {
                 "type": "string",
                 "enum": ["budget", "balanced", "escalation"]
+              },
+              "coder": {
+                "type": "string",
+                "enum": ["budget", "balanced", "escalation"]
               }
             },
             "required": ["head", "worker"],

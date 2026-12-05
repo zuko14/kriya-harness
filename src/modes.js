@@ -111,6 +111,22 @@ export const SWITCHES = [
   ["browser-tools", "KRIYA_BROWSER", true],
   // The intent router (plugins/router): on (owner, 2026-11-05, unmeasured)
   ["router", "KRIYA_ROUTER", true],
+  // Local environment guidance (plugins/loop GUIDANCE_DEVENV): start Docker itself, run Node versions
+  // through `fnm exec`, never fake HOME around the folder sandbox. On (owner, 2026-12-03: a real run
+  // asked the person to start Docker Desktop and broke the project's tests with HOME=/tmp); needs the loop
+  ["devenv", "KRIYA_DEVENV", true],
+  // DSH's tool-result pruner (bundle row tool-result-pruner): a long tool result keeps its head and tail
+  // when compaction runs. On (owner, 2026-12-03: one real run resent 3.9M tokens, mostly tool output)
+  ["pruner", "KRIYA_PRUNER", true],
+  // Tiered tests (src/recon.js targetedTests, src/verify.js): a plan's step that isn't its last open one
+  // passes on its targeted tests; the last always runs the whole confirmed check. Opt-in; needs the strict loop
+  ["tiered-tests", "KRIYA_TIERED_TESTS", false],
+  // Auto-continue (src/continue.js): when the turn budget stops a lead whose plan still has open steps,
+  // the run goes on in a new turn, at most KRIYA_AUTO_CONTINUE_MAX times, never past the daily limit. Opt-in
+  ["auto-continue", "KRIYA_AUTO_CONTINUE", false],
+  // Plan todos (plugins/loop todoHook): the plan's steps as DSH's task list, ticked off from the ledger
+  // as steps pass. On (owner, 2026-12-05: progress shown as sections marked done); needs the loop
+  ["plan-todos", "KRIYA_PLAN_TODOS", true],
   // Harness 2.0 role cartridges (Kriya-Tavi docs/kriya-harness/upgrade_2.0, W1):
   // one discipline's guidance per builder; opt-in until measured; needs the loop
   ["cartridges", "KRIYA_CARTRIDGES", false],

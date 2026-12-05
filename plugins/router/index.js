@@ -1,4 +1,11 @@
-import { brief } from "../../src/intent.js"
+import { brief,
+  INLINE_SKILLS,
+  inlineSkills,
+  MAX_INLINE_BODY,
+  pickSkills,
+} from "../../src/intent.js"
+import { leanAgent } from "../../src/lean.js"
+import { noteInlined } from "../../src/usage.js"
 
 // The intent router (Kriya-Tavi docs/kriya-harness/INTENT_ROUTER_AND_LONG_HORIZON.md):
 // for the person's latest message, a short brief naming the skills of the
@@ -8,6 +15,8 @@ import { brief } from "../../src/intent.js"
 // cost this model passes): a hint the model may ignore. The skill catalog is
 // read in the background (it's asynchronous; the prompt section isn't), on
 // start and on each message, so the brief uses the newest copy it has.
+// The best one or two picks, when small, ride along whole (src/intent.js
+// inlineSkills): a model told to load skills often didn't.
 // Off unless kriya was started with --router (KRIYA_ROUTER=on).
 
 export const name = "kriya-router"
@@ -22,11 +31,41 @@ const textOf = (message) =>
 
 /**
  * The router's state, apart from DSH so tests drive it directly.
- * @param {{ listSkills: (agent?: any) => Promise<any[]>, toolNames: (agent?: any) => Iterable<string> }} host
+ * @param {{ listSkills: (agent?: any) => Promise<any[]>, toolNames: (agent?: any) => Iterable<string>, getSkill?: (name: string, agent?: any) => Promise<{ name: string, content: string } | undefined> }} host
  */
 export function router(host) {
   const requests = new WeakMap()
   const catalogs = new WeakMap()
+  // agent → { request, bodies }: the inlined picks for that request only
+  const loaded = new WeakMap()
+  const load = async (agent, request) => {
+    if (!host.getSkill) return
+    const catalog = catalogs.get(agent) ?? shared
+    const names = pickSkills(request, catalog).slice(0, INLINE_SKILLS + 1)
+    // A lean agent's window is small: its best skill only
+    const most = leanAgent(agent) ? 1 : INLINE_SKILLS
+    const bodies = []
+    for (const name of names) {
+      if (bodies.length >= most) break
+      try {
+        const skill = await host.getSkill(name, agent)
+        if (
+          typeof skill?.content === "string" &&
+          skill.content.trim() &&
+          skill.content.length <= MAX_INLINE_BODY
+        )
+          bodies.push({ name, content: skill.content })
+      } catch {
+        // Named only, as before
+      }
+    }
+    // A newer message won the race: its own load sets the bodies
+    if (requests.get(agent) === request) {
+      loaded.set(agent, { request, bodies })
+      for (const b of bodies)
+        if (agent?.id !== undefined) noteInlined(agent.id, b.name)
+    }
+  }
   let shared = []
   const refresh = async (agent) => {
     try {
@@ -45,7 +84,7 @@ export function router(host) {
       const text = textOf(message)
       if (!text) return undefined
       requests.set(agent, text)
-      return refresh(agent)
+      return refresh(agent).then(() => load(agent, text))
     },
     /** The section's text for one agent: "" before any message */
     text(agent) {
@@ -57,7 +96,12 @@ export function router(host) {
       } catch {
         // No tool list: skills only
       }
-      return brief(request, catalogs.get(agent) ?? shared, tools)
+      const own = loaded.get(agent)
+      const bodies = own?.request === request ? own.bodies : []
+      const text = brief(request, catalogs.get(agent) ?? shared, tools,
+        bodies.map((b) => b.name),
+      )
+      return text && `${text}${inlineSkills(bodies)}`
     },
   }
 }
@@ -67,6 +111,11 @@ export async function apply(ctx) {
     // The session's folder selects workspace skills (project and .agents ones)
     listSkills: (agent) => ctx.skills.list({ cwd: process.cwd(), ...(agent && { scope: agent }) }),
     toolNames: (agent) => ctx.tools.schemas(agent).map((s) => s.name),
+    getSkill: (name, agent) =>
+      ctx.skills.get(name, {
+        cwd: process.cwd(),
+        ...(agent && { scope: agent }),
+      }),
   })
   ctx.on("agent/inbox/inserted", (event) => {
     r.onMessage(event)
