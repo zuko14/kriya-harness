@@ -1,5 +1,13 @@
 # Kriya Harness release notes
 
+## 2.5.0
+
+- **Added:** **Cascade mode**, lean toolsets, local lead, auto-continue,
+  tiered tests, and anti-cheat guard.
+- **Added:** **Context tab**, accurate skill routing, and standalone defaults.
+- **Added:** **Effort levels** with auto effort, proof auto-check, persistent
+  checklist, and short picker names.
+
 ## 2.4.0
 
 - **Added: a frontier lead with a cheap worker, at full quality.** With
