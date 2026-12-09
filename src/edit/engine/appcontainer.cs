@@ -130,11 +130,27 @@ static class Runner
 
     static IntPtr ContainerSid()
     {
-        IntPtr sid;
-        int result = CreateAppContainerProfile(ContainerName, "Kriya Editing Studio media tools", "FFmpeg and Chrome with no network, for Kriya's Editing Studio", IntPtr.Zero, 0, out sid);
-        if (result == unchecked((int)0x800700B7)) result = DeriveAppContainerSidFromAppContainerName(ContainerName, out sid);
-        if (result != 0) throw new Win32Exception(result, "the AppContainer profile can't be made (0x" + result.ToString("X8") + ")");
-        return sid;
+        IntPtr sid = IntPtr.Zero;
+        // One runner at a time: Windows' profile calls race when many runners start at once (E_UNEXPECTED,
+        // ERROR_PATH_NOT_FOUND, then a profile left half made that refuses every create, seen on Windows x64)
+        using (Mutex one = new Mutex(false, "Local\\" + ContainerName + ".profile"))
+        {
+            try { one.WaitOne(); } catch (AbandonedMutexException) { }
+            try
+            {
+                int result = CreateAppContainerProfile(ContainerName, "Kriya Editing Studio media tools", "FFmpeg and Chrome with no network, for Kriya's Editing Studio", IntPtr.Zero, 0, out sid);
+                if (result != 0 && result != unchecked((int)0x800700B7))
+                {
+                    // A profile left half made (its storage with no mapping) answers ACCESS_DENIED forever: take it away, make it again
+                    DeleteAppContainerProfile(ContainerName);
+                    result = CreateAppContainerProfile(ContainerName, "Kriya Editing Studio media tools", "FFmpeg and Chrome with no network, for Kriya's Editing Studio", IntPtr.Zero, 0, out sid);
+                }
+                if (result == unchecked((int)0x800700B7)) result = DeriveAppContainerSidFromAppContainerName(ContainerName, out sid);
+                if (result != 0) throw new Win32Exception(result, "the AppContainer profile can't be made (0x" + result.ToString("X8") + ")");
+                return sid;
+            }
+            finally { one.ReleaseMutex(); }
+        }
     }
 
     // ───────────────────────────── file grants ─────────────────────────────
@@ -210,11 +226,18 @@ static class Runner
         Marshal.StructureToPtr(limits, limitsPtr, false);
         if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, limitsPtr, (uint)length)) throw new Win32Exception();
 
-        PROCESS_INFORMATION process;
-        if (!CreateProcessW(null, line, IntPtr.Zero, IntPtr.Zero, true, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, IntPtr.Zero, null, ref start, out process))
+        PROCESS_INFORMATION process = new PROCESS_INFORMATION();
+        int error = 0;
+        // The same now-and-then refusal while other runners start: nothing has run yet, so asking again is safe
+        for (int attempt = 0; attempt < 4; attempt++)
         {
-            int error = Marshal.GetLastWin32Error();
-            Console.Error.WriteLine("appcontainer-runner: " + command + " couldn't start inside the container: " + new Win32Exception(error).Message);
+            if (CreateProcessW(null, line, IntPtr.Zero, IntPtr.Zero, true, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, IntPtr.Zero, null, ref start, out process)) { error = 0; break; }
+            error = Marshal.GetLastWin32Error();
+            System.Threading.Thread.Sleep(50 << attempt);
+        }
+        if (error != 0)
+        {
+            Console.Error.WriteLine("appcontainer-runner: " + command + " couldn't start inside the container (" + error + "): " + new Win32Exception(error).Message);
             return Failed;
         }
         // In the job before it runs a single instruction, so nothing it starts escapes it
@@ -412,6 +435,9 @@ static class Runner
 
     [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
     static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);
+
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+    static extern int DeleteAppContainerProfile(string name);
 
     [DllImport("userenv.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool GetUserProfileDirectoryW(IntPtr token, StringBuilder dir, ref uint size);
