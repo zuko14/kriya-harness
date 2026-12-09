@@ -7,6 +7,7 @@ import { dirname, join, parse } from "node:path"
 
 import { syncedFolder } from "../../doctor.js"
 import { kriyaHome } from "../../paths.js"
+import { recogniser, VC_RUNTIME } from "../index/layers/words.js"
 import { activeRuntime, platformId, runChild, venvPython } from "./setup.js"
 
 // src/modes.js EDIT_PLATFORMS says the same; both are on by default (EDIT_DEFAULT_PLATFORMS; Windows x64 since owner, 2026-12-09)
@@ -16,7 +17,7 @@ const MIN_FREE = 5e9
 // Used until a runtime is installed; after that its manifest decides. EDD-06 (c): the person installs FFmpeg
 const FIXES = {
   darwin: { ffmpeg: "brew install ffmpeg", uv: "brew install uv" },
-  // No uv on Windows: its Python environment (speech) waits on EQ-23
+  // No uv on Windows: its speech is whisper.cpp (EQ-23), no Python environment
   win32: { ffmpeg: "winget install Gyan.FFmpeg, then open a new terminal" },
   linux: { ffmpeg: "install your distribution's ffmpeg package", uv: "install uv: https://docs.astral.sh/uv/getting-started/installation/" },
 }
@@ -81,7 +82,7 @@ export const executable = (path, platform = process.platform) => {
 }
 
 /** @returns {Promise<{ ok: boolean, ffmpeg: string | null, encoders: string[], metal: boolean, tier: string, runtime: string | null }>} */
-export async function checkRuntime({ home = kriyaHome(), platform = platformId(), run = runChild(home), free = freeBytes, memory = totalmem(), cpu = cpus()[0]?.model ?? "unknown", threads = cpus().length, cwd = process.cwd(), sandbox = windowsSandbox, say = (line) => process.stdout.write(`${line}\n`) } = {}) {
+export async function checkRuntime({ home = kriyaHome(), platform = platformId(), run = runChild(home), free = freeBytes, memory = totalmem(), cpu = cpus()[0]?.model ?? "unknown", threads = cpus().length, cwd = process.cwd(), sandbox = windowsSandbox, system32 = join(process.env.SystemRoot ?? "C:\\Windows", "System32"), say = (line) => process.stdout.write(`${line}\n`) } = {}) {
   let ok = true
   const check = (pass, label, fix) => {
     ok &&= pass
@@ -146,6 +147,12 @@ export async function checkRuntime({ home = kriyaHome(), platform = platformId()
       const { id, check: module } = spec.python
       const imported = await attempt(run, venvPython(join(runtime.dir, "python"), os), ["-c", `import ${module}`])
       check(imported !== null, `${id}: ${module}`, "run kriya edit setup")
+    }
+    // Windows: whisper.cpp on the Visual C++ runtime already on the PC (EQ-23); Kriya ships none of Microsoft's DLLs
+    else if (os === "win32") {
+      const speech = recogniser(runtime, platform, { system32 })
+      if (speech.missing) say(`note  ${speech.missing}`)
+      else check(true, `speech-to-text: whisper.cpp, on Microsoft's Visual C++ runtime (${VC_RUNTIME.join(", ")})`)
     }
     else say("note  this Media Runtime has no speech-to-text for this computer yet")
   }

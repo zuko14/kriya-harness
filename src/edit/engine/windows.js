@@ -267,6 +267,11 @@ const WINDOWS_PATH = /^[A-Za-z]:\\/
 export function mediaGrants(tool, exe, args, { readList = (path) => readFileSync(path, "utf8") } = {}) {
   const read = new Set([win32.dirname(exe)])
   const write = new Set()
+  // whisper-cli: its model (-m) and the audio (-f), read; it writes nothing but its lines on stdout
+  if (tool === "whisper-cli") {
+    args.forEach((arg, i) => ["-m", "-f"].includes(args[i - 1]) && WINDOWS_PATH.test(arg) && read.add(arg))
+    return { read: [...read], write: [] }
+  }
   const spot = (path) => (path.includes("%") ? win32.dirname(path) : path)
   let format = null
   args.forEach((arg, i) => {

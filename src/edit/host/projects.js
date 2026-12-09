@@ -421,7 +421,7 @@ export function createProjects({ home, roots, scheduler, tools, ready = async ()
         await ready()
         await runTool("ffmpeg", speechArgs(input, wav), { signal, timeoutMs: 60_000 })
         const env = { ...childEnv(), HF_HUB_OFFLINE: "1", HF_HUB_DISABLE_TELEMETRY: "1" }
-        const words = readWords(await runTool(engine.python, transcribeArgs(engine, wav, state.log.current.brief?.language ?? "en"), { signal, env, timeoutMs: 120_000 }))
+        const words = readWords(await runTool(engine.command, transcribeArgs(engine, wav, state.log.current.brief?.language ?? "en"), { signal, env, timeoutMs: 120_000 }))
         return { text: words.map((w) => w.text).join(" ").replace(/[\u0000-\u001f<>]/g, " ").slice(0, 2000) }
       } finally {
         release()

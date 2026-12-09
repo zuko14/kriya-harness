@@ -16,7 +16,8 @@ import { handoffManifest, toEdl, toFcpxml, toOtio } from "../src/edit/core/hando
 import { apply } from "../src/edit/core/ops.js"
 import { solve } from "../src/edit/core/solver.js"
 import { faceHelper } from "../src/edit/index/layers/faces.js"
-import { recogniser, transcribeArgs } from "../src/edit/index/layers/words.js"
+import { decimalFlicks } from "../src/edit/index/layers/meta.js"
+import { readWords, recogniser, transcribeArgs } from "../src/edit/index/layers/words.js"
 import { checkRuntime, hardwareTier, SUPPORTED, systemFor } from "../src/edit/runtime/doctor.js"
 import { openManifest } from "../src/edit/runtime/manifest.js"
 import { childEnv, unsafeEntry, unzipInto, venvPython } from "../src/edit/runtime/setup.js"
@@ -303,11 +304,51 @@ test("EQ-17 on Windows: OCR and faces through Windows' own readers, asked once p
   assert.ok(faces.missing)
 })
 
-test("speech on Windows waits on EQ-23 and says so; Windows paths reach Python only in argv", () => {
-  assert.match(recogniser({ dir: "C:\\rt", manifest: { platforms: { "win32-x64": {} } } }, "win32-x64").missing, /licence decision/)
-  const args = transcribeArgs({ engine: "faster", model: "C:\\rt\\models\\whisper" }, "C:\\Users\\Asha Rao\\a b.wav", "en")
-  assert.ok(args.includes("C:\\Users\\Asha Rao\\a b.wav") && args.includes("C:\\rt\\models\\whisper"))
-  assert.doesNotMatch(args[1] ?? "", /Asha Rao/, "never inside the Python text")
+test("speech on Windows (EQ-23): whisper.cpp on the PC's Visual C++ runtime, each lack said plainly; confined, granted its two files", () => {
+  const rt = temp("kwin-speech-")
+  const sys = temp("kwin-sys32-")
+  const runtime = { dir: rt, manifest: { platforms: { "win32-x64": { artifacts: [] } } } }
+  const hear = () => recogniser(runtime, "win32-x64", { system32: sys })
+  assert.match(hear().missing, /no speech-to-text for Windows yet/, "a runtime without the engine (2026.11.3)")
+  const cli = join(rt, "whisper-cpp", "Release", "whisper-cli.exe")
+  mkdirSync(join(rt, "whisper-cpp", "Release"), { recursive: true })
+  writeFileSync(cli, "")
+  writeFileSync(join(sys, "msvcp140.dll"), "")
+  writeFileSync(join(sys, "vcruntime140.dll"), "")
+  assert.match(hear().missing, /lacks vcruntime140_1\.dll, vcomp140\.dll\. Install Microsoft's Visual C\+\+ Redistributable \(x64\): https:\/\/aka\.ms\/vs\/17\/release\/vc_redist\.x64\.exe$/)
+  writeFileSync(join(sys, "vcruntime140_1.dll"), "")
+  writeFileSync(join(sys, "vcomp140.dll"), "")
+  assert.match(hear().missing, /speech model isn't installed/)
+  const model = join(rt, "packs", "pack-speech", "whisper-large-v3-turbo", "ggml-model.bin")
+  mkdirSync(join(model, ".."), { recursive: true })
+  writeFileSync(model, "")
+  const engine = hear()
+  assert.deepEqual(engine, { command: cli, model, engine: "whisper.cpp" })
+  const audio = "C:\\Users\\Asha Rao\\cache\\speech\\a b.wav"
+  const args = transcribeArgs(engine, audio, "hi")
+  assert.deepEqual(args.slice(0, 12), ["-m", model, "-f", audio, "-l", "hi", "-ml", "1", "-sow", "-mc", "0", "-sns"])
+  // Confined as FFmpeg is: its own folder (DLLs), the model and the audio, read; nothing written
+  const grants = mediaGrants("whisper-cli", "C:\\rt\\whisper.cpp\\Release\\whisper-cli.exe", ["-m", "C:\\rt\\m.bin", "-f", audio, "-l", "en", "-t", "8"])
+  assert.deepEqual(grants, { read: ["C:\\rt\\whisper.cpp\\Release", "C:\\rt\\m.bin", audio], write: [] })
+  const [file, argv] = confined("C:\\rt\\whisper.cpp\\Release\\whisper-cli.exe", ["-m", "C:\\rt\\m.bin"], { platform: "win32", runner: () => ({ path: "C:\\k\\runner.exe" }) })
+  assert.equal(file, "C:\\k\\runner.exe")
+  assert.ok(argv.includes("none") && argv.includes("C:\\rt\\whisper.cpp\\Release\\whisper-cli.exe"), "no network")
+  assert.throws(() => confined("C:\\rt\\whisper.cpp\\Release\\whisper-cli.exe", [], { platform: "win32", runner: () => null }), /hasn't passed its check/, "never open")
+  // The Mac and Linux engines still take their paths in argv only
+  const python = transcribeArgs({ engine: "faster", model: "C:\\rt\\models\\whisper" }, "C:\\Users\\Asha Rao\\a b.wav", "en")
+  assert.ok(python.includes("C:\\Users\\Asha Rao\\a b.wav") && python.includes("C:\\rt\\models\\whisper"))
+  assert.doesNotMatch(python[1] ?? "", /Asha Rao/, "never inside the Python text")
+})
+
+test("whisper.cpp's lines read as words, to the flick, with no float: verbatim text, hours past one, Devanagari", () => {
+  const words = readWords(["[00:00:01.230 --> 00:00:01.560]   Pricing", "[00:00:01.560 --> 00:00:02.000]  isn't", "", "[01:02:03.004 --> 01:02:03.500]  नमस्ते", "[00:00:05.000 --> 00:00:05.000]   "].join("\r\n"))
+  assert.deepEqual(words.map((w) => [w.text, w.start, w.end, w.conf]), [
+    ["Pricing", decimalFlicks("1.230"), decimalFlicks("1.560"), null],
+    ["isn't", decimalFlicks("1.560"), decimalFlicks("2.000"), null],
+    ["नमस्ते", decimalFlicks("3723.004"), decimalFlicks("3723.500"), null],
+  ])
+  // The Python engines' JSON lines read as before
+  assert.deepEqual(readWords('{"w":" hi","s":"0.100","e":"0.300","p":0.9}').map((w) => [w.text, w.conf]), [["hi", 0.9]])
 })
 
 test("handoff from Windows paths with spaces: relative media paths, no drive letter or backslash in any file", () => {

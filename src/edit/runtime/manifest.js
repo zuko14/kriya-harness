@@ -48,7 +48,7 @@ function checkManifest(data) {
         if (typeof artifact.licence !== "string" || !artifact.licence.trim()) bad(`${artifact.id} has no licence recorded`)
       }
     }
-    // A platform may have no Python environment yet (Windows: speech waits on EQ-23)
+    // A platform may have no Python environment (Windows hears through the whisper-cpp artifact, EQ-23)
     if (platform.python === undefined) continue
     if (!/^\d+\.\d+$/.test(platform.python?.version)) bad("its Python version isn't exact")
     if (!/^[a-zA-Z_][a-zA-Z0-9_.]*$/.test(platform.python.check)) bad("its Python check isn't a module name")

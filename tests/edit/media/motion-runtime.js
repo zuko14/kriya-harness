@@ -62,8 +62,8 @@ export function chromeSkip() {
   return false
 }
 
-// Windows: a Python environment too, so take.js's stand-in recogniser is used, as on a Mac (speech on Windows: EQ-23)
-export const MANIFEST = { schema: 1, version: "9.9.9", platforms: { [PLATFORM]: { artifacts: [{ id: "chrome-headless-shell", entry: ENTRY }], ...(PLATFORM === "win32-x64" ? { python: { packages: [] } } : {}) } } }
+// Windows hears through take.js's stand-in whisper-cli (speech on Windows: whisper.cpp, EQ-23); no Python environment
+export const MANIFEST = { schema: 1, version: "9.9.9", platforms: { [PLATFORM]: { artifacts: [{ id: "chrome-headless-shell", entry: ENTRY }] } } }
 
 /** Links HyperFrames and Chrome into `<home>/media/9.9.9` and returns it as activeRuntime() would. */
 export function linkMotion(home, { manifest = MANIFEST, hyperframes = true } = {}) {

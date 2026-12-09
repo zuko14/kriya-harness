@@ -31,25 +31,31 @@ export function rawTake(file) {
 }
 
 export function fakeRuntime(home) {
-  const dir = join(home, "media", "9.9.9")
+  installRecogniser(join(home, "media", "9.9.9"), heard().map((w) => [w.text, w.s.toFixed(3), w.e.toFixed(3)]))
+  writeFileSync(join(home, "media", "current.json"), JSON.stringify({ current: "9.9.9", previous: null }))
+}
+
+/** A stand-in recogniser in runtime `dir` that hears `words` ([text, "s.sss", "e.eee"]), installed as the Media Runtime's own. */
+export function installRecogniser(dir, words) {
   mkdirSync(join(dir, "models", "whisper-large-v3-turbo"), { recursive: true })
-  const lines = heard().map((w) => JSON.stringify({ w: ` ${w.text}`, s: w.s.toFixed(3), e: w.e.toFixed(3), p: 0.95 })).join("\n")
   if (process.platform === "win32") {
-    // Windows runs no shell script: a stand-in python.exe, built once by Windows' own C# compiler, prints the
-    // lines kept beside it. The manifest names a Python environment, as one with speech-to-text would (EQ-23)
-    mkdirSync(join(dir, "python", "Scripts"), { recursive: true })
-    copyFileSync(standInExe(), join(dir, "python", "Scripts", "python.exe"))
-    writeFileSync(join(dir, "python", "Scripts", "heard.txt"), `${lines}\n`)
-    writeFileSync(join(dir, "manifest.json"), JSON.stringify({ platforms: { "win32-x64": { python: { packages: [] } } } }))
+    // Windows hears through whisper.cpp (EQ-23): a stand-in whisper-cli.exe, built once by Windows' own C#
+    // compiler, prints the lines kept beside it in whisper.cpp's own format, and runs confined as the real one does
+    const clock = (s) => new Date(Math.round(Number(s) * 1000)).toISOString().slice(11, 23)
+    const bin = join(dir, "whisper-cpp", "Release")
+    mkdirSync(bin, { recursive: true })
+    copyFileSync(standInExe(), join(bin, "whisper-cli.exe"))
+    writeFileSync(join(bin, "heard.txt"), `${words.map(([w, s, e]) => `[${clock(s)} --> ${clock(e)}]  ${w}`).join("\n")}\n`)
+    writeFileSync(join(dir, "models", "whisper-large-v3-turbo", "ggml-model.bin"), "stand-in weights")
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify({ platforms: { "win32-x64": { artifacts: [] } } }))
   } else {
     mkdirSync(join(dir, "python", "bin"), { recursive: true })
     const python = join(dir, "python", "bin", "python")
-    writeFileSync(python, `#!/bin/sh\ncat <<'EOF'\n${lines}\nEOF\n`)
+    writeFileSync(python, `#!/bin/sh\ncat <<'EOF'\n${words.map(([w, s, e]) => JSON.stringify({ w: ` ${w}`, s, e, p: 0.95 })).join("\n")}\nEOF\n`)
     chmodSync(python, 0o755)
     writeFileSync(join(dir, "manifest.json"), "{}")
   }
   writeFileSync(join(dir, ".complete"), "test")
-  writeFileSync(join(home, "media", "current.json"), JSON.stringify({ current: "9.9.9", previous: null }))
 }
 
 // The Windows stand-in recogniser: prints heard.txt from its own folder, whatever it is asked

@@ -18,7 +18,8 @@ const TAIL = 4000
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 const NO_NETWORK = "(version 1)(allow default)(deny network*)"
 const BWRAP_PATHS = ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"]
-const CONFINED = new Set(["ffmpeg", "ffprobe"])
+// whisper.cpp's CLI (Windows speech, EQ-23) too: it reads only its model and our audio, and has no use for a network
+const CONFINED = new Set(["ffmpeg", "ffprobe", "whisper-cli"])
 
 /**
  * The command line that actually runs: a media tool wrapped in the no-network profile.

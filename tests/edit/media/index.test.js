@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -9,6 +9,7 @@ import { hostCall, ensureHost, stopHost } from "../../../src/edit/host/client.js
 import { openIndexDb } from "../../../src/edit/index/db.js"
 import { createIndexer } from "../../../src/edit/index/index.js"
 import { paperEdit, shotDigest, UNTRUSTED_OPEN } from "../../../src/edit/index/views.js"
+import { installRecogniser } from "../take.js"
 import { barcodeVideo, readBarcodes } from "./barcode.js"
 
 // The Footage Index on the real FFmpeg, and on this Mac the real Vision helper.
@@ -51,9 +52,10 @@ test("real layers: exact cut times, measured silence, per-shot quality, no faces
   assert.ok(raw.shots[3].shake > raw.shots[2].shake + 0.2, "the shaken chart shakes more than the steady pan")
   assert.ok(raw.shots[2].blur < raw.shots[0].blur, "the chart has edges; flat colour has none")
 
-  if (process.platform === "darwin") {
+  // Faces: Vision on a Mac, Windows.Media.FaceAnalysis through faces.ps1 on Windows
+  if (process.platform === "darwin" || process.platform === "win32") {
     assert.equal(report.L8.status, "ok", report.L8.notice)
-    assert.equal(db.layer("three", "L8").data.sampled, 8, "one frame a second went to Vision")
+    assert.equal(db.layer("three", "L8").data.sampled, 8, "one frame a second went to the face detector")
     assert.equal(raw.faces.length, 0, "no face found on synthetic charts")
   } else assert.equal(report.L8.status, "unavailable")
 
@@ -65,14 +67,7 @@ test("real layers: exact cut times, measured silence, per-shot quality, no faces
 
 // A stand-in recogniser, installed as if it came with the Media Runtime
 function fakeRuntime(home, words) {
-  const dir = join(home, "media", "9.9.9")
-  mkdirSync(join(dir, "python", "bin"), { recursive: true })
-  mkdirSync(join(dir, "models", "whisper-large-v3-turbo"), { recursive: true })
-  const python = join(dir, "python", "bin", "python")
-  writeFileSync(python, `#!/bin/sh\ncat <<'EOF'\n${words.map(([w, s, e]) => JSON.stringify({ w, s, e, p: 0.95 })).join("\n")}\nEOF\n`)
-  chmodSync(python, 0o755)
-  writeFileSync(join(dir, "manifest.json"), "{}")
-  writeFileSync(join(dir, ".complete"), "test")
+  installRecogniser(join(home, "media", "9.9.9"), words)
   writeFileSync(join(home, "media", "current.json"), JSON.stringify({ current: "9.9.9", previous: null }))
 }
 

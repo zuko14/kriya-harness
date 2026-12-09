@@ -67,7 +67,7 @@ export function createIndexer({ db, cache, binDir, language = "en", run = runToo
           await run("ffmpeg", speechArgs(path, audio), { signal, timeoutMs: timeout(facts.duration, 1_000) })
           // Offline: the model reads only its installed weights
           const env = { ...childEnv(), HF_HUB_OFFLINE: "1", HF_HUB_DISABLE_TELEMETRY: "1" }
-          const words = readWords(await run(engine.python, transcribeArgs(engine, audio, language), { signal, env, timeoutMs: timeout(facts.duration, 2_000) }))
+          const words = readWords(await run(engine.command, transcribeArgs(engine, audio, language), { signal, env, timeoutMs: timeout(facts.duration, 2_000) }))
           return {
             data: { count: words.length, language, model: MODEL },
             write: (sql) => {

@@ -28,7 +28,7 @@ export function verifiedRecogniser(runtime, { run, work, language = "en", platfo
       const audio = join(dir, "speech.wav")
       await run("ffmpeg", speechArgs(file, audio), { timeoutMs: 600_000 })
       const env = { ...childEnv(), HF_HUB_OFFLINE: "1", HF_HUB_DISABLE_TELEMETRY: "1" }
-      return readWords(await run(engine.python, transcribeArgs(engine, audio, language), { env, timeoutMs: 1_800_000 }))
+      return readWords(await run(engine.command, transcribeArgs(engine, audio, language), { env, timeoutMs: 1_800_000 }))
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
