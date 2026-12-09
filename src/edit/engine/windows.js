@@ -264,16 +264,61 @@ const WINDOWS_PATH = /^[A-Za-z]:\\/
  * FFprobe only reads. A numbered pattern (%06d.png) is its folder.
  * @returns {{ read: string[], write: string[] }}
  */
-export function mediaGrants(tool, exe, args) {
+export function mediaGrants(tool, exe, args, { readList = (path) => readFileSync(path, "utf8") } = {}) {
   const read = new Set([win32.dirname(exe)])
   const write = new Set()
   const spot = (path) => (path.includes("%") ? win32.dirname(path) : path)
+  let format = null
   args.forEach((arg, i) => {
+    if (args[i - 1] === "-f") format = arg
+    // A filter's own file (lut3d's .cube: a colour match, a LUT effect, an HDR tone-map): that file alone
+    if (["-vf", "-af", "-filter_complex"].includes(args[i - 1])) for (const file of filterFiles(arg)) if (WINDOWS_PATH.test(file)) read.add(file)
     if (!WINDOWS_PATH.test(arg)) return
-    if (tool === "ffprobe" || args[i - 1] === "-i") read.add(spot(arg))
-    else write.add(win32.dirname(arg))
+    if (tool === "ffprobe" || args[i - 1] === "-i") {
+      read.add(spot(arg))
+      // A concat list (Kriya's own, of segments beside it): each file it names, never its folder
+      if (args[i - 1] === "-i" && format === "concat") for (const file of concatFiles(arg, readList)) read.add(file)
+    } else write.add(win32.dirname(arg))
+    if (args[i - 1] === "-i") format = null
   })
   return { read: [...read], write: [...write] }
+}
+
+// FFmpeg's two escapes undone (core/ffmpeg.js escapeFilterValue): `\x` is x, up to an unescaped stop
+function unescapeUntil(text, from, stops) {
+  let out = ""
+  let i = from
+  for (; i < text.length && !stops.includes(text[i]); i++) {
+    if (text[i] === "\\" && i + 1 < text.length) i++
+    out += text[i]
+  }
+  return [out, i]
+}
+
+/** The files a filtergraph's lut3d filters read (`lut3d=file=...`), unescaped. */
+export function filterFiles(graph) {
+  const files = []
+  for (const found of String(graph).matchAll(/(?:^|[,;\]])\s*lut3d=/g)) {
+    const [options] = unescapeUntil(graph, found.index + found[0].length, ",;[]")
+    for (let i = 0; i <= options.length; ) {
+      const [option, end] = unescapeUntil(options, i, ":")
+      if (option.startsWith("file=")) files.push(option.slice(5))
+      i = end + 1
+    }
+  }
+  return files
+}
+
+// Kriya writes `file '<name>'` lines naming files beside the list; anything else in it is granted nothing
+function concatFiles(list, readList) {
+  let text
+  try {
+    text = readList(list)
+  } catch {
+    return []
+  }
+  const folder = win32.dirname(list)
+  return [...text.matchAll(/^file '([^'\\/:]+)'\s*$/gm)].map((m) => win32.join(folder, m[1])).filter((file) => win32.dirname(file) === folder)
 }
 
 /* ─────────────────────────────── the WinRT helpers ─────────────────────────────── */

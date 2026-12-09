@@ -2,15 +2,16 @@ import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, win32 } from "node:path"
 import { PassThrough } from "node:stream"
 import { test } from "node:test"
 
 import { appContainerArgs, confine } from "../src/edit/engine/confine.js"
 import { ffmpegHome, motionEnv } from "../src/edit/engine/motion.js"
 import { confined } from "../src/edit/engine/tool.js"
-import { buildRunner, confinedChromeEnv, judgeProbe, mediaGrants, powershellHelper, prepareRunner, runnerPath, runtimeChrome, selfTest, stampPath, verifiedRunner, whichExe } from "../src/edit/engine/windows.js"
+import { buildRunner, confinedChromeEnv, filterFiles, judgeProbe, mediaGrants, powershellHelper, prepareRunner, runnerPath, runtimeChrome, selfTest, stampPath, verifiedRunner, whichExe } from "../src/edit/engine/windows.js"
 import { ocrHelper } from "../src/edit/gates/copy.js"
+import { escapeFilterValue, joinArgs } from "../src/edit/core/ffmpeg.js"
 import { handoffManifest, toEdl, toFcpxml, toOtio } from "../src/edit/core/handoff.js"
 import { apply } from "../src/edit/core/ops.js"
 import { solve } from "../src/edit/core/solver.js"
@@ -225,6 +226,21 @@ test("FFmpeg on Windows: only through the proved runner, no network, its inputs 
   })
   assert.deepEqual(mediaGrants("ffprobe", exe, ["-v", "error", "C:\\v\\a.mov"]).write, [], "FFprobe only reads")
   assert.deepEqual(mediaGrants("ffmpeg", exe, ["-i", "C:\\v\\a.mov", "C:\\cache\\frames\\%06d.png"]).write, ["C:\\cache\\frames"])
+  // A LUT inside the filtergraph (colour match, LUT effect, HDR tone-map): that .cube alone, unescaped from both levels
+  const cube = "C:\\Users\\Asha Rao\\.kriya\\edit\\cache\\lut\\it's [pq]:1.cube"
+  const graph = `[0:v]trim=duration=2,setpts=PTS-STARTPTS,lut3d=file=${escapeFilterValue(cube)},scale=w=1920:h=1080[v0]`
+  assert.deepEqual(filterFiles(graph), [cube])
+  assert.ok(mediaGrants("ffmpeg", exe, ["-i", "C:\\v\\a.mov", "-filter_complex", graph, "-y", "C:\\out\\b.mp4"]).read.includes(cube))
+  assert.ok(mediaGrants("ffmpeg", exe, ["-i", "C:\\v\\a.mov", "-vf", `lut3d=file=${escapeFilterValue(cube)}`, "-y", "C:\\out\\b.mp4"]).read.includes(cube))
+  assert.deepEqual(filterFiles("scale=w=1920:h=1080,format=yuv420p"), [], "no lut3d, nothing granted")
+  // A concat list: each segment it names beside it, never the folder; a line naming anything else is refused
+  const list = "C:\\k\\edit\\cache\\segments\\ab.ffconcat"
+  const lines = "ffconcat version 1.0\nfile 'a1.mp4'\nfile 'b2.mp4'\nfile '..\\..\\secret.txt'\nfile 'C:\\Users\\x.mov'\n"
+  const joined = mediaGrants("ffmpeg", exe, joinArgs({ list, audio: "C:\\k\\edit\\cache\\audio\\s.m4a", output: "C:\\k\\edit\\cache\\out\\j.mp4" }), { readList: () => lines })
+  assert.deepEqual(joined.read, [win32.dirname(exe), list, "C:\\k\\edit\\cache\\segments\\a1.mp4", "C:\\k\\edit\\cache\\segments\\b2.mp4", "C:\\k\\edit\\cache\\audio\\s.m4a"])
+  assert.ok(!joined.read.includes("C:\\k\\edit\\cache\\segments"), "never the list's folder")
+  // Only a list read as concat: an ordinary input names no other files
+  assert.deepEqual(mediaGrants("ffmpeg", exe, ["-i", list, "-y", "C:\\out\\b.mp4"], { readList: () => lines }).read, [win32.dirname(exe), list])
 
   assert.throws(() => confined("ffmpeg", args, { platform: "win32", runner: () => null }), (e) => e.reason === "no_confinement" && /kriya edit doctor/.test(e.message))
   const [file, argv] = confined("ffmpeg", args, { platform: "win32", runner: () => ({ path: "C:\\k\\runner.exe" }), which: () => exe })
