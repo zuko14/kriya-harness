@@ -87,11 +87,11 @@ test("the doctor on Windows: winget fixes, no uv, each GPU encoder tried on one 
 
   lines.length = 0
   let asked
-  const proved = await checkRuntime({ ...base, sandbox: async (options) => ((asked = options), { path: "C:\\k\\runner.exe", chrome: false, loopback: true }) })
+  const proved = await checkRuntime({ ...base, sandbox: async (options) => ((asked = options), { path: "C:\\k\\runner.exe", chrome: false, loopback: true, chromeError: "code 121: refused" }) })
   assert.equal(asked.force, true, "proved again on every doctor run")
   assert.equal(proved.editing, "local")
   assert.ok(lines.some((l) => /^ok {4}Windows sandbox for FFmpeg/.test(l)))
-  assert.ok(lines.some((l) => /motion layer stays off/.test(l)))
+  assert.ok(lines.some((l) => /motion layer stays off/.test(l) && /code 121: refused/.test(l)))
 })
 
 test("the runner is used only after this PC's self-test proved this exact source; a refused one stays refused until doctor", async () => {
@@ -185,6 +185,7 @@ test("the self-test: isolated only when every step holds, the job kills the chil
   assert.deepEqual(stamp.failures, [])
   assert.equal(stamp.isolated, true)
   assert.equal(stamp.chrome, true)
+  assert.equal(stamp.chromeError, undefined)
   assert.equal(stamp.loopback, true)
   assert.deepEqual(JSON.parse(readFileSync(stampPath(binDir), "utf8")).runner, runner.split(/[\\/]/).at(-1))
   const probe = good.calls[0]
@@ -203,6 +204,14 @@ test("the self-test: isolated only when every step holds, the job kills the chil
   const survived = await selfTest({ binDir, runner, chrome: "C:\\c.exe", spawn: orphan.spawn, alive: orphan.alive, wait: async () => {} })
   assert.match(survived.failures.join(), /didn't end the confined child \(pid 4242\)/)
   assert.equal(survived.chrome, false, "Chrome isn't tried once isolation failed")
+
+  const noChrome = fakeWindows({ chrome: false })
+  const chromeFailed = await selfTest({ binDir, runner, chrome: "C:\\c.exe", spawn: noChrome.spawn, alive: noChrome.alive, wait: async () => {} })
+  assert.equal(chromeFailed.isolated, true)
+  assert.equal(chromeFailed.chrome, false)
+  assert.equal(chromeFailed.chromeError, "code 0")
+  writeFileSync(runner, "MZ")
+  assert.equal(verifiedRunner(binDir)?.chromeError, "code 0")
 
   assert.deepEqual(judgeProbe("pid\t9\r\nread:a\tok\r\n", { "read:a": true, "write:b": false }).wrong, ["write:b: no answer"])
 })

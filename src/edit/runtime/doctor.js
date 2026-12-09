@@ -156,7 +156,7 @@ export async function checkRuntime({ home = kriyaHome(), platform = platformId()
     const proved = await sandbox({ home, run, runtime, platform, force: true })
     confined = Boolean(proved.path)
     check(confined, confined ? "Windows sandbox for FFmpeg: no network, only its own files, closed with Kriya" : "Windows sandbox", proved.missing)
-    if (confined) say(proved.chrome ? `ok    Windows sandbox for Chrome (motion)${proved.loopback ? "" : ", without loopback"}` : "note  Chrome didn't run inside the Windows sandbox here, so the motion layer stays off")
+    if (confined) say(proved.chrome ? `ok    Windows sandbox for Chrome (motion)${proved.loopback ? "" : ", without loopback"}` : `note  Chrome didn't run inside the Windows sandbox here${proved.chromeError ? ` (${proved.chromeError})` : ""}, so the motion layer stays off`)
   }
 
   const synced = syncedFolder(cwd)

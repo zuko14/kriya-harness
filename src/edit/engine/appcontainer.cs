@@ -144,8 +144,10 @@ static class Runner
         if (!Path.IsPathRooted(raw)) return FailBool("a grant must be an absolute path: " + raw);
         string path = Path.GetFullPath(raw).TrimEnd('\\');
         if (path.Length <= 2) return FailBool("a drive's root is never granted: " + raw);
-        foreach (string broad in new string[] { Environment.GetEnvironmentVariable("USERPROFILE"), Environment.GetEnvironmentVariable("SystemRoot") })
-            if (!string.IsNullOrEmpty(broad) && string.Equals(path, broad.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return FailBool("too broad to grant: " + raw);
+        string profile = RealUserProfile();
+        if (string.IsNullOrEmpty(profile)) profile = Environment.GetEnvironmentVariable("USERPROFILE");
+        foreach (string broad in new string[] { profile, Environment.GetFolderPath(Environment.SpecialFolder.Windows), Environment.GetEnvironmentVariable("SystemRoot") })
+            if (!string.IsNullOrEmpty(broad) && string.Equals(path, Path.GetFullPath(broad).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return FailBool("too broad to grant: " + raw);
         bool folder = Directory.Exists(path);
         if (!folder && !File.Exists(path)) return FailBool("no such file or folder: " + raw);
         // A folder's grant reaches what is made in it later; a file's is the file's alone
@@ -383,11 +385,45 @@ static class Runner
         public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
     }
 
+    const uint TOKEN_QUERY = 0x0008;
+
+    // Actual profile from the process token, never USERPROFILE (confinedChromeEnv points USERPROFILE at Chrome's work folder)
+    static string RealUserProfile()
+    {
+        IntPtr token;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, out token)) return null;
+        try
+        {
+            uint size = 0;
+            GetUserProfileDirectoryW(token, null, ref size);
+            if (size == 0) return null;
+            StringBuilder dir = new StringBuilder((int)size);
+            if (!GetUserProfileDirectoryW(token, dir, ref size)) return null;
+            return dir.ToString();
+        }
+        finally
+        {
+            CloseHandle(token);
+        }
+    }
+
     [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
     static extern int CreateAppContainerProfile(string name, string displayName, string description, IntPtr capabilities, uint count, out IntPtr sid);
 
     [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
     static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);
+
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool GetUserProfileDirectoryW(IntPtr token, StringBuilder dir, ref uint size);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+
+    [DllImport("kernel32.dll")]
+    static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr handle);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);

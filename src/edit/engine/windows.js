@@ -41,7 +41,7 @@ export function verifiedRunner(binDir = helperDir(), { exists = existsSync, read
   try {
     const stamp = JSON.parse(read(stampPath(binDir)))
     if (stamp.runner !== basename(path) || stamp.isolated !== true) return null
-    return { path, chrome: stamp.chrome === true, loopback: stamp.loopback === true }
+    return { path, chrome: stamp.chrome === true, loopback: stamp.loopback === true, ...(stamp.chromeError ? { chromeError: stamp.chromeError } : {}) }
   } catch {
     return null
   }
@@ -146,6 +146,7 @@ export async function selfTest({ binDir, runner, chrome = null, env = childEnv()
   const failures = []
   let loopback = false
   let chromeRan = false
+  let chromeError = null
   try {
     servers.push(await listener("127.0.0.1"))
     const lan = lanAddress()
@@ -190,6 +191,7 @@ export async function selfTest({ binDir, runner, chrome = null, env = childEnv()
       mkdirSync(join(work, "tmp"), { recursive: true })
       const ran = await collect(start, runner, [...runnerArgs({ read: [dirname(chrome)], write: [work] }, "loopback"), chrome, "--headless", "--no-sandbox", "--disable-gpu", `--user-data-dir=${join(work, "profile")}`, "--dump-dom", "data:text/html,<p>kriya-confined</p>"], { env: confinedChromeEnv(work, env), timeoutMs: 90_000 })
       chromeRan = ran.out.includes("kriya-confined")
+      if (!chromeRan) chromeError = [ran.code === null ? "no-exit" : `code ${ran.code}`, ran.err.trim()].filter(Boolean).join(": ").slice(0, 300) || "no output"
     }
   } catch (error) {
     failures.push(error.message)
@@ -197,7 +199,7 @@ export async function selfTest({ binDir, runner, chrome = null, env = childEnv()
     for (const server of servers) server.close()
     rmSync(root, { recursive: true, force: true })
   }
-  const stamp = { runner: basename(runner), isolated: failures.length === 0, loopback, chrome: chromeRan, failures, at: new Date().toISOString() }
+  const stamp = { runner: basename(runner), isolated: failures.length === 0, loopback, chrome: chromeRan, ...(chromeError ? { chromeError } : {}), failures, at: new Date().toISOString() }
   writeFileSync(stampPath(binDir), JSON.stringify(stamp, null, 2))
   return stamp
 }
