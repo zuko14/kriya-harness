@@ -188,8 +188,10 @@ test("an editor session: handshake, Kriya's tiers, the gateway with the device t
   assert.ok(editor.frames.every((f) => f.jsonrpc === "2.0"))
 })
 
+// Windows gives the agent PowerShell, not bash (as tests/modes.test.js); echo prints the mark in both
+const SHELL_TOOL = process.platform === "win32" ? "pwsh" : "bash"
 const BASH = {
-  name: "bash",
+  name: SHELL_TOOL,
   args: {
     description: "Print a marker",
     command: `echo ${MARK}`,
@@ -233,7 +235,7 @@ test("approval answered in the editor: the command runs once and Kriya's phone r
   assert.match(toolResult, new RegExp(`(?<!echo )${MARK}`))
   const [approval] = fake.state.approvals.values()
   assert.ok(approval, "the approval request reached Kriya too")
-  assert.equal(approval.body.tool, "bash")
+  assert.equal(approval.body.tool, SHELL_TOOL)
   assert.equal(approval.status, "canceled")
   assert.equal(code, 0)
 })

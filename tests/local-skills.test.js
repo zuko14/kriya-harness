@@ -90,7 +90,7 @@ test("kriya skills prints each skill, where it comes from, and the catalog cost"
   // A heavy catalog gets a warning
   const big = temp("kriya-skill-big-")
   for (let i = 0; i < 90; i++) skill(big, `big-${i}`, "x".repeat(480))
-  symlinkSync(big, join(home, "unused"))
+  symlinkSync(big, join(home, "unused"), "junction") // a junction needs no admin on Windows; POSIX ignores the type
   assert.match(run(["skills", "link", big]).stdout, /That's a lot for every request/)
   assert.equal(run(["skills", "unlink", "../x"]).status, 1)
   assert.match(run(["skills", "frob"]).stdout, /Unknown skills command frob/)
