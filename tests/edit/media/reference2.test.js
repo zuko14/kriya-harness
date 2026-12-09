@@ -16,7 +16,7 @@ import { indexOf } from "../script.js"
 import { fakeRuntime, rawTake } from "../take.js"
 import { linkMotion, motionSkip } from "./motion-runtime.js"
 import { makeReference } from "./reference-made.js"
-import { hostHeaders } from "../../../src/edit/host/paths.js"
+import { hostHeaders, socketPath } from "../../../src/edit/host/paths.js"
 
 // TP6 on the real FFmpeg and Chrome (TOP_TIER_PLAN §5). ET-RF2-M1: references Kriya renders itself, with a
 // known mix of its own joins, punch-ins, caption looks, graphics, effects and a code-made bed, are measured
@@ -129,7 +129,7 @@ test("ET-RF2-M2, ET-RF2-08, ET-SEC-08, operator rule 7: through the Host and the
   const call = (method, path, body) => hostCall(home, method, path, body)
   const upload = (path, bytes) =>
     new Promise((done, fail) => {
-      const req = request({ socketPath: join(home, "edit", "host.sock"), method: "POST", path, headers: hostHeaders(home) }, (res) => {
+      const req = request({ socketPath: socketPath(home), method: "POST", path, headers: hostHeaders(home) }, (res) => {
         const chunks = []
         res.on("data", (c) => chunks.push(c))
         res.on("end", () => (res.statusCode === 200 ? done(JSON.parse(Buffer.concat(chunks).toString())) : fail(new Error(Buffer.concat(chunks).toString()))))

@@ -35,9 +35,11 @@ export function fakeRuntime(home) {
   writeFileSync(join(home, "media", "current.json"), JSON.stringify({ current: "9.9.9", previous: null }))
 }
 
-/** A stand-in recogniser in runtime `dir` that hears `words` ([text, "s.sss", "e.eee"]), installed as the Media Runtime's own. */
-export function installRecogniser(dir, words) {
-  mkdirSync(join(dir, "models", "whisper-large-v3-turbo"), { recursive: true })
+/** A stand-in recogniser in runtime `dir` that hears `words` ([text, "s.sss", "e.eee"]), installed as the Media Runtime's own; `weights: false` leaves out the speech model. A manifest already there (a linked motion runtime's) is kept. */
+export function installRecogniser(dir, words, { weights = true } = {}) {
+  const manifest = (text) => existsSync(join(dir, "manifest.json")) || writeFileSync(join(dir, "manifest.json"), text)
+  mkdirSync(dir, { recursive: true })
+  if (weights) mkdirSync(join(dir, "models", "whisper-large-v3-turbo"), { recursive: true })
   if (process.platform === "win32") {
     // Windows hears through whisper.cpp (EQ-23): a stand-in whisper-cli.exe, built once by Windows' own C#
     // compiler, prints the lines kept beside it in whisper.cpp's own format, and runs confined as the real one does
@@ -46,14 +48,14 @@ export function installRecogniser(dir, words) {
     mkdirSync(bin, { recursive: true })
     copyFileSync(standInExe(), join(bin, "whisper-cli.exe"))
     writeFileSync(join(bin, "heard.txt"), `${words.map(([w, s, e]) => `[${clock(s)} --> ${clock(e)}]  ${w}`).join("\n")}\n`)
-    writeFileSync(join(dir, "models", "whisper-large-v3-turbo", "ggml-model.bin"), "stand-in weights")
-    writeFileSync(join(dir, "manifest.json"), JSON.stringify({ platforms: { "win32-x64": { artifacts: [] } } }))
+    if (weights) writeFileSync(join(dir, "models", "whisper-large-v3-turbo", "ggml-model.bin"), "stand-in weights")
+    manifest(JSON.stringify({ platforms: { "win32-x64": { artifacts: [] } } }))
   } else {
     mkdirSync(join(dir, "python", "bin"), { recursive: true })
     const python = join(dir, "python", "bin", "python")
     writeFileSync(python, `#!/bin/sh\ncat <<'EOF'\n${words.map(([w, s, e]) => JSON.stringify({ w: ` ${w}`, s, e, p: 0.95 })).join("\n")}\nEOF\n`)
     chmodSync(python, 0o755)
-    writeFileSync(join(dir, "manifest.json"), "{}")
+    manifest("{}")
   }
   writeFileSync(join(dir, ".complete"), "test")
 }

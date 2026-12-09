@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { createServer } from "node:net"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -17,6 +17,7 @@ import { ROOT } from "../../helpers.js"
 import { startFakeKriya } from "../../fake-kriya.js"
 import { barcodeVideo, BITS, H, W } from "./barcode.js"
 import { chromeSkip, linkMotion } from "./motion-runtime.js"
+import { installRecogniser } from "../take.js"
 
 // The Studio in the installed Chrome, headless, against a real Host and the real
 // FFmpeg on frame-barcoded footage; then the harness's own Web UI with the row on
@@ -40,13 +41,7 @@ const until = async (check, limit = 120_000, what = "a condition") => {
 
 function fakeRuntime(home, words) {
   const dir = join(home, "media", "9.9.9")
-  mkdirSync(join(dir, "python", "bin"), { recursive: true })
-  mkdirSync(join(dir, "models", "whisper-large-v3-turbo"), { recursive: true })
-  const python = join(dir, "python", "bin", "python")
-  writeFileSync(python, `#!/bin/sh\ncat <<'EOF'\n${words.map(([w, s, e]) => JSON.stringify({ w, s, e, p: 0.95 })).join("\n")}\nEOF\n`)
-  chmodSync(python, 0o755)
-  writeFileSync(join(dir, "manifest.json"), "{}")
-  writeFileSync(join(dir, ".complete"), "test")
+  installRecogniser(dir, words)
   writeFileSync(join(home, "media", "current.json"), JSON.stringify({ current: "9.9.9", previous: null }))
 }
 
@@ -216,7 +211,7 @@ test("the Studio in Chrome: right frames, word seeks, keys, modes, 360 px, dark,
         await until(() => page.evaluate(() => document.querySelector(".scope").getContext("2d").getImageData(0, 0, 256, 100).data.some((v) => v > 0)), 5_000, "scopes")
         // ED12: the cut leaves for another editor, and the Studio says where and what
         await page.getByRole("button", { name: "Export for another editor" }).click()
-        await page.getByText(/^Written to exports\/Film-handoff, with 1 media file linked\.$/).waitFor({ timeout: 10_000 })
+        await page.getByText(/^Written to exports[\\/]Film-handoff, with 1 media file linked\.$/).waitFor({ timeout: 10_000 })
         for (const name of ["Film.otio", "Film.fcpxml", "Film.edl", "manifest.json"]) assert.ok(await page.getByRole("list", { name: "Handoff files" }).getByText(name, { exact: true }).isVisible(), name)
       }
       // 44 px targets; words are inline text targets (WCAG 2.5.8's inline exception)
@@ -294,7 +289,8 @@ async function harness(home, args, fake) {
   child.stdout.on("data", (d) => (out += d))
   child.stderr.on("data", (d) => (out += d))
   const url = await until(() => /Kriya Harness: (http:\/\/127\.0\.0\.1:\d+\/\?token=\S+)/.exec(out)?.[1], 90_000, "the Web UI")
-  return { url, stop: () => process.kill(-child.pid, "SIGTERM") }
+  // Its whole tree: a process group on POSIX; Windows has none, so taskkill /T takes the tree
+  return { url, stop: () => (process.platform === "win32" ? spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }) : process.kill(-child.pid, "SIGTERM")) }
 }
 
 test("ET-UI-01: the harness's own Web UI: the row only with --edit; it opens the Studio in the tab, and Back returns", { skip, timeout: 280_000 }, async () => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
 import { request } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -15,6 +15,7 @@ import { buildStudio } from "../../../studio/build.js"
 import { ROOT } from "../../helpers.js"
 import { startFakeKriya } from "../../fake-kriya.js"
 import { chromeSkip, linkMotion } from "./motion-runtime.js"
+import { installRecogniser } from "../take.js"
 
 // "Watch the Director edit" and the craft upgrades (editing.livePreview) in Chrome, against a real Host and the
 // real FFmpeg: a real make's stages on the Build Strip while history stays put, the replay of its layers, the
@@ -46,13 +47,7 @@ const WORDS = [
 ]
 function fakeRuntime(home) {
   const dir = join(home, "media", "9.9.9")
-  mkdirSync(join(dir, "python", "bin"), { recursive: true })
-  mkdirSync(join(dir, "models", "whisper-large-v3-turbo"), { recursive: true })
-  const python = join(dir, "python", "bin", "python")
-  writeFileSync(python, `#!/bin/sh\ncat <<'EOF'\n${WORDS.map(([w, s, e]) => JSON.stringify({ w, s, e, p: 0.95 })).join("\n")}\nEOF\n`)
-  chmodSync(python, 0o755)
-  writeFileSync(join(dir, "manifest.json"), "{}")
-  writeFileSync(join(dir, ".complete"), "test")
+  installRecogniser(dir, WORDS)
   writeFileSync(join(home, "media", "current.json"), JSON.stringify({ current: "9.9.9", previous: null }))
   linkMotion(home, { hyperframes: false })
 }

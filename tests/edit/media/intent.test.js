@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
 import { request } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -14,6 +14,7 @@ import { hostHeaders, socketPath } from "../../../src/edit/host/paths.js"
 import { buildStudio } from "../../../studio/build.js"
 import { ROOT } from "../../helpers.js"
 import { startFakeKriya } from "../../fake-kriya.js"
+import { installRecogniser } from "../take.js"
 
 // TP4 in Chrome (ASSEMBLY_AND_INTENT §7): the Plan Card's "What I understood", "Not in this cut" and
 // its questions with defaults; a change's "Not in this change"; hold to talk through a fake microphone
@@ -57,12 +58,7 @@ async function world({ intent, weights = true }) {
   assert.equal(await new Promise((done) => login.on("exit", done)), 0)
   // The Media Runtime with a scripted recogniser; without `weights` it has no speech model, so no hold to talk
   const media = join(home, "media", "9.9.9")
-  mkdirSync(join(media, "python", "bin"), { recursive: true })
-  if (weights) mkdirSync(join(media, "models", "whisper-large-v3-turbo"), { recursive: true })
-  writeFileSync(join(media, "python", "bin", "python"), `#!/bin/sh\ncat <<'EOF'\n${HEARD.map(([w, s, e]) => JSON.stringify({ w, s, e, p: 0.95 })).join("\n")}\nEOF\n`)
-  chmodSync(join(media, "python", "bin", "python"), 0o755)
-  writeFileSync(join(media, "manifest.json"), "{}")
-  writeFileSync(join(media, ".complete"), "test")
+  installRecogniser(media, HEARD, { weights })
   writeFileSync(join(home, "media", "current.json"), JSON.stringify({ current: "9.9.9", previous: null }))
   const folder = join(home, "work", "film")
   mkdirSync(folder, { recursive: true })

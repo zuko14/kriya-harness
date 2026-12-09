@@ -27,9 +27,20 @@ const sha = async (file) => {
   for await (const chunk of createReadStream(file)) hash.update(chunk)
   return hash.digest("hex")
 }
-const rssOf = (pid) => Number(execFileSync("ps", ["-o", "rss=", "-p", String(pid)], { encoding: "utf8" }).trim()) * 1024
-const fdsOf = (pid) => execFileSync("lsof", ["-n", "-P", "-p", String(pid), "-F", "f"], { encoding: "utf8" }).split("\n").filter((line) => /^f\d+$/.test(line)).length
-const childrenOf = (pid) => spawnSync("pgrep", ["-P", String(pid)], { encoding: "utf8" }).stdout.split("\n").filter(Boolean)
+// Windows has no ps, lsof or pgrep: the working set is its resident memory, and the process's handle count stands
+// in for open file descriptors (it also counts threads and events, so a leak still shows as a climb)
+const ps = (command) => execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", command], { encoding: "utf8", windowsHide: true })
+const rssOf = (pid) =>
+  process.platform === "win32" ? Number(ps(`(Get-Process -Id ${Number(pid)}).WorkingSet64`).trim()) : Number(execFileSync("ps", ["-o", "rss=", "-p", String(pid)], { encoding: "utf8" }).trim()) * 1024
+const fdsOf = (pid) =>
+  process.platform === "win32"
+    ? Number(ps(`(Get-Process -Id ${Number(pid)}).HandleCount`).trim())
+    : execFileSync("lsof", ["-n", "-P", "-p", String(pid), "-F", "f"], { encoding: "utf8" }).split("\n").filter((line) => /^f\d+$/.test(line)).length
+// conhost.exe is Windows' console host for the Host itself, not a job's child
+const childrenOf = (pid) =>
+  process.platform === "win32"
+    ? ps(`Get-CimInstance Win32_Process -Filter "ParentProcessId=${Number(pid)}" | Where-Object Name -ne 'conhost.exe' | ForEach-Object { $_.ProcessId }`).split(/\r?\n/).filter(Boolean)
+    : spawnSync("pgrep", ["-P", String(pid)], { encoding: "utf8" }).stdout.split("\n").filter(Boolean)
 
 function* files(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

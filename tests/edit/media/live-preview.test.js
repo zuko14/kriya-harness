@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { before, test } from "node:test"
@@ -22,6 +22,7 @@ import { ROOT } from "../../helpers.js"
 import { startFakeKriya } from "../../fake-kriya.js"
 import { makeProject, ms } from "../fixture.js"
 import { chromeSkip, linkMotion } from "./motion-runtime.js"
+import { installRecogniser } from "../take.js"
 
 // TP3 on real media (CRAFT_UPGRADE §2, TOP_TIER_PLAN §4): a draft re-renders only the segment a
 // caption change touched while the sound and a master stay whole (EH-66), and the joined film is
@@ -127,10 +128,7 @@ const WORDS = [
 ]
 function runtime(home) {
   const media = join(home, "media", "9.9.9")
-  mkdirSync(join(media, "python", "bin"), { recursive: true })
-  mkdirSync(join(media, "models", "whisper-large-v3-turbo"), { recursive: true })
-  writeFileSync(join(media, "python", "bin", "python"), `#!/bin/sh\ncat <<'EOF'\n${WORDS.map(([w, s, e]) => JSON.stringify({ w, s, e, p: 0.95 })).join("\n")}\nEOF\n`)
-  chmodSync(join(media, "python", "bin", "python"), 0o755)
+  installRecogniser(media, WORDS)
   linkMotion(home, { hyperframes: false })
 }
 const until = async (check, limit = 120_000, what = "a condition") => {

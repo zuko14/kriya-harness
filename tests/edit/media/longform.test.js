@@ -130,7 +130,9 @@ test("youtube-longform: a six-minute talk becomes a chaptered 16:9 cut that pass
   const timeline = solve(made.project, talk.index)
   const out = writeHandoff({ project: made.project, index: talk.index, exportsDir: join(root, "exports"), sourcePath })
   const fcpxml = join(out.folder, "Long-talk.fcpxml")
-  execFileSync("xmllint", ["--noout", fcpxml])
+  // Windows has no xmllint: its own XML parser makes the same well-formedness check, and throws as xmllint fails
+  if (process.platform === "win32") execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; $null = [xml](Get-Content -Raw -Encoding UTF8 -LiteralPath $env:KRIYA_FCPXML)"], { env: { ...process.env, KRIYA_FCPXML: fcpxml }, stdio: "pipe", windowsHide: true })
+  else execFileSync("xmllint", ["--noout", fcpxml])
   const otio = readOtio(join(out.folder, "Long-talk.otio"))
   assert.ok(!otio.missing, `OTIO's parser: ${otio.missing}`)
   assert.equal(otio.duration, frames, "the OTIO timeline is as long as the master, to the frame")

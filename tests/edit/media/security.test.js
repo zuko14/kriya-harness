@@ -19,7 +19,12 @@ import { prng } from "../fixture.js"
 
 const FLICKS = 705_600_000
 const sha = (file) => createHash("sha256").update(readFileSync(file)).digest("hex")
-const childrenOf = (pid) => spawnSync("pgrep", ["-P", String(pid)], { encoding: "utf8" }).stdout.split("\n").filter(Boolean)
+// Windows has no pgrep: the Host's children by parent id, each "name pid" (the sandbox runner and the FFmpeg under
+// it count); conhost.exe is Windows' console host for the Host itself, not a tool it left behind
+const childrenOf = (pid) =>
+  process.platform === "win32"
+    ? spawnSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", `Get-CimInstance Win32_Process -Filter "ParentProcessId=${Number(pid)}" | Where-Object Name -ne 'conhost.exe' | ForEach-Object { "$($_.Name) $($_.ProcessId)" }`], { encoding: "utf8", windowsHide: true }).stdout.split(/\r?\n/).filter(Boolean)
+    : spawnSync("pgrep", ["-P", String(pid)], { encoding: "utf8" }).stdout.split("\n").filter(Boolean)
 
 /** A local server that counts every connection: nothing in these tests may reach it. */
 async function listener() {

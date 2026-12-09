@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { createServer, request } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -29,6 +29,7 @@ import { startFakeKriya } from "../../fake-kriya.js"
 import { makeProject, ms } from "../fixture.js"
 import { barcodeVideo } from "./barcode.js"
 import { chromeSkip, linkMotion } from "./motion-runtime.js"
+import { installRecogniser } from "../take.js"
 
 // TP9 on real media (TOP_TIER_PLAN §4 TP9): a model-written custom animation rendered in the runtime's
 // Chrome inside the OS sandbox and judged by QG-08…11, its probes blocked (ET-SEC-04) and its words
@@ -256,12 +257,7 @@ test("a drawn box on real media: a callout round it, a blur and a mask inside it
 const target = browserTarget()
 const STUDIO_WORDS = [["We", "1.000", "1.300"], ["built", "1.300", "1.700"], ["this", "1.700", "2.000"], ["in", "2.100", "2.300"], ["a", "2.300", "2.400"], ["week.", "2.400", "2.900"], ["Our", "4.000", "4.300"], ["users", "4.300", "4.700"], ["loved", "4.700", "5.100"], ["it.", "5.100", "5.500"]]
 function fakeRecogniser(home) {
-  const media = join(home, "media", "9.9.9")
-  mkdirSync(join(media, "python", "bin"), { recursive: true })
-  mkdirSync(join(media, "models", "whisper-large-v3-turbo"), { recursive: true })
-  const python = join(media, "python", "bin", "python")
-  writeFileSync(python, `#!/bin/sh\ncat <<'EOF'\n${STUDIO_WORDS.map(([w, s, e]) => JSON.stringify({ w, s, e, p: 0.95 })).join("\n")}\nEOF\n`)
-  chmodSync(python, 0o755)
+  installRecogniser(join(home, "media", "9.9.9"), STUDIO_WORDS)
 }
 const until = async (check, limit = 120_000) => {
   const end = Date.now() + limit
