@@ -4,7 +4,7 @@
 import { spawn } from "node:child_process"
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { basename, isAbsolute, join } from "node:path"
+import { basename, isAbsolute, join, win32 } from "node:path"
 
 import { childEnv } from "../runtime/setup.js"
 import { mediaGrants, runnerArgs, verifiedRunner, whichExe } from "./windows.js"
@@ -27,7 +27,7 @@ const CONFINED = new Set(["ffmpeg", "ffprobe", "whisper-cli"])
  * @returns {[string, string[]]} throws no_confinement for a media tool on Linux without bubblewrap
  */
 export function confined(command, args, { platform = process.platform, exists = existsSync, runner = verifiedRunner, which = whichExe } = {}) {
-  const name = basename(command).replace(/\.exe$/i, "")
+  const name = (platform === "win32" ? win32.basename(command) : basename(command)).replace(/\.exe$/i, "")
   if (!CONFINED.has(name)) return [command, args]
   if (platform === "darwin") return exists(SANDBOX_EXEC) ? [SANDBOX_EXEC, ["-p", NO_NETWORK, command, ...args]] : [command, args]
   if (platform === "linux") {
