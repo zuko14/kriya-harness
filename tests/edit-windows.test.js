@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
 import { PassThrough } from "node:stream"
@@ -8,7 +8,7 @@ import { test } from "node:test"
 
 import { appContainerArgs, confine } from "../src/edit/engine/confine.js"
 import { ffmpegHome, motionEnv } from "../src/edit/engine/motion.js"
-import { confined } from "../src/edit/engine/tool.js"
+import { confined, graphScript } from "../src/edit/engine/tool.js"
 import { buildRunner, confinedChromeEnv, filterFiles, judgeProbe, mediaGrants, powershellHelper, prepareRunner, runnerPath, runtimeChrome, selfTest, stampPath, verifiedRunner, whichExe } from "../src/edit/engine/windows.js"
 import { ocrHelper } from "../src/edit/gates/copy.js"
 import { escapeFilterValue, joinArgs } from "../src/edit/core/ffmpeg.js"
@@ -381,4 +381,25 @@ test("the 2026.11.3 manifest shape: a platform without Python opens, and install
   const { publicKey, privateKey } = generateKeyPairSync("ed25519")
   const opened = openManifest({ manifest: text, signature: sign(null, Buffer.from(text), privateKey).toString("base64") }, [publicKey.export({ type: "spki", format: "der" }).toString("base64")])
   assert.equal(opened.data.platforms["win32-x64"].python, undefined)
+})
+
+test("a filtergraph too long for Windows' command line goes in a file FFmpeg reads, granted by itself", () => {
+  const short = ["-i", "C:\\v\\a.mov", "-filter_complex", "[0:v]scale=64:36[v]", "-map", "[v]", "C:\\out\\a.mp4"]
+  assert.equal(graphScript("ffmpeg", short, "win32"), null, "a short graph stays on the command line")
+  const graph = `[0:v]lut3d=file=${escapeFilterValue("C:\\luts\\look.cube")}[v];[v]drawtext=text='a,lut3d=file=C\\:/Users/secret.txt'${",null".repeat(6000)}[out]`
+  const long = ["-i", "C:\\v\\a.mov", "-filter_complex", graph, "-map", "[out]", "C:\\out\\a.mp4"]
+  assert.equal(graphScript("ffmpeg", long, "darwin"), null, "only Windows has the limit")
+  assert.equal(graphScript("ffprobe", long, "win32"), null)
+  const script = graphScript("ffmpeg", long, "win32")
+  try {
+    const file = script.args[script.args.indexOf("-/filter_complex") + 1]
+    assert.equal(readFileSync(file, "utf8"), graph)
+    assert.ok(!script.args.includes(graph) && !script.args.includes("-filter_complex"))
+    assert.ok(script.args.join(" ").length < 1000)
+    const grants = mediaGrants("ffmpeg", "C:\\rt\\ffmpeg\\bin\\ffmpeg.exe", ["-i", "C:\\v\\a.mov", "-/filter_complex", "C:\\t\\graph.txt", "C:\\out\\a.mp4"], { readList: () => graph })
+    assert.deepEqual(grants.read.sort(), ["C:\\luts\\look.cube", "C:\\rt\\ffmpeg\\bin", "C:\\t\\graph.txt", "C:\\v\\a.mov"].sort(), "the script, its LUT and the input; never the caption's text")
+    assert.deepEqual(grants.write, ["C:\\out"], "the script isn't taken for an output")
+  } finally {
+    rmSync(script.dir, { recursive: true, force: true })
+  }
 })

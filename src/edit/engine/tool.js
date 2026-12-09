@@ -2,8 +2,9 @@
 // built environment. Every way a tool can fail ends as one typed failure.
 
 import { spawn } from "node:child_process"
-import { existsSync } from "node:fs"
-import { basename, isAbsolute } from "node:path"
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { basename, isAbsolute, join } from "node:path"
 
 import { childEnv } from "../runtime/setup.js"
 import { mediaGrants, runnerArgs, verifiedRunner, whichExe } from "./windows.js"
@@ -72,6 +73,19 @@ function classify(tail, code, signal, command) {
   return new EngineFailure("render", "failed", `The tool stopped with code ${code}: ${tail.trim().split("\n").at(-1)?.slice(0, 200) ?? ""}`)
 }
 
+// Windows caps a whole command line at 32,767 characters, and a long programme's filtergraph (a six-minute talk's
+// master: ~40,000) passes that alone. Past this much, FFmpeg reads the graph from a file of Kriya's own
+// (-/filter_complex, FFmpeg 7+), granted to the sandbox by itself and read for its lut3d files (mediaGrants)
+const WINDOWS_ARGS = 24_000
+export function graphScript(command, args, platform = process.platform) {
+  const at = args.indexOf("-filter_complex")
+  if (platform !== "win32" || command !== "ffmpeg" || at < 0 || args.reduce((n, a) => n + a.length + 3, 0) <= WINDOWS_ARGS) return null
+  const dir = mkdtempSync(join(tmpdir(), "kriya-graph-"))
+  const file = join(dir, "graph.txt")
+  writeFileSync(file, args[at + 1])
+  return { dir, args: [...args.slice(0, at), "-/filter_complex", file, ...args.slice(at + 2)] }
+}
+
 /**
  * @param {string} command
  * @param {string[]} args
@@ -82,6 +96,8 @@ function classify(tail, code, signal, command) {
 export function runTool(command, args, { timeoutMs = 0, stallMs = 0, signal, onStdout, env = childEnv(), cwd } = {}) {
   return new Promise((done, fail) => {
     if (signal?.aborted) return fail(signal.reason)
+    const script = graphScript(command, args)
+    if (script) args = script.args
     const [file, argv] = confined(command, args)
     const child = spawn(file, argv, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...(cwd ? { cwd } : {}) })
     let out = ""
@@ -110,6 +126,7 @@ export function runTool(command, args, { timeoutMs = 0, stallMs = 0, signal, onS
       tail = (tail + chunk).slice(-TAIL)
     })
     const finish = () => {
+      if (script) rmSync(script.dir, { recursive: true, force: true })
       clearTimeout(limit)
       clearTimeout(stall)
       signal?.removeEventListener("abort", cancel)

@@ -278,6 +278,13 @@ export function mediaGrants(tool, exe, args, { readList = (path) => readFileSync
     if (args[i - 1] === "-f") format = arg
     // A filter's own file (lut3d's .cube: a colour match, a LUT effect, an HDR tone-map): that file alone
     if (["-vf", "-af", "-filter_complex"].includes(args[i - 1])) for (const file of filterFiles(arg)) if (WINDOWS_PATH.test(file)) read.add(file)
+    // A filtergraph too long for Windows' command line, read from Kriya's own file (-/filter_complex): that file,
+    // and what its graph opens, read the same way; never taken for an output
+    if (args[i - 1] === "-/filter_complex") {
+      if (WINDOWS_PATH.test(arg)) read.add(arg)
+      for (const file of filterFiles(readList(arg))) if (WINDOWS_PATH.test(file)) read.add(file)
+      return
+    }
     if (!WINDOWS_PATH.test(arg)) return
     if (tool === "ffprobe" || args[i - 1] === "-i") {
       read.add(spot(arg))
