@@ -233,6 +233,13 @@ test("FFmpeg on Windows: only through the proved runner, no network, its inputs 
   assert.ok(mediaGrants("ffmpeg", exe, ["-i", "C:\\v\\a.mov", "-filter_complex", graph, "-y", "C:\\out\\b.mp4"]).read.includes(cube))
   assert.ok(mediaGrants("ffmpeg", exe, ["-i", "C:\\v\\a.mov", "-vf", `lut3d=file=${escapeFilterValue(cube)}`, "-y", "C:\\out\\b.mp4"]).read.includes(cube))
   assert.deepEqual(filterFiles("scale=w=1920:h=1080,format=yuv420p"), [], "no lut3d, nothing granted")
+  // Words in a caption that look like a lut3d are text to FFmpeg, so they are granted nothing (escaped, or quoted)
+  const words = "hi,lut3d=file=C:\\Users\\Asha Rao\\secret.txt;[x]lut3d=file=C:\\k.cube"
+  assert.deepEqual(filterFiles(`[0:v]drawtext=text=${escapeFilterValue(words)}:x=10[v];[v]scale=w=640:h=360`), [])
+  assert.deepEqual(filterFiles("drawtext=text='a,lut3d=file=C\\:/s.txt':x=1"), [])
+  assert.ok(!mediaGrants("ffmpeg", exe, ["-i", "C:\\v\\a.mov", "-vf", `drawtext=text=${escapeFilterValue(words)}`, "-y", "C:\\out\\b.mp4"]).read.some((p) => /secret|k\.cube/.test(p)))
+  // Several filters and labels: each lut3d found, nothing else
+  assert.deepEqual(filterFiles(`[0:v] scale=w=640:h=360 , lut3d=file=${escapeFilterValue("C:\\a b\\one.cube")} [a];[a]lut3d=interp=tetrahedral:file=${escapeFilterValue("C:\\two.cube")}[out]`), ["C:\\a b\\one.cube", "C:\\two.cube"])
   // A concat list: each segment it names beside it, never the folder; a line naming anything else is refused
   const list = "C:\\k\\edit\\cache\\segments\\ab.ffconcat"
   const lines = "ffconcat version 1.0\nfile 'a1.mp4'\nfile 'b2.mp4'\nfile '..\\..\\secret.txt'\nfile 'C:\\Users\\x.mov'\n"

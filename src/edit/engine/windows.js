@@ -284,26 +284,59 @@ export function mediaGrants(tool, exe, args, { readList = (path) => readFileSync
   return { read: [...read], write: [...write] }
 }
 
-// FFmpeg's two escapes undone (core/ffmpeg.js escapeFilterValue): `\x` is x, up to an unescaped stop
-function unescapeUntil(text, from, stops) {
-  let out = ""
-  let i = from
+// FFmpeg's av_get_token, which both its parsers use: leading space skipped, `\x` is x, '…' as it is,
+// up to a stop outside quotes, trailing space dropped. Read the way FFmpeg reads it, or text in a caption
+// could pass for a filter here and be granted what FFmpeg never opens
+function token(text, from, stops) {
+  let [out, keep, i] = ["", 0, from]
+  while (i < text.length && /\s/.test(text[i])) i++
   for (; i < text.length && !stops.includes(text[i]); i++) {
-    if (text[i] === "\\" && i + 1 < text.length) i++
-    out += text[i]
+    if (text[i] === "'") {
+      const close = text.indexOf("'", i + 1)
+      const end = close < 0 ? text.length : close
+      out += text.slice(i + 1, end)
+      keep = out.length
+      i = end
+    } else {
+      if (text[i] === "\\" && i + 1 < text.length) i++
+      else if (/\s/.test(text[i])) {
+        out += text[i]
+        continue
+      }
+      out += text[i]
+      keep = out.length
+    }
   }
-  return [out, i]
+  return [out.slice(0, keep), i]
 }
 
-/** The files a filtergraph's lut3d filters read (`lut3d=file=...`), unescaped. */
+// Past a filter's [labels] (a label has no escapes in FFmpeg's grammar)
+function labels(text, i) {
+  while (i < text.length && /\s/.test(text[i])) i++
+  while (text[i] === "[") {
+    const close = text.indexOf("]", i)
+    i = close < 0 ? text.length : close + 1
+    while (i < text.length && /\s/.test(text[i])) i++
+  }
+  return i
+}
+
+/** The files a filtergraph's lut3d filters read (`lut3d=file=...`), unescaped as FFmpeg does, filter by filter. */
 export function filterFiles(graph) {
-  const files = []
-  for (const found of String(graph).matchAll(/(?:^|[,;\]])\s*lut3d=/g)) {
-    const [options] = unescapeUntil(graph, found.index + found[0].length, ",;[]")
-    for (let i = 0; i <= options.length; ) {
-      const [option, end] = unescapeUntil(options, i, ":")
+  const [text, files] = [String(graph), []]
+  for (let i = 0; i < text.length; ) {
+    const start = i
+    const [description, end] = token(text, labels(text, i), "[],;")
+    i = labels(text, end)
+    if (text[i] === "," || text[i] === ";") i++
+    if (i === start) i++
+    const at = description.indexOf("=")
+    if (at < 0 || description.slice(0, at).trim() !== "lut3d") continue
+    const options = description.slice(at + 1)
+    for (let j = 0; j <= options.length; ) {
+      const [option, next] = token(options, j, ":")
       if (option.startsWith("file=")) files.push(option.slice(5))
-      i = end + 1
+      j = next + 1
     }
   }
   return files
