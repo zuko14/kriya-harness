@@ -310,12 +310,13 @@ function token(text, from, stops) {
   return [out.slice(0, keep), i]
 }
 
-// Past a filter's [labels] (a label has no escapes in FFmpeg's grammar)
+// Past a filter's [labels], each read as FFmpeg's parse_link_name reads it (av_get_token up to "]");
+// a label never closed ends the graph, which FFmpeg refuses, so nothing after it is granted
 function labels(text, i) {
   while (i < text.length && /\s/.test(text[i])) i++
   while (text[i] === "[") {
-    const close = text.indexOf("]", i)
-    i = close < 0 ? text.length : close + 1
+    const [, end] = token(text, i + 1, "]")
+    i = end < text.length ? end + 1 : text.length
     while (i < text.length && /\s/.test(text[i])) i++
   }
   return i

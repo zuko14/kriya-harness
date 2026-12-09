@@ -237,6 +237,10 @@ test("FFmpeg on Windows: only through the proved runner, no network, its inputs 
   const words = "hi,lut3d=file=C:\\Users\\Asha Rao\\secret.txt;[x]lut3d=file=C:\\k.cube"
   assert.deepEqual(filterFiles(`[0:v]drawtext=text=${escapeFilterValue(words)}:x=10[v];[v]scale=w=640:h=360`), [])
   assert.deepEqual(filterFiles("drawtext=text='a,lut3d=file=C\\:/s.txt':x=1"), [])
+  // A label is read as FFmpeg reads it: an escaped or quoted "]" doesn't end it, and one never closed grants nothing after
+  assert.deepEqual(filterFiles("[a\\],lut3d=file=C\\:/s.txt]scale=w=2:h=2"), [])
+  assert.deepEqual(filterFiles("[a'],lut3d=file=C\\:/s.txt']scale=w=2:h=2"), [])
+  assert.deepEqual(filterFiles("[a,lut3d=file=C\\:/s.txt"), [])
   assert.ok(!mediaGrants("ffmpeg", exe, ["-i", "C:\\v\\a.mov", "-vf", `drawtext=text=${escapeFilterValue(words)}`, "-y", "C:\\out\\b.mp4"]).read.some((p) => /secret|k\.cube/.test(p)))
   // Several filters and labels: each lut3d found, nothing else
   assert.deepEqual(filterFiles(`[0:v] scale=w=640:h=360 , lut3d=file=${escapeFilterValue("C:\\a b\\one.cube")} [a];[a]lut3d=interp=tetrahedral:file=${escapeFilterValue("C:\\two.cube")}[out]`), ["C:\\a b\\one.cube", "C:\\two.cube"])
