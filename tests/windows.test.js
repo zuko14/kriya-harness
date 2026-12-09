@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream"
 import { test } from "node:test"
 
 import { runner } from "../src/cockpit.js"
-import { editDefault, editSupported } from "../src/modes.js"
+import { editDefault, editSupported, SET_BY_PERSON } from "../src/modes.js"
 import { checkServer, PRESETS, stdioSession } from "../src/my-mcp.js"
 import { freshHome, readText, ROOT } from "./helpers.js"
 
@@ -14,15 +14,16 @@ import { freshHome, readText, ROOT } from "./helpers.js"
 // run on every system by simulating win32, so they're checked even where CI
 // has no Windows machine. Windows itself runs scripts/smoke.js in CI.
 
-test("WIN-01: the Editing Studio is opt-in on Windows x64 and stays off on Windows on Arm, Linux and Intel Macs", () => {
+test("WIN-01: the Editing Studio is on by default on Windows x64 (owner, 2026-12-09) and stays off on Windows on Arm, Linux and Intel Macs", () => {
   for (const platform of ["win32-x64", "win32-arm64", "linux-x64", "linux-arm64", "darwin-x64"]) {
-    const env = { KRIYA_EDIT: "off" }
+    // The person's off always wins (--no-edit sets KRIYA_EDIT=off and marks it theirs)
+    const env = { KRIYA_EDIT: "off", [SET_BY_PERSON]: "edit" }
     assert.equal(editDefault(env, platform), false, platform)
     assert.equal(env.KRIYA_EDIT, "off", platform)
-    // Nothing turns it on by default before the owner's sign-off on a real PC
+    // Unset: on by default only on Windows x64
     const unset = {}
-    assert.equal(editDefault(unset, platform), false, platform)
-    assert.equal(unset.KRIYA_EDIT, undefined, platform)
+    assert.equal(editDefault(unset, platform), platform === "win32-x64", platform)
+    assert.equal(unset.KRIYA_EDIT, platform === "win32-x64" ? "on" : undefined, platform)
     assert.equal(editSupported(platform), platform === "win32-x64", platform)
   }
   // The row exists only with the switch on, and only in the Web UI

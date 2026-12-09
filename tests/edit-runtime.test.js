@@ -438,7 +438,7 @@ function kriya(args, env = {}) {
   })
 }
 
-test("ET-REG-01: the switch is off in code; on by default only where the Studio runs (owner, 2026-12-02); off runs nothing", async () => {
+test("ET-REG-01: the switch is off in code; on by default only where the Studio runs (owner, 2026-12-02; Windows x64 2026-12-09); off runs nothing", async () => {
   assert.deepEqual(SWITCHES.find(([name]) => name === "edit"), ["edit", "KRIYA_EDIT", false])
   const env = {}
   switchEnv([], env)
@@ -447,12 +447,12 @@ test("ET-REG-01: the switch is off in code; on by default only where the Studio 
   switchEnv(args, env)
   assert.equal(env.KRIYA_EDIT, "on")
   assert.deepEqual(args, [])
-  // macOS on Apple silicon: on unless the person said off. Windows x64: off until the person turns it on
-  // (default waits for the owner's sign-off on a real PC). Anywhere else: off, always
+  // macOS on Apple silicon and Windows x64 (owner, 2026-12-09): on unless the person said off. Anywhere else: off, always
   for (const [platform, given, expected] of [
     ["darwin-arm64", [], "on"],
     ["darwin-arm64", ["--no-edit"], "off"],
-    ["win32-x64", [], "off"],
+    ["win32-x64", [], "on"],
+    ["win32-x64", ["--no-edit"], "off"],
     ["win32-x64", ["--edit"], "on"],
     ["win32-arm64", [], "off"],
     ["linux-x64", [], "off"],

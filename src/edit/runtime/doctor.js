@@ -9,7 +9,7 @@ import { syncedFolder } from "../../doctor.js"
 import { kriyaHome } from "../../paths.js"
 import { activeRuntime, platformId, runChild, venvPython } from "./setup.js"
 
-// src/modes.js EDIT_PLATFORMS says the same; Windows x64 is opt-in until the owner's sign-off on a real PC
+// src/modes.js EDIT_PLATFORMS says the same; both are on by default (EDIT_DEFAULT_PLATFORMS; Windows x64 since owner, 2026-12-09)
 export const SUPPORTED = ["darwin-arm64", "win32-x64"]
 // EX-09 measured about 4.8 GB for everything on a Mac
 const MIN_FREE = 5e9

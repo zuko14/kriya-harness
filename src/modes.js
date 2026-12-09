@@ -183,16 +183,16 @@ export const SWITCHES = [
   ["my-mcp", "KRIYA_MY_MCP", true],
 ]
 
-/** Where the Editing Studio runs (src/edit/runtime/doctor.js SUPPORTED): macOS on Apple silicon, and Windows x64 opt-in. */
+/** Where the Editing Studio runs (src/edit/runtime/doctor.js SUPPORTED): macOS on Apple silicon and Windows x64. */
 export const EDIT_PLATFORMS = Object.freeze(["darwin-arm64", "win32-x64"])
 export const editSupported = (platform = `${process.platform}-${process.arch}`) => EDIT_PLATFORMS.includes(platform)
-/** Where it's on by default. Windows x64 joins after the owner's sign-off on a real PC (owner, 2026-12-09). */
-export const EDIT_DEFAULT_PLATFORMS = Object.freeze(["darwin-arm64"])
+/** Where it's on by default: both. Windows x64 joined after the owner's sign-off on a real PC (owner, 2026-12-09). */
+export const EDIT_DEFAULT_PLATFORMS = Object.freeze(["darwin-arm64", "win32-x64"])
 
 /**
  * The Editing Studio is on by default where it runs (owner, 2026-12-02), unless
- * the person set it themself (`--no-edit`, KRIYA_EDIT=off). On Windows x64 the
- * person turns it on (`--edit`, KRIYA_EDIT=on) until that sign-off. Elsewhere
+ * the person set it themself (`--no-edit`, KRIYA_EDIT=off): macOS on Apple
+ * silicon and Windows x64 (owner, 2026-12-09). Elsewhere
  * (Linux, Intel Macs, Windows on Arm) nothing changes: it stays off, no row,
  * nothing under src/edit/ loads. Call after switchEnv. @returns whether this turned it on
  */

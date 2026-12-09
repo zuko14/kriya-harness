@@ -47,12 +47,17 @@ assert.match(listed.out, /notes +connected · 1 tools/, listed.out)
 ok("kriya mcp add, and the server connects")
 assert.equal(kriya("mcp", "remove", "notes").code, 0)
 
-// 3. The Editing Studio: on where it runs, opt-in on Windows x64, a plain sentence anywhere else
+// 3. The Editing Studio: on by default where it runs (macOS on Apple silicon, Windows x64; --no-edit
+// turns it off), a plain sentence anywhere else
 if (platform === "win32-x64") {
   const edit = kriya("edit", "doctor")
-  assert.equal(edit.code, 1, edit.out)
-  assert.match(edit.out, /Editing is off\. Run kriya edit --edit/, edit.out)
-  ok("kriya edit is opt-in on Windows x64, nothing else changes")
+  assert.doesNotMatch(edit.out, /Editing is off/, edit.out)
+  assert.match(edit.out, /FFmpeg/, edit.out)
+  ok(`kriya edit doctor runs with no --edit on Windows x64 (exit ${edit.code})`)
+  const off = kriya("edit", "doctor", "--no-edit")
+  assert.equal(off.code, 1, off.out)
+  assert.match(off.out, /Editing is off\. Run kriya edit --edit/, off.out)
+  ok("kriya edit --no-edit turns it off on Windows x64")
 }
 else if (platform !== "darwin-arm64") {
   const edit = kriya("edit", "doctor")
