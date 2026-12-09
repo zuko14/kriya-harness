@@ -4,17 +4,17 @@
 // loopback, no reading people's files, writing only to its own work folder.
 
 import { existsSync, realpathSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { dirname } from "node:path"
 
-import { activeRuntime } from "../runtime/setup.js"
 import { EngineFailure } from "./tool.js"
+import { runnerArgs, verifiedRunner } from "./windows.js"
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 // TP11 (EQ-11): Linux's bubblewrap where the distribution puts it; never a PATH lookup a folder could shadow
 export const BWRAP_PATHS = ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"]
 // The system's own read-only parts a confined Chrome needs on Linux (libraries, fonts, certificates); never /home
 const LINUX_SYSTEM = ["/usr", "/lib", "/lib64", "/lib32", "/bin", "/sbin", "/etc/fonts", "/etc/ssl", "/etc/ld.so.cache", "/etc/alternatives"]
-// Windows: an AppContainer runner the Media Runtime ships and verifies by hash (manifest artifact), or nothing
+// Windows: Kriya's AppContainer runner (appcontainer.cs), built on the PC and proved there by its self-test, or nothing
 export const WINDOWS_RUNNER = "appcontainer-runner"
 // Where people's files and other programs' temporary files live
 const PRIVATE = ["/Users", "/Volumes", "/private/tmp", "/private/var/folders", "/private/var/tmp"]
@@ -27,15 +27,13 @@ function quoted(path) {
 }
 
 /**
- * The Windows runner the active Media Runtime installed, verified by hash at install: the manifest's
- * `appcontainer-runner` artifact for win32-x64, present on disk. No signed manifest carries one yet (EQ-11).
+ * The Windows runner for Chrome: built on this PC from appcontainer.cs (engine/windows.js), and only once its
+ * self-test there proved no network, no file outside its grants, its job, and Chrome running inside it (EQ-11).
  * @returns {string | null}
  */
-export function windowsRunner(runtime = activeRuntime(), exists = existsSync) {
-  const artifact = runtime?.manifest?.platforms?.["win32-x64"]?.artifacts?.find((a) => a.id === WINDOWS_RUNNER)
-  if (!artifact || typeof artifact.entry !== "string") return null
-  const path = join(runtime.dir, artifact.id, artifact.entry)
-  return exists(path) ? path : null
+export function windowsRunner(verified = verifiedRunner) {
+  const runner = verified()
+  return runner?.chrome ? runner.path : null
 }
 
 /**
@@ -43,7 +41,7 @@ export function windowsRunner(runtime = activeRuntime(), exists = existsSync) {
  * macOS's sandbox-exec, Linux's bubblewrap, or the Windows runner the Media Runtime ships; else none.
  * @returns {{ kind: "sandbox-exec" } | { kind: "bwrap", path: string } | { kind: "appcontainer", path: string } | { kind: null, missing: string }}
  */
-export function confinement(platform = process.platform, exists = existsSync, { runner = () => windowsRunner(undefined, exists) } = {}) {
+export function confinement(platform = process.platform, exists = existsSync, { runner = () => windowsRunner() } = {}) {
   if (platform === "darwin" && exists(SANDBOX_EXEC)) return { kind: "sandbox-exec" }
   if (platform === "linux") {
     const path = BWRAP_PATHS.find((candidate) => exists(candidate))
@@ -53,7 +51,7 @@ export function confinement(platform = process.platform, exists = existsSync, { 
   if (platform === "win32") {
     const path = runner()
     if (path) return { kind: "appcontainer", path }
-    return { kind: null, missing: "The motion layer runs Chrome inside an AppContainer on Windows, and this Media Runtime has no runner for it yet." }
+    return { kind: null, missing: "The motion layer runs Chrome inside Kriya's AppContainer on Windows, and it hasn't passed its check on this PC yet (Chrome inside it included). Run kriya edit doctor." }
   }
   return { kind: null, missing: "The motion layer runs Chrome inside the operating system's sandbox, and this system's sandbox isn't supported yet." }
 }
@@ -93,11 +91,11 @@ export function bwrapArgs({ read, write }, exists = existsSync) {
 }
 
 /**
- * Windows (TP11): the runner's arguments, a seam for the runner the Media Runtime will ship. The folders it
- * may read and write, loopback only, then the command. Nothing here runs until a verified runner exists.
+ * Windows: the runner's arguments (appcontainer.cs). The folders it may read and write, the network ("none" for
+ * FFmpeg; "loopback" for Chrome, which asks Windows for nothing more: see appcontainer.cs), then the command.
  */
-export function appContainerArgs({ read, write }) {
-  return [...read.map(plain).flatMap((p) => ["--read", p]), ...write.map(plain).flatMap((p) => ["--write", p]), "--network", "loopback", "--"]
+export function appContainerArgs({ read, write }, network = "loopback") {
+  return runnerArgs({ read: [...new Set(read.map(plain))], write: [...new Set(write.map(plain))] }, network)
 }
 
 /**
@@ -140,5 +138,5 @@ export function confine(command, args, paths, which = confinement()) {
   return { command: SANDBOX_EXEC, args: ["-p", sandboxProfile(paths), command, ...args] }
 }
 
-/** The folder a program's whole install lives in: Node's prefix, from its binary. */
-export const installOf = (binary) => dirname(dirname(real(binary)))
+/** The folder a program's whole install lives in: Node's prefix, from its binary (on Windows, node.exe's own folder). */
+export const installOf = (binary, platform = process.platform) => (platform === "win32" ? dirname(real(binary)) : dirname(dirname(real(binary))))

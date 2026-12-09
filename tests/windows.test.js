@@ -14,12 +14,16 @@ import { freshHome, readText, ROOT } from "./helpers.js"
 // run on every system by simulating win32, so they're checked even where CI
 // has no Windows machine. Windows itself runs scripts/smoke.js in CI.
 
-test("WIN-01: the Editing Studio stays off on Windows (and Linux, and Intel Macs) whatever the default", () => {
+test("WIN-01: the Editing Studio is opt-in on Windows x64 and stays off on Windows on Arm, Linux and Intel Macs", () => {
   for (const platform of ["win32-x64", "win32-arm64", "linux-x64", "linux-arm64", "darwin-x64"]) {
     const env = { KRIYA_EDIT: "off" }
     assert.equal(editDefault(env, platform), false, platform)
     assert.equal(env.KRIYA_EDIT, "off", platform)
-    assert.equal(editSupported(platform), false, platform)
+    // Nothing turns it on by default before the owner's sign-off on a real PC
+    const unset = {}
+    assert.equal(editDefault(unset, platform), false, platform)
+    assert.equal(unset.KRIYA_EDIT, undefined, platform)
+    assert.equal(editSupported(platform), platform === "win32-x64", platform)
   }
   // The row exists only with the switch on, and only in the Web UI
   const dump = readText(join(ROOT, "expected", "kriya.dump.yml"))

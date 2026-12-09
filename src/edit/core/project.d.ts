@@ -24,7 +24,7 @@ export type Effect =
   | { type: "reframe"; mode: "subject" | "fixed"; x?: number; y?: number }
   | { type: "zoom"; scale: number; ease?: string; x?: number; y?: number } // x, y: focus in thousandths of the framed picture (ED11); ease "smooth" animates
   | { type: "matte"; model?: string }
-  | { type: "grade"; lift?: number; gamma?: number; gain?: number; saturation?: number; ev?: number; match?: string }
+  | { type: "grade"; lift?: number; gamma?: number; gain?: number; saturation?: number; ev?: number; match?: string; temperature?: number; vibrance?: number; vignette?: number; correct?: { ev?: number; temperature?: number; saturation?: number; gain?: number } }
   | { type: "lut"; asset: string }
   | { type: "stabilize"; strength?: number }
   | { type: "fade"; in?: Flicks; out?: Flicks }

@@ -56,7 +56,7 @@ export function codeStamp(root = SRC) {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const path = join(dir, entry.name)
       if (entry.isDirectory()) walk(path)
-      else if (/\.(js|swift)$/.test(entry.name)) {
+      else if (/\.(js|swift|ps1|cs)$/.test(entry.name)) {
         const { size, mtimeMs } = statSync(path)
         hash.update(`${path.slice(root.length)}:${size}:${mtimeMs}\n`)
       }

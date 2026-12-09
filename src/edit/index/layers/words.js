@@ -6,12 +6,14 @@
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 
+import { venvPython } from "../../runtime/setup.js"
 import { decimalFlicks } from "./meta.js"
 
 export const WORDS_VERSION = "l2-1"
 export const MODEL = "whisper-large-v3-turbo"
 
-// Prints one JSON line per word; times as fixed decimals, so no float crosses into Node
+// Prints one JSON line per word; times as fixed decimals, so no float crosses into Node. Every path (audio,
+// model) arrives in argv, never inside this text, so a Windows path's backslashes are never Python escapes
 const SCRIPT = `
 import json, sys
 audio, engine, model, language = sys.argv[1:5]
@@ -40,8 +42,11 @@ export const speechArgs = (source, output) => ["-hide_banner", "-nostdin", "-log
  */
 export function recogniser(runtime, platform = `${process.platform}-${process.arch}`) {
   if (!runtime) return { missing: "Speech-to-text needs the Media Runtime. Run kriya edit setup." }
-  const python = join(runtime.dir, "python", "bin", "python")
-  const model = join(runtime.dir, "models", MODEL)
+  // EQ-23: faster-whisper's Windows wheels carry NVIDIA's cuDNN and Intel's OpenMP runtime, outside the licence table
+  if (platform.startsWith("win32") && !runtime.manifest?.platforms?.[platform]?.python) return { missing: "Speech-to-text on Windows isn't in the Media Runtime yet: its engine waits for a licence decision. Everything else edits as usual." }
+  const python = venvPython(join(runtime.dir, "python"), platform.split("-")[0])
+  // Placed by hand into models/, or installed as the speech pack (EB-11)
+  const model = [join(runtime.dir, "models", MODEL), join(runtime.dir, "packs", "pack-speech", MODEL)].find((dir) => existsSync(join(dir, "weights.safetensors"))) ?? join(runtime.dir, "models", MODEL)
   if (!existsSync(python)) return { missing: "The Media Runtime has no Python environment. Run kriya edit setup again." }
   if (!existsSync(model)) return { missing: "The speech model isn't installed with this Media Runtime yet." }
   return { python, model, engine: platform === "darwin-arm64" ? "mlx" : "faster" }

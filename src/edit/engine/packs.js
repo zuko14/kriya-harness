@@ -42,6 +42,16 @@ export const PACKS = {
     artifacts: ["depth-anything-v2-small"],
     licences: [{ item: "Depth Anything V2 Small", licence: "Apache-2.0" }],
   },
+  // EB-11: the speech model, so a fresh install transcribes with no model placed by hand. `kriya edit setup`
+  // adds it after the core whenever the signed manifest offers it (runtime/complete.js)
+  "pack-speech": {
+    title: "Speech",
+    does: "speech-to-text: Whisper large-v3-turbo, so the transcript and dictation work",
+    ops: [],
+    filters: [],
+    artifacts: ["whisper-large-v3-turbo"],
+    licences: [{ item: "Whisper large-v3-turbo", licence: "MIT" }],
+  },
   // TP7 (EDD-67): fonts for the type kit and every Indian script; no operation needs it, since
   // a tile without it keeps the system stacks with a note (audit §6 rule 7)
   "pack-fonts": {

@@ -69,6 +69,7 @@ const CASES = {
   grade: { op: { clip: "c1", gamma: 1.1 }, done: (p) => assert.equal(effect(p, "c1", "grade").gamma, 1.1), bad: [{ clip: "c1" }, "needs_a_value"] },
   match_color: { op: { clip: "c1", reference: "c2" }, done: (p) => assert.equal(effect(p, "c1", "grade").match, "c2"), bad: [{ clip: "c1", reference: "nope" }, "unknown_clip"] },
   apply_lut: { op: { clip: "c1", asset: "lut1" }, done: (p) => assert.equal(effect(p, "c1", "lut").asset, "lut1"), bad: [{ clip: "c1", asset: "a2" }, "wrong_asset_kind"] },
+  auto_correct: { op: { clip: "c1", ev: 0.4, temperature: 7200 }, done: (p) => assert.deepEqual(effect(p, "c1", "grade").correct, { ev: 0.4, temperature: 7200 }), bad: [{ clip: "c1", temperature: 20000 }, "bad_value"] },
   fix_exposure: { op: { clip: "c1", ev: 0.5 }, done: (p) => assert.equal(effect(p, "c1", "grade").ev, 0.5), bad: [{ clip: "c1", ev: "up" }, "bad_field"] },
   set_format: { op: { width: 1920, height: 1080, fps: { n: 24000, d: 1001 } }, done: (p) => assert.equal(p.canvas.width, 1920), bad: [{ width: 1921 }, "bad_format"] },
   add_deliverable: { op: { preset: "reel", size: { width: 1080, height: 1920 }, fps: { n: 30, d: 1 }, codec: "h264", audio: "aac", loudness: { lufs: -14, tp: -1 }, burnCaptions: true }, done: (p) => assert.equal(p.deliverables[0].preset, "reel"), bad: [{ preset: "reel" }, "bad_field"] },
@@ -90,7 +91,7 @@ const CASES = {
 
 test("ET-OPS-01: the case table covers every operation in EDIT_ENGINE §4", () => {
   assert.deepEqual(Object.keys(CASES).sort(), [...OPERATIONS].sort())
-  assert.equal(OPERATIONS.length, 40) // 37 edits, text_behind from ED8, cold_open and speed_ramp (2026-11-09)
+  assert.equal(OPERATIONS.length, 41) // 37 edits, text_behind from ED8, cold_open and speed_ramp (2026-11-09), auto_correct (2026-12-09)
 })
 
 for (const [name, { op, done, bad }] of Object.entries(CASES)) {

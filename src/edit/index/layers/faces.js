@@ -1,6 +1,6 @@
 // L8 Faces: boxes sampled once a second and linked into tracks by centroid, for the
-// layout's safe zones. macOS uses Vision through a small helper compiled once; other
-// systems wait for the runtime's MediaPipe or YuNet, and the layer says so.
+// layout's safe zones. macOS uses Vision through a small helper compiled once; Windows
+// its own face detector (faces.ps1); other systems say so.
 // Eye and chin lines and gaze come with landmarks, later.
 
 import { createHash } from "node:crypto"
@@ -8,15 +8,24 @@ import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
+import { powershellHelper } from "../../engine/windows.js"
+
 export const FACES_VERSION = "l8-1"
 export const MIN_CONFIDENCE = 0.5
 const FLICKS = 705_600_000
 const HELPER = join(dirname(fileURLToPath(import.meta.url)), "faces.swift")
+const WINDOWS_HELPER = join(dirname(fileURLToPath(import.meta.url)), "faces.ps1")
 
 export const frameArgs = (source, folder) => ["-hide_banner", "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file,pipe", "-i", source, "-an", "-sn", "-dn", "-vf", "fps=1,scale=640:-2", "-q:v", "4", "-y", join(folder, "f%06d.jpg")]
 
-/** The compiled helper's path, building it on first use. @returns {Promise<{ path?: string, missing?: string }>} */
+/** The helper to call (`run(path, [...args, folder])`), building it on first use. @returns {Promise<{ path?: string, args?: string[], missing?: string }>} */
 export async function faceHelper(binDir, run, platform = process.platform) {
+  if (platform === "win32") {
+    const helper = await powershellHelper(WINDOWS_HELPER, binDir, run, { missing: "Face tracking needs Windows' own face detector, which didn't answer" })
+    if (helper.missing) return helper
+    if (!helper.check.faces) return { missing: "Windows has no face detector on this PC, so faces aren't tracked." }
+    return { path: helper.path, args: helper.args }
+  }
   if (platform !== "darwin") return { missing: "Face tracking on this system needs the Media Runtime's face model, which isn't in it yet." }
   const source = readFileSync(HELPER)
   const path = join(binDir, `faces-${createHash("sha256").update(source).digest("hex").slice(0, 12)}`)

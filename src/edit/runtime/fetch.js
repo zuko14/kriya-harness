@@ -2,6 +2,8 @@
 // Engine can use the rest with no path to the API client (ARCHITECTURE §6).
 
 import { call, KriyaError, unreachable } from "../../api.js"
+import { readFileSync } from "node:fs"
+
 import { openManifest, RuntimeError, TRUSTED_KEYS } from "./manifest.js"
 
 /**
@@ -61,4 +63,26 @@ export async function fetchManifest(device, trusted = TRUSTED_KEYS) {
     if (error instanceof KriyaError && error.status === 404) throw new RuntimeError("Editing isn't available on your Kriya yet.")
     throw error
   }
+}
+
+/** The manifest shipped in this package: signed offline with the same pinned key and verified like Kriya's, so it installs without an account */
+export function bundledManifest(trusted = TRUSTED_KEYS) {
+  return openManifest(JSON.parse(readFileSync(new URL("./manifest.signed.json", import.meta.url), "utf8")), trusted)
+}
+
+/**
+ * Kriya's manifest when this computer is signed in and Kriya answers (it may be newer); the bundled one when
+ * signed out or Kriya can't be reached. A Kriya that answers and refuses (editing off: 404, 401) is never
+ * worked around (track E rule 2, ES-03), and a manifest that fails its signature is refused, never replaced.
+ */
+export async function runtimeManifest(device, { trusted = TRUSTED_KEYS, say = () => {}, fetchImpl = fetchManifest } = {}) {
+  if (device) {
+    try {
+      return await fetchImpl(device, trusted)
+    } catch (error) {
+      if (!unreachable(error)) throw error
+      say(`Kriya can't send it right now (${error.message}), so it comes from the signed manifest in this package.`)
+    }
+  }
+  return bundledManifest(trusted)
 }

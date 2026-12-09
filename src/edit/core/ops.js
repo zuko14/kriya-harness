@@ -559,6 +559,26 @@ const OPS = {
       setEffect(writable(s, op.clip), { type: "lut", asset: assetOf(s, op.asset, ["lut"]).id })
     },
   },
+  // The primary correction (Auto colour): replaced whole each time, so running it again never compounds,
+  // and kept apart from the look's values, so a look never undoes it and it never undoes a look. clear removes it
+  auto_correct: {
+    fields: { clip: "id", "ev?": "num", "temperature?": "num", "saturation?": "num", "gain?": "num", "clear?": "bool" },
+    run(op, s) {
+      const values = op.clear ? {} : given(op, ["ev", "temperature", "saturation", "gain"])
+      if (values.ev !== undefined && Math.abs(values.ev) > 2) refuse("bad_value", "ev is between -2 and 2")
+      if (values.temperature !== undefined && (values.temperature < 3000 || values.temperature > 10000)) refuse("bad_value", "temperature is between 3000 and 10000 kelvin")
+      if (values.saturation !== undefined && (values.saturation < 0.5 || values.saturation > 1.6)) refuse("bad_value", "saturation is between 0.5 and 1.6")
+      if (values.gain !== undefined && (values.gain < 0.7 || values.gain > 1.4)) refuse("bad_value", "gain is between 0.7 and 1.4")
+      const clip = writable(s, op.clip)
+      const i = clip.effects.findIndex((e) => e.type === "grade")
+      const { correct: _, ...grade } = i >= 0 ? clip.effects[i] : { type: "grade" }
+      const next = Object.keys(values).length ? { ...grade, correct: values } : grade
+      if (Object.keys(next).length === 1) {
+        if (i >= 0) clip.effects.splice(i, 1)
+      } else if (i >= 0) clip.effects[i] = next
+      else clip.effects.push(next)
+    },
+  },
   fix_exposure: {
     fields: { clip: "id", ev: "num" },
     run(op, s) {

@@ -14,7 +14,9 @@ export function gatewaySend({ device = readDevice, timeoutMs = 120_000, local = 
     const limit = AbortSignal.timeout(timeoutMs)
     const both = signal ? AbortSignal.any([signal, limit]) : limit
     const signedIn = device()
-    if (signedIn && !local.isDown()) {
+    // The person chose their own model in the Studio's Director picker: their key, their spend, even with Kriya up
+    const ownFirst = local.prefersOwn?.() === true && (await local.routes()).balanced
+    if (signedIn && !local.isDown() && !ownFirst) {
       try {
         return await call(signedIn.url, "POST", "/chat/completions", { token: signedIn.token, body: { ...body, stream: false }, signal: both })
       } catch (error) {

@@ -6,9 +6,54 @@
 // worked around: those callers fail closed as before. Keys stay in the Edit Host's memory
 // and go only to their own provider, never to Kriya, a log or the Studio.
 
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+
 import { KriyaError } from "../../api.js"
 import { findLocalModel } from "../../local-model.js"
 import { ownFile, PROVIDERS, providerUrl, readOwn } from "../../own-models.js"
+import { kriyaHome } from "../../paths.js"
+
+/*
+ * The Director's own choice (the Studio's "Director" picker), kept apart from the harness's
+ * orchestration so choosing here never changes how Kriya Harness codes: which of the person's
+ * models plans (head) and which does the small steps (worker), and how much intelligence to spend.
+ *   fast:     the worker answers every step; cheapest, quickest
+ *   balanced: the head plans and repairs, the worker does the small steps (the default)
+ *   max:      the head answers every step and is asked to reason harder; frontier cuts, frontier spend
+ * own: the person's model answers even while Kriya is connected (their key, their spend).
+ * No key is ever in this file: only model ids from own-models.json, or "local".
+ */
+export const LEVELS = ["fast", "balanced", "max"]
+export const choiceFile = (home = kriyaHome()) => join(home, "edit", "director.json")
+const DEFAULT_CHOICE = Object.freeze({ head: null, worker: null, level: "balanced", own: false })
+
+/** The Director's choice as stored, anything malformed read as the default */
+export function readChoice(file = choiceFile()) {
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8"))
+    const id = (v) => (typeof v === "string" && /^(?:own-\d{1,3}|local)$/.test(v) ? v : null)
+    return { head: id(raw.head), worker: id(raw.worker), level: LEVELS.includes(raw.level) ? raw.level : "balanced", own: raw.own === true }
+  } catch {
+    return { ...DEFAULT_CHOICE }
+  }
+}
+
+/** Saves the choice after checking each model is one of the person's (or the local server) */
+export function saveChoice(next, { file = choiceFile(), own = ownFile() } = {}) {
+  const models = readOwn(own).models
+  const ok = (v) => v === null || v === undefined || v === "local" || models.some((m) => m.id === v)
+  if (!ok(next?.head) || !ok(next?.worker)) throw new KriyaError(400, "bad_choice", "Choose the Director's models from the list.")
+  if (next?.head === "local") throw new KriyaError(400, "bad_choice", "The local model is the worker; the head plans the cut, so choose a stronger model for it.")
+  if (next?.level !== undefined && !LEVELS.includes(next.level)) throw new KriyaError(400, "bad_choice", "Intelligence is fast, balanced or max.")
+  const was = readChoice(file)
+  const value = { head: next?.head === undefined ? was.head : next.head ?? null, worker: next?.worker === undefined ? was.worker : next.worker ?? null, level: next?.level ?? was.level, own: next?.own === undefined ? was.own : next.own === true }
+  mkdirSync(dirname(file), { recursive: true })
+  const temp = `${file}.${process.pid}.tmp`
+  writeFileSync(temp, JSON.stringify(value), { mode: 0o600 })
+  renameSync(temp, file)
+  return value
+}
 
 /** The tier aliases the Director sends (src/launch.js START_TIERS) */
 export const EDIT_TIERS = ["balanced", "budget", "escalation"]
@@ -41,7 +86,8 @@ function shaped(body, v) {
 /** Whether the next shape differs from this one for this body (else another try changes nothing) */
 const shapeMatters = (body, v) => (v === 0 ? "reasoning" in body || Boolean(body.response_format) : Boolean(body.response_format))
 
-export function localModels({ file, find = findLocalModel, env = process.env, fetchImpl = fetch, now = Date.now } = {}) {
+// The choice lives beside the own-models file it names models from (~/.kriya/edit/director.json)
+export function localModels({ file, choice = file ? join(dirname(file), "edit", "director.json") : choiceFile(), find = findLocalModel, env = process.env, fetchImpl = fetch, now = Date.now } = {}) {
   let probe = null
   let downAt = -Infinity
   const shapes = new Map()
@@ -74,9 +120,13 @@ export function localModels({ file, find = findLocalModel, env = process.env, fe
     const found = await local()
     const loc = found ? { url: found.url, model: found.model, provider: "local", name: `Local · ${found.model}`.slice(0, 80) } : null
     const pick = (id) => (id === "local" ? loc : own(id))
-    const head = (s.orchestra && pick(s.orchestra.head)) || own(s.models[0]?.id) || loc
+    // The Studio's own choice first, then the harness's orchestration, then the first model
+    const chosen = readChoice(choice)
+    const head = (chosen.head && pick(chosen.head)) || (s.orchestra && pick(s.orchestra.head)) || own(s.models[0]?.id) || loc
     if (!head) return {}
-    const worker = (s.orchestra && pick(s.orchestra.worker)) || loc || head
+    const worker = (chosen.worker && pick(chosen.worker)) || (s.orchestra && pick(s.orchestra.worker)) || loc || head
+    if (chosen.level === "fast") return { balanced: worker, escalation: head, budget: worker }
+    if (chosen.level === "max") return { balanced: head, escalation: head, budget: head }
     return { balanced: head, escalation: head, budget: worker }
   }
 
@@ -84,6 +134,10 @@ export function localModels({ file, find = findLocalModel, env = process.env, fe
     routes,
     /** Kriya didn't answer: for DOWN_MS, calls go straight to the person's models instead of waiting on it again */
     markDown: () => (downAt = now()),
+    /** The person chose their own model over Kriya's, and has one */
+    prefersOwn: () => readChoice(choice).own,
+    /** Where the Studio's choice is kept */
+    choiceFile: choice,
     isDown: () => now() - downAt < DOWN_MS,
     /**
      * One Director call (an OpenAI-compatible chat completion, as Kriya's gateway takes it) on the
@@ -93,6 +147,8 @@ export function localModels({ file, find = findLocalModel, env = process.env, fe
       const table = await routes()
       const route = table[body?.model] ?? table.balanced
       if (!route) throw new KriyaError(503, "no_model", NO_MODEL)
+      // Max intelligence: the model is asked to reason harder, where the call didn't say (a provider that refuses it drops it below)
+      if (readChoice(choice).level === "max" && route.provider !== "local" && body && !("reasoning" in body)) body = { ...body, reasoning: { effort: "high" } }
       // Kriya's gateway takes `reasoning` and json_schema formats; a provider may refuse either (400/422, nothing
       // generated, nothing charged), so each is let go in turn, and what this model took is remembered
       const key = `${route.url} ${route.model}`
@@ -134,11 +190,13 @@ export function localModels({ file, find = findLocalModel, env = process.env, fe
     },
     /** What the Studio says about where the Director runs (no key, no address) */
     async status(signedIn) {
-      if (signedIn && now() - downAt >= DOWN_MS) return { mode: "kriya" }
-      const reason = signedIn ? "server_unreachable" : "signed_out"
-      const head = (await routes()).balanced
+      const preferred = readChoice(choice).own
+      const table = await routes()
+      if (signedIn && now() - downAt >= DOWN_MS && !(preferred && table.balanced)) return { mode: "kriya" }
+      const reason = signedIn ? (preferred && now() - downAt >= DOWN_MS ? "chosen" : "server_unreachable") : "signed_out"
+      const head = table.balanced
       if (!head) return { mode: "none", reason, message: NO_MODEL }
-      return { mode: head.provider === "local" ? "local" : "own", reason, label: head.name, cloudOnly: CLOUD_ONLY }
+      return { mode: head.provider === "local" ? "local" : "own", reason, label: head.name, level: readChoice(choice).level, ...(table.budget && table.budget !== head ? { worker: table.budget.name } : {}), cloudOnly: CLOUD_ONLY }
     },
   }
 }

@@ -125,7 +125,7 @@ test("ET-ASM-03: a label is the person's only; a model-authored or code-authored
   const bare = apply(labelled, [{ op: "describe_asset", asset: "a1", label: "" }], person).project
   assert.equal(serialize(bare), serialize(project))
   // Neither operation joins the Director's list or the console's schema (audit §6 rule 1)
-  assert.equal(OPERATIONS.length, 40)
+  assert.equal(OPERATIONS.length, 41)
   for (const name of ["describe_asset", "set_assembly"]) {
     assert.equal(OPERATIONS.includes(name), false)
     assert.equal(CONSOLE_OPS.includes(name), false)

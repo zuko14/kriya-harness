@@ -19,6 +19,8 @@ import { styleBriefCard } from "./style-brief.js"
 import { variationsWall } from "./openings.js"
 import { createTabs } from "./tabs.js"
 import { createTimeline } from "./timeline.js"
+import { createColourPanel } from "./colour.js"
+import { createDirectorPicker } from "./director-pick.js"
 import { createTranscript } from "./transcript.js"
 import { answerOnBrief, FIELD_LABELS, understoodLine, valueText } from "./intent.js"
 
@@ -323,7 +325,21 @@ async function workspace(id) {
     if (!asset || asset.offline || asset.kind !== "video" || !asset.facts?.duration) return null
     return { url: `/tiles/${asset.media}?kind=thumbs`, every: Math.max(1, Math.ceil(asset.facts.duration / 705_600_000 / 100)) }
   }
-  const timeline = createTimeline({ root: timelineEl, onSeek: (t) => (showProgram(), monitor.seek(t)), ...(liveOn ? { onTrim: trimClip, rich: { thumbs: sheetOf } } : {}) })
+  // The Colour strip (Edit): the selected clip's grade by hand, and Auto colour measured from the footage
+  const colour = createColourPanel({
+    change: (ops) => change(ops),
+    gradeOf: (clipId) => project.sequences.find((q) => q.id === project.active)?.clips.find((c) => c.id === clipId)?.effects.find((e) => e.type === "grade") ?? null,
+    auto: async (body) => {
+      try {
+        const result = await api("POST", `/projects/${id}/auto-colour`, body)
+        say.textContent = result.diagnostics?.[0]?.message ?? result.notes?.[0] ?? (result.corrected ? `Colour corrected on ${result.corrected} clip${result.corrected === 1 ? "" : "s"}, from measurements of your footage. Cmd+Z undoes it.` : "Every clip already measures right; nothing needed correcting.")
+      } catch (error) {
+        say.textContent = error.message
+      }
+      await reload()
+    },
+  })
+  const timeline = createTimeline({ root: timelineEl, onSelect: (clipId) => colour.select(clipId), onSeek: (t) => (showProgram(), monitor.seek(t)), ...(liveOn ? { onTrim: trimClip, rich: { thumbs: sheetOf } } : {}) })
   // An edge dragged on the timeline (TP3): one trim, so Cmd+Z undoes it. The source time follows
   // the piece at that edge, moving out past the cut as well as in
   function trimClip({ clip, edge, at }) {
@@ -395,6 +411,7 @@ async function workspace(id) {
       return at === null || at === undefined ? [] : [{ at, name: m.name }]
     })
     timeline.load(timelineData, { duration: total, fps: fps(), marks, pins })
+    colour.select(timeline.selected ?? null)
     if (liveOn) timeline.setSnaps(trimSnaps())
     if (liveOn) (timeline.setPreview(livePlan), lookCards?.refresh())
     strip.load({ picture: timelineData.picture }, { duration: total, fps: fps(), marks })
@@ -755,7 +772,9 @@ async function workspace(id) {
   const setupBox = h("section", { class: "panel setup", "aria-label": "Speech-to-text setup", hidden: true }, h("h2", {}, "Speech-to-text"), setupLine, setupBar, setupButton)
   // Standalone Mode (the Host's /runtime `director`): where the Director runs when Kriya isn't connected
   const modelLine = h("p", { class: "note", role: "status" })
-  const WHY = { signed_out: "You're not signed in to Kriya", server_unreachable: "Kriya isn't reachable right now" }
+  const WHY = { signed_out: "You're not signed in to Kriya", server_unreachable: "Kriya isn't reachable right now", chosen: "You chose your own model" }
+  // The Director picker: which model directs, and how much intelligence it spends
+  const directorPick = createDirectorPicker({ onChange: () => api("GET", "/runtime").then(showRuntime).catch(() => {}) })
   function showDirector(d) {
     if (!d || d.mode === "kriya") return (modelLine.textContent = "")
     modelLine.textContent = d.mode === "none" ? d.message : `${WHY[d.reason] ?? WHY.signed_out}, so the Director runs on ${d.label}. ${d.cloudOnly ?? ""}`.trim()
@@ -948,6 +967,7 @@ async function workspace(id) {
       settings.grade && settings.grade !== "natural" ? `${settings.grade} look` : "natural colour",
       settings.music && settings.music !== "none" ? `${settings.music} music` : "no music",
       settings.cleanVoice ? "background noise out of the voice" : null,
+      settings.autoColour ? "colour corrected from measurements" : null,
       settings.coldOpen ? `cold open on "${wordText(settings.coldOpen.from)} … ${wordText(settings.coldOpen.to)}"${settings.coldOpen.mono === false ? "" : " in black and white"}` : null,
       settings.hook ? "a hook line first" : null,
       settings.cutSound && settings.cutSound !== "none" ? `a ${settings.cutSound} on each cut` : null,
@@ -1500,6 +1520,9 @@ async function workspace(id) {
   const makeAngles = extra("make-angles", "Angles (wide and tight)")
   const makeBroll = extra("make-broll", "B-roll from my clips")
   const makeTitles = extra("make-titles", "Title cards")
+  // Auto colour on by default: each file's exposure and white balance measured and corrected under the look
+  const makeColour = extra("make-colour", "Correct colour automatically")
+  makeColour.box.checked = true
   let musicChoice = ""
   makeMusic.addEventListener("change", () => (musicChoice = makeMusic.value))
   // Templates: a starting point for the selects below them, each still yours to change
@@ -1547,6 +1570,7 @@ async function workspace(id) {
     ...(makeAngles.box.checked ? { angles: true } : {}),
     ...(makeBroll.box.checked ? { broll: "own" } : {}),
     ...(makeTitles.box.checked ? { titles: true } : {}),
+    ...(makeColour.box.checked ? { autoColour: true } : {}),
     ...typeKitNow(),
     ...styleNow(),
     // TP8: the opening the person picked on the Variations wall, as the make's hook
@@ -1557,7 +1581,7 @@ async function workspace(id) {
   async function make(extra, { exact = false, plan = null } = {}) {
     try {
       const refs = briefNow().references
-      const job = await api("POST", `/projects/${id}/make`, { brief: exact ? { ...extra, ...(refs ? { references: refs } : {}), ...styleNow() } : { ...briefNow(extra), ...(assemblyOn && partsOf(project).length ? { assembly: { version: 1, parts: partsOf(project) } } : {}) }, ...(plan ? { plan: { say: plan.say, steps: plan.steps, settings: plan.settings } } : {}) })
+      const job = await api("POST", `/projects/${id}/make`, { brief: exact ? { ...extra, ...(refs ? { references: refs } : {}), ...styleNow(), ...(makeColour.box.checked ? { autoColour: true } : {}) } : { ...briefNow(extra), ...(assemblyOn && partsOf(project).length ? { assembly: { version: 1, parts: partsOf(project) } } : {}) }, ...(plan ? { plan: { say: plan.say, steps: plan.steps, settings: plan.settings } } : {}) })
       makeJob = job.id
       jobsNow.set(job.id, job)
       if (liveOn) (buildStrip.reset(), (stripUsed = true), takeEarly())
@@ -1717,7 +1741,7 @@ async function workspace(id) {
       briefPair(h("div", {}, h("label", { for: "make-captions", class: "sr-only" }, "Captions"), makeCaptions), h("div", {}, h("label", { for: "make-grade", class: "sr-only" }, "Colour look"), makeGrade)),
       briefPair(h("div", {}, h("label", { for: "make-music", class: "sr-only" }, "Music"), makeMusic), h("div", {}, h("label", { for: "make-voice", class: "sr-only" }, "Voice"), makeVoice)),
     ),
-    briefGroup("Extras", h("div", { class: "extras toggles", role: "group", "aria-label": "Extras" }, makeAngles.el, makeBroll.el, makeTitles.el)),
+    briefGroup("Extras", h("div", { class: "extras toggles", role: "group", "aria-label": "Extras" }, makeColour.el, makeAngles.el, makeBroll.el, makeTitles.el)),
     ...(typeKit
       ? [
           briefGroup(
@@ -1950,7 +1974,7 @@ async function workspace(id) {
     { class: "workspace" },
     topBar(h("span", { class: "project-name" }, project.name), modeButtons),
     // Above every mode: setup and its progress shouldn't depend on which panel is showing
-    h("div", { class: "banner" }, say, modelLine, setupBox),
+    h("div", { class: "banner" }, say, h("div", { class: "director-row" }, modelLine, directorPick.el), setupBox),
     h(
       "div",
       { class: "grid" },
@@ -1974,7 +1998,7 @@ async function workspace(id) {
       h("section", { class: "area-transcript panel", "aria-label": "Transcript" }, h("h2", {}, "Transcript"), h("p", { class: "note small hint" }, "Click a word to jump there. Double-click (or F2) to fix a misheard word."), transcriptEl),
       storyEl,
       h("div", { class: "area-strip" }, stripEl),
-      h("section", { class: "area-timeline panel", "aria-label": "Timeline" }, timelineEl),
+      h("section", { class: "area-timeline panel", "aria-label": "Timeline" }, colour.el, timelineEl),
       h("div", { class: "area-finish" }, finishEl),
       finalEl,
     ),

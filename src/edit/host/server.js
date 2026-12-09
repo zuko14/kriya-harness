@@ -22,7 +22,8 @@ import { regionOf } from "../core/effects.js"
 import { EngineFailure } from "../engine/tool.js"
 import { activeRuntime } from "../runtime/setup.js"
 import { readDevice } from "../../store.js"
-import { sharedLocal } from "../director/local.js"
+import { LEVELS, readChoice, saveChoice, sharedLocal } from "../director/local.js"
+import { addModel, listProviderModels, OwnModelsError, publicView, saveKey } from "../../own-models.js"
 import { recogniser } from "../index/layers/words.js"
 import { assemblyProblems, isAssembly } from "../director/assembly.js"
 import { FORMATS, GRADES } from "../recipes/reel.js"
@@ -182,7 +183,6 @@ const statusOf = (error) => ({ outside_project: 403, missing_file: 404, exists: 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 // The Media Runtime comes from Kriya; without it, what still works and the two ways to get speech-to-text
-export const OFFLINE_SETUP = "Kriya isn't connected, so it can't send the Media Runtime. Cutting, captions and export already work with this computer's FFmpeg. For speech-to-text, run kriya edit setup --manifest <file> with a signed manifest, or kriya login."
 
 export function createHandler({ home, ipcToken = null, roots, projects, jobs, tavi, tools, tokenTtlMs, port, onActivity, onStop, onLive = () => {}, sse, log, pid, stamp = null, busy = () => 0, director = () => sharedLocal().status(readDevice()) }) {
   const tokens = new Map() // sha256 of a launch token → { expires, back }
@@ -225,28 +225,20 @@ export function createHandler({ home, ipcToken = null, roots, projects, jobs, ta
   }
   function startSetup() {
     if (setup && !setup.finished) return runtimeView()
-    setup = { step: null, done: null, total: null, line: "Asking Kriya for the Media Runtime", error: null, finished: false }
+    setup = { step: null, done: null, total: null, line: "Getting the Media Runtime", error: null, finished: false }
     const tell = () => {
       for (const res of sse) res.write(`event: setup\ndata: ${JSON.stringify(setup)}\n\n`)
     }
     let told = 0
     const run = async () => {
-      const [{ unreachable }, { fetchManifest }, { install }] = await Promise.all([import("../../api.js"), import("../runtime/fetch.js"), import("../runtime/setup.js")])
-      const device = readDevice()
-      if (!device) throw new Error(OFFLINE_SETUP)
+      const [{ runtimeManifest }, { installAll }] = await Promise.all([import("../runtime/fetch.js"), import("../runtime/complete.js")])
       const say = (line) => ((setup.line = line), tell())
       const progress = (at) => {
         Object.assign(setup, at)
         if (Date.now() - told > 250 || at.done === at.total) ((told = Date.now()), tell())
       }
-      let manifest
-      try {
-        manifest = await fetchManifest(device)
-      } catch (error) {
-        if (unreachable(error)) throw new Error(OFFLINE_SETUP)
-        throw error
-      }
-      await install(manifest, { home, say, progress })
+      // Without Kriya (not signed in, or down), the signed manifest in this package
+      await installAll(await runtimeManifest(readDevice(), { say }), { home, say, progress })
     }
     onActivity(1)
     run().then(
@@ -365,6 +357,43 @@ export function createHandler({ home, ipcToken = null, roots, projects, jobs, ta
     // Where the Director runs now (Kriya, the person's own model, a local one, or none), for the Studio's banner
     if (parts[0] === "runtime" && parts.length === 1 && method === "GET") return say(200, { ...runtimeView(), director: await director().catch(() => null) })
     if (parts[0] === "runtime" && parts[1] === "setup" && parts.length === 2 && method === "POST") return say(202, startSetup())
+    // The Director picker: which of the person's models plans the cut and does the small steps, and how much
+    // intelligence to spend. Names and ids only: a key never leaves own-models.json for the Studio
+    if (parts[0] === "director") {
+      const local = sharedLocal()
+      const view = async () => {
+        const own = publicView()
+        return { choice: readChoice(local.choiceFile), levels: LEVELS, models: own.models.map(({ id, name }) => ({ id, name })), providers: own.providers.filter((p) => p.saved).map(({ id, name }) => ({ id, name })), keys: own.providers.filter((p) => p.id !== "custom").map(({ id, name, keysUrl, saved, last4 }) => ({ id, name, keysUrl, saved, ...(last4 ? { last4 } : {}) })), status: await director().catch(() => null) }
+      }
+      try {
+        if (parts.length === 1 && method === "GET") return say(200, await view())
+        if (parts.length === 1 && method === "PUT") {
+          const { head, worker, level, own } = await readJson(req)
+          saveChoice({ head, worker, level, own: own === undefined ? undefined : own === true }, { file: local.choiceFile })
+          return say(200, await view())
+        }
+        // Add a model of a provider whose key is saved (OpenRouter's frontier models, for one), by its id
+        if (parts[1] === "models" && parts.length === 2 && method === "POST") {
+          const { provider, model } = await readJson(req)
+          if (typeof provider !== "string" || typeof model !== "string") return refuse(res, 400, "Give a provider and a model id.")
+          const catalog = await listProviderModels(provider).catch(() => [])
+          addModel(provider, model.trim(), catalog.find((m) => m.id === model.trim())?.contextWindow)
+          return say(200, await view())
+        }
+        // A fresh install's first key (as Kriya Harness's Developer tab saves it): in, never back out (the view has last4 only)
+        if (parts[1] === "key" && parts.length === 2 && method === "POST") {
+          const { provider, key } = await readJson(req)
+          if (typeof provider !== "string" || provider === "custom" || typeof key !== "string") return refuse(res, 400, "Give a provider and its API key.")
+          saveKey(provider, key.trim())
+          return say(200, await view())
+        }
+        // What a provider offers, for the picker's suggestions (ids only)
+        if (parts[1] === "catalog" && parts.length === 3 && method === "GET") return say(200, { models: (await listProviderModels(decodeURIComponent(parts[2]))).map((m) => m.id) })
+      } catch (error) {
+        if (error instanceof OwnModelsError || error?.code === "bad_choice") return refuse(res, 400, error.message)
+        throw error
+      }
+    }
     if (parts[0] === "taste" && parts.length === 1 && method === "GET") return say(200, projects.taste.list())
     if (parts[0] === "taste" && parts.length === 3 && method === "POST") {
       const key = decodeURIComponent(parts[1])
@@ -527,6 +556,7 @@ export function createHandler({ home, ipcToken = null, roots, projects, jobs, ta
           if (Object.hasOwn(FORMATS, brief.format)) clean.format = brief.format
           if (Object.hasOwn(GRADES, brief.grade)) clean.grade = brief.grade
           if (brief.cleanVoice === true) clean.cleanVoice = true
+          if (brief.autoColour === true) clean.autoColour = true
           // From the Director's approved plan: checked again in the recipe against the index
           const safeId = (v) => typeof v === "string" && /^[A-Za-z0-9:_-]{1,64}$/.test(v)
           // Each as an id (everything it shows) or { id, aspect }: editing, sound, colour or graphics only
@@ -692,6 +722,13 @@ export function createHandler({ home, ipcToken = null, roots, projects, jobs, ta
       // A reference's classified analysis, measured once and kept
       if (parts[2] === "references" && parts.length === 4 && method === "GET") return say(200, await projects.referenceAnalysis(state, decodeURIComponent(parts[3])))
       if (parts[2] === "export" && parts[3] === "handoff" && parts.length === 4 && method === "POST") return say(200, projects.handoff(state))
+      // Auto colour: measured from the footage, one undoable change (body: { clip?, clear? })
+      if (parts[2] === "auto-colour" && parts.length === 3 && method === "POST") {
+        const { clip, clear } = await readJson(req)
+        if (clip !== undefined && (typeof clip !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(clip))) return refuse(res, 400, "That isn't a clip.")
+        const result = await projects.autoColour(state, { ...(clip ? { clip } : {}), clear: clear === true })
+        return say(result.ok ? 200 : 422, { ...(await projectView(state)), diagnostics: result.diagnostics, corrected: result.corrected, notes: result.notes })
+      }
       if (parts[2] === "index" && parts.length === 3 && method === "GET") {
         const { words, sentences, takes, shots } = state.index
         return say(200, { assets: projects.indexStatus(state), words, sentences, takes, shots })
@@ -766,6 +803,7 @@ export function createHandler({ home, ipcToken = null, roots, projects, jobs, ta
           return onStop()
         }
         if (url.pathname.startsWith("/taste")) return refuse(res, 403, "Only the person can change their rules, in the Studio.")
+        if (url.pathname.startsWith("/director") && req.method !== "GET") return refuse(res, 403, "Only the person chooses the Director's model, in the Studio.")
         return await route(req, res, url)
       }
       if (!fenced(req)) return refuse(res, 403, "Not from here.")

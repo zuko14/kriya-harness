@@ -62,8 +62,16 @@ export const animatedZoom = (zoom) => zoom !== undefined && (zoom.x !== undefine
 
 // A colour match (ED13) is its baked .cube, measured by the Engine; then the person's own values.
 // shortcut: eq only approximates lift, gain and ev; a full lift/gamma/gain grade isn't built
-function gradeSteps({ gamma, saturation, lift, gain, ev, match, temperature, vibrance, vignette }, input) {
-  const steps = match ? [filter("lut3d", { file: input(match.key) })] : []
+export function gradeSteps({ gamma, saturation, lift, gain, ev, match, temperature, vibrance, vignette, correct }, input) {
+  const steps = []
+  // The primary correction first (auto_correct), then the match and the look.
+  // Exposure in stops, as a gamma lift on the encoded picture: mid-grey moves by about ev stops,
+  // black and white stay where they are (an additive brightness would wash the blacks out)
+  const fixed = Object.fromEntries(Object.entries({ gamma: correct?.ev ? (1 / (1 - correct.ev / 2.2)).toFixed(4) : undefined, contrast: correct?.gain, saturation: correct?.saturation }).filter(([, value]) => value !== undefined))
+  if (Object.keys(fixed).length) steps.push(filter("eq", fixed))
+  // White balance after the lift: before it, the luma-only lift brings the cast back into the greys (measured)
+  if (correct?.temperature !== undefined) steps.push(filter("colortemperature", { temperature: Math.round(correct.temperature) }))
+  if (match) steps.push(filter("lut3d", { file: input(match.key) }))
   if (temperature !== undefined) steps.push(filter("colortemperature", { temperature: Math.round(temperature) }))
   const brightness = (lift ?? 0) + (ev ?? 0) / 8
   const options = Object.fromEntries(Object.entries({ gamma, saturation, brightness: brightness || undefined, contrast: gain }).filter(([, value]) => value !== undefined))

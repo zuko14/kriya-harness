@@ -380,7 +380,7 @@ async function main(argv) {
         say(
           editSupported()
             ? "Editing is off. Run kriya edit --edit to open the Editing Studio, or set KRIYA_EDIT=on."
-            : "The Editing Studio runs on macOS on Apple silicon for now; this computer isn't one. Everything else in Kriya Harness works here."
+            : "The Editing Studio runs on macOS on Apple silicon and Windows x64 for now; this computer isn't one. Everything else in Kriya Harness works here."
         )
         return 1
       }

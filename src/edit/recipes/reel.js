@@ -57,6 +57,9 @@ export const FORMATS = {
 }
 
 /** Colour looks as FFmpeg renders them: eq, colortemperature, vibrance and vignette. Data, applied by code. */
+/** auto_correct for each clip whose file the Host measured (brief.correct: asset id → values) */
+export const correctionsFor = (clips, correct) => (correct && typeof correct === "object" ? clips.filter((c) => c.source && correct[c.source.asset]).map((c) => ({ op: "auto_correct", clip: c.id, ...correct[c.source.asset] })) : [])
+
 export const GRADES = {
   vivid: { saturation: 1.15, gain: 1.06, vibrance: 0.35 },
   cinematic: { saturation: 0.9, gain: 1.12, gamma: 0.95, temperature: 7200, vignette: 0.45 },
@@ -331,6 +334,8 @@ export async function planReel({ project, index: fullIndex, asset, ask, brief = 
   // The look on every story clip; a cold open keeps its own black and white
   const look = GRADES[brief.grade] ?? (brief.customGrade && typeof brief.customGrade === "object" ? brief.customGrade : null)
   // TP6: a reference's colour as a measured match (a LUT the Host wrote), in place of a grade, only when this brief carries one
+  // Auto colour (the Host measured each file): a primary correction under any look, on every picture clip
+  const correcting = correctionsFor(clips, brief.correct)
   const grading = brief.lut ? clips.filter((c) => !c.echo).map((c) => ({ op: "apply_lut", clip: c.id, asset: brief.lut })) : look ? clips.filter((c) => !c.echo).map((c) => ({ op: "grade", clip: c.id, ...look })) : []
   // Sound design: an effect on every cut of the story, a riser into it after a cold open.
   // Each is placed by its peak, so the loudest moment lands on the cut
@@ -424,7 +429,7 @@ export async function planReel({ project, index: fullIndex, asset, ask, brief = 
     }
     sound.push(...splitOps(played.filter((p) => storyClips.some((c) => c.id === p.clip)), index.words))
   }
-  const all = [...ops, ...style, ...angles, ...punches, ...framing, ...grading, ...cleaning, ...broll, ...titles, ...scenes.ops, ...graphics.ops, ...captions, ...music, ...sounds, ...ramps, ...joins, ...sound]
+  const all = [...ops, ...style, ...angles, ...punches, ...framing, ...correcting, ...grading, ...cleaning, ...broll, ...titles, ...scenes.ops, ...graphics.ops, ...captions, ...music, ...sounds, ...ramps, ...joins, ...sound]
   step = apply(project, all, { index, author: "agent" })
   if (!step.applied) throw new Error(`The reel was refused: ${step.diagnostics[0].message}`)
   // TP6: a reference's grain, corners and bars over the whole film, only when this brief carries them (EH-59)

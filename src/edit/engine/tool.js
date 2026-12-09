@@ -3,16 +3,18 @@
 
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
-import { basename } from "node:path"
+import { basename, isAbsolute } from "node:path"
 
 import { childEnv } from "../runtime/setup.js"
+import { mediaGrants, runnerArgs, verifiedRunner, whichExe } from "./windows.js"
 
 const TAIL = 4000
 
 // ES-03: FFmpeg and FFprobe get no network at all where the OS can say so: macOS's sandbox-exec, and
 // (TP11) Linux's bubblewrap with a network namespace of its own. On Linux a media tool never runs without
-// it. Windows has no runner yet (EQ-11): there the protocol whitelist is the only barrier, as before, and
-// nothing calls that confined
+// it. On Windows (EQ-11) it runs inside Kriya's AppContainer runner, with no network capability and only its
+// inputs to read and its outputs' folders to write, once the runner passed its self-test on that PC; before
+// that, never (matching Linux without bubblewrap)
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 const NO_NETWORK = "(version 1)(allow default)(deny network*)"
 const BWRAP_PATHS = ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"]
@@ -22,7 +24,7 @@ const CONFINED = new Set(["ffmpeg", "ffprobe"])
  * The command line that actually runs: a media tool wrapped in the no-network profile.
  * @returns {[string, string[]]} throws no_confinement for a media tool on Linux without bubblewrap
  */
-export function confined(command, args, { platform = process.platform, exists = existsSync } = {}) {
+export function confined(command, args, { platform = process.platform, exists = existsSync, runner = verifiedRunner, which = whichExe } = {}) {
   const name = basename(command).replace(/\.exe$/i, "")
   if (!CONFINED.has(name)) return [command, args]
   if (platform === "darwin") return exists(SANDBOX_EXEC) ? [SANDBOX_EXEC, ["-p", NO_NETWORK, command, ...args]] : [command, args]
@@ -31,6 +33,14 @@ export function confined(command, args, { platform = process.platform, exists = 
     if (!bwrap) throw new EngineFailure("environment", "no_confinement", `${name} runs without network inside bubblewrap on Linux, and it isn't installed. Install the bubblewrap package (bwrap).`)
     // The files where they are (FFmpeg reads the person's footage and writes the cache), the network gone
     return [bwrap, ["--die-with-parent", "--unshare-net", "--bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", command, ...args]]
+  }
+  if (platform === "win32") {
+    const proved = runner()
+    if (!proved) throw new EngineFailure("environment", "no_confinement", `${name} runs with no network inside Kriya's sandbox on Windows, and the sandbox hasn't passed its check on this PC yet. Run kriya edit doctor.`)
+    // The runner starts only an absolute path, after links: the real file of the FFmpeg on PATH
+    const exe = /^[A-Za-z]:\\/.test(command) || isAbsolute(command) ? command : which(name)
+    if (!exe) throw new EngineFailure("environment", "missing_tool", `${command} isn't installed.`)
+    return [proved.path, [...runnerArgs(mediaGrants(name, exe, args), "none"), exe, ...args]]
   }
   return [command, args]
 }

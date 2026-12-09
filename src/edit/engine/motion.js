@@ -5,7 +5,8 @@
 // (EDD-08), no clock, no network, so one definition drives preview and render.
 
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join, win32 } from "node:path"
+import { pathToFileURL } from "node:url"
 
 import { childEnv } from "../runtime/setup.js"
 import { confine, confinement, installOf } from "./confine.js"
@@ -13,6 +14,7 @@ import { installedFonts, withFonts } from "./fonts.js"
 import { buildScene, SCENE_VERSION } from "./scenes.js"
 import { buildGraphic, GRAPHIC_VERSION } from "./graphics.js"
 import { EngineFailure, runTool } from "./tool.js"
+import { confinedChromeEnv, whichExe } from "./windows.js"
 import { CUSTOM_BLOCK, CUSTOM_VERSION, partsProblems } from "./custom.js"
 
 const FLICKS = 705_600_000
@@ -248,8 +250,10 @@ export function motionRuntime(runtime, platform = `${process.platform}-${process
 }
 
 /** The environment for a confined render: built from scratch, telemetry off (EH-43), home in the work folder. */
-export function motionEnv(work, runtime, env = process.env) {
-  return { ...childEnv(undefined, env), HOME: work, TMPDIR: join(work, "tmp"), HYPERFRAMES_NO_TELEMETRY: "1", DO_NOT_TRACK: "1", HYPERFRAMES_HISTORY_ROOT: join(work, "history"), PRODUCER_HEADLESS_SHELL_PATH: runtime.chrome }
+export function motionEnv(work, runtime, env = process.env, platform = process.platform) {
+  // Windows: the profile, app data and temp folders inside the work folder too, as HOME and TMPDIR are elsewhere
+  const base = platform === "win32" ? confinedChromeEnv(work, env) : childEnv(undefined, env, platform)
+  return { ...base, HOME: work, TMPDIR: join(work, "tmp"), HYPERFRAMES_NO_TELEMETRY: "1", DO_NOT_TRACK: "1", HYPERFRAMES_HISTORY_ROOT: join(work, "history"), PRODUCER_HEADLESS_SHELL_PATH: runtime.chrome }
 }
 
 /**
@@ -264,7 +268,7 @@ export async function renderTile({ html, work, output, fps, runtime, run = runTo
   mkdirSync(join(work, "tmp"), { recursive: true })
   mkdirSync(comp, { recursive: true })
   writeFileSync(join(comp, "index.html"), withFonts(html, runtime.fonts))
-  const outDir = output.slice(0, output.lastIndexOf("/"))
+  const outDir = dirname(output)
   const args = [runtime.cli, "render", comp, "--format", "mov", "--prores-profile", "4444", "--fps", `${fps.n}/${fps.d}`, "--workers", "1", "--quiet", "--no-wait", "--no-browser-gpu", "-o", output]
   const { command, args: wrapped } = confine(process.execPath, args, { read: [installOf(process.execPath), ...runtime.reads, ...ffmpegHome()], write: [work, outDir] }, which)
   await run(command, wrapped, { env: motionEnv(work, runtime), cwd: work, signal, timeoutMs: 60_000 + seconds * 10_000, stallMs: 120_000 })
@@ -283,7 +287,7 @@ export async function renderTileInChrome({ html, work, output, fps, runtime, run
   mkdirSync(dir, { recursive: true })
   await withChrome({ work, runtime, which, launch }, async (page) => {
     writeFileSync(join(work, "index.html"), withFonts(html, runtime.fonts))
-    await page.goto(`file://${join(work, "index.html")}`)
+    await page.goto(pathToFileURL(join(work, "index.html")).href)
     await fontsIn(page)
     const [width, height] = await page.evaluate(() => {
       const stage = document.getElementById("stage")
@@ -313,26 +317,35 @@ const fontsIn = (page) => page.waitForFunction(() => !document.documentElement.h
 async function withChrome({ work, runtime, which, launch }, use) {
   const { chromium } = launch ? {} : await import("playwright-core")
   const open = launch ?? ((dir, options) => chromium.launchPersistentContext(dir, options))
-  if ([work, runtime.chrome].some((path) => path.includes("'"))) throw new EngineFailure("environment", "bad_path", "A folder name with a quote can't hold the motion layer's work.")
+  // A quote would end the macOS and Linux wrappers' strings; Windows' spec file has no quoting to break
+  if (which.kind !== "appcontainer" && [work, runtime.chrome].some((path) => path.includes("'"))) throw new EngineFailure("environment", "bad_path", "A folder name with a quote can't hold the motion layer's work.")
   mkdirSync(join(work, "tmp"), { recursive: true })
   // Playwright starts this script; the script starts Chrome inside the sandbox
   const confined = confine(runtime.chrome, [], { read: [...runtime.reads, work], write: [work] }, which)
   let wrapper
+  let windowsEnv = null
   if (which.kind === "sandbox-exec") {
     writeFileSync(join(work, "chrome.sb"), confined.args[1])
     wrapper = join(work, "chrome.sh")
     writeFileSync(wrapper, `#!/bin/sh\nexec /usr/bin/sandbox-exec -f '${join(work, "chrome.sb")}' '${runtime.chrome}' "$@"\n`, { mode: 0o755 })
   } else if (which.kind === "appcontainer") {
-    // TP11 seam: the Windows runner, as a batch file Playwright can start (paths are plain: confine.js checked them)
-    wrapper = join(work, "chrome.cmd")
-    writeFileSync(wrapper, `@echo off\r\n${[confined.command, ...confined.args].map((a) => `"${a}"`).join(" ")} %*\r\n`)
+    // Windows: Playwright starts the runner itself, never a batch file (Node won't start a .cmd without a shell, and
+    // cmd.exe would drop Playwright's pipes 3 and 4). The runner reads its grants and Chrome's path from a spec
+    // file named in KRIYA_CONFINE (appcontainer.cs), one "<key> <value>" a line, so no path is ever quoted for a shell
+    const spec = join(work, "chrome.spec")
+    const split = confined.args.indexOf("--")
+    const lines = []
+    for (let i = 0; i < split; i += 2) lines.push(`${confined.args[i].slice(2)} ${confined.args[i + 1]}`)
+    writeFileSync(spec, [...lines, `command ${runtime.chrome}`, ""].join("\n"))
+    wrapper = confined.command
+    windowsEnv = { ...confinedChromeEnv(work), KRIYA_CONFINE: spec }
   } else {
     // TP11: bubblewrap on Linux, every argument quoted for the shell
     wrapper = join(work, "chrome.sh")
     const quote = (a) => `'${String(a).replace(/'/g, "'\\''")}'`
     writeFileSync(wrapper, `#!/bin/sh\nexec ${[confined.command, ...confined.args].map(quote).join(" ")} "$@"\n`, { mode: 0o755 })
   }
-  const context = await open(join(work, "profile"), { executablePath: wrapper, headless: true, offline: true, env: { HOME: work, TMPDIR: join(work, "tmp") } })
+  const context = await open(join(work, "profile"), { executablePath: wrapper, headless: true, offline: true, env: windowsEnv ?? { HOME: work, TMPDIR: join(work, "tmp") } })
   try {
     return await use(context.pages()[0] ?? (await context.newPage()))
   } finally {
@@ -340,8 +353,13 @@ async function withChrome({ work, runtime, which, launch }, use) {
   }
 }
 
-// HyperFrames encodes with the FFmpeg on PATH; Homebrew's lives outside the runtime (EDD-06)
-function ffmpegHome() {
+// HyperFrames encodes with the FFmpeg on PATH; Homebrew's lives outside the runtime (EDD-06). On Windows,
+// WinGet's (or any) FFmpeg on PATH, after its link: that folder only
+export function ffmpegHome(platform = process.platform, which = whichExe) {
+  if (platform === "win32") {
+    const exe = which("ffmpeg")
+    return exe ? [win32.dirname(exe)] : []
+  }
   return ["/opt/homebrew", "/usr/local/Cellar", "/usr/local/opt", "/usr/local/bin"].filter((path) => existsSync(path))
 }
 
@@ -381,7 +399,7 @@ export async function measureText({ items, work, runtime, which = confinement(),
   return withChrome({ work, runtime, which, launch }, async (page) => {
     const out = new Map()
     for (const [i, item] of items.entries()) {
-      await page.goto(`file://${files[i]}`)
+      await page.goto(pathToFileURL(files[i]).href)
       await fontsIn(page)
       out.set(item.id, await page.evaluate(readBoxes, item.times))
     }
@@ -448,7 +466,7 @@ export async function checkGlyphs({ items, work, runtime, which = confinement(),
     for (const [i, item] of items.entries()) {
       const file = join(work, `g${i}.html`)
       writeFileSync(file, withFonts(item.html, runtime.fonts))
-      await page.goto(`file://${file}`)
+      await page.goto(pathToFileURL(file).href)
       await fontsIn(page)
       await page.evaluate((t) => {
         for (const animation of document.getAnimations()) {

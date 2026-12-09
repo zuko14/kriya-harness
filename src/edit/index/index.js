@@ -147,7 +147,7 @@ export function createIndexer({ db, cache, binDir, language = "en", run = runToo
         try {
           await run("ffmpeg", frameArgs(path, folder), { signal, timeoutMs: timeout(facts.duration, 1_000) })
           const sampled = existsSync(folder) ? readdirSync(folder).length : 0
-          const faces = readFaces(await run(helper.path, [folder], { signal, timeoutMs: timeout(facts.duration, 1_000) }), facts)
+          const faces = readFaces(await run(helper.path, [...(helper.args ?? []), folder], { signal, timeoutMs: timeout(facts.duration, 1_000) }), facts)
           const shots = db.db.prepare('select n, start, "end" from shots where media = ? order by n').all(fingerprint)
           const shotAt = (t) => shots.find((s) => t >= s.start && t < s.end)?.n ?? null
           return {

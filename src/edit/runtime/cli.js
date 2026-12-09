@@ -2,17 +2,20 @@
 
 import { spawn } from "node:child_process"
 
-import { KriyaError, unreachable } from "../../api.js"
+import { KriyaError } from "../../api.js"
 import { kriyaHome } from "../../paths.js"
 import { readDevice } from "../../store.js"
 import { checkRuntime } from "./doctor.js"
-import { fetchManifest } from "./fetch.js"
+import { runtimeManifest } from "./fetch.js"
 import { openManifest, RuntimeError } from "./manifest.js"
-import { install, installPack, removePack, rollback } from "./setup.js"
+import { installAll } from "./complete.js"
+import { installPack, removePack, rollback } from "./setup.js"
 
 const USAGE = `Usage:
   kriya edit [--no-open]          open the Editing Studio in your browser (--no-open: only print its link)
   kriya edit setup [--rollback]   install the Media Runtime, or go back to the last one
+                                  (from Kriya when signed in, else the signed manifest
+                                  in this package: no account needed)
   kriya edit setup --manifest <file-or-https-url>
                                   install it from a signed manifest, without Kriya (the
                                   signature is checked against the same trusted key)
@@ -100,13 +103,13 @@ export async function editCommand([action, ...rest], { say = (line) => process.s
       return 0
     }
     if (action === "setup" && rest.length === 2 && rest[0] === "--manifest") {
-      await install(await manifestFrom(rest[1]), { say })
+      await installAll(await manifestFrom(rest[1]), { say })
       return 0
     }
     if (action === "setup" && rest.length === 0) {
       const manifest = await kriyaManifest(say)
       if (!manifest) return 1
-      await install(manifest, { say })
+      await installAll(manifest, { say })
       return 0
     }
     say(USAGE)
@@ -118,20 +121,8 @@ export async function editCommand([action, ...rest], { say = (line) => process.s
   }
 }
 
-const OFFLINE = (why) =>
-  `${why} Cutting, captions and export already work with this computer's FFmpeg (kriya edit doctor says what it has). For speech-to-text, run kriya edit setup --manifest <file> with a signed manifest, or kriya login.`
-
-/** The Media Runtime's manifest from Kriya; null, said plainly, when Kriya isn't there to ask */
-async function kriyaManifest(say) {
-  const device = readDevice()
-  if (!device) return say(OFFLINE("This computer isn't signed in to Kriya, which sends the Media Runtime.")), null
-  try {
-    return await fetchManifest(device)
-  } catch (error) {
-    if (unreachable(error)) return say(OFFLINE(`Kriya isn't reachable right now (${error.message})`)), null
-    throw error
-  }
-}
+/** The Media Runtime's manifest: Kriya's when it answers, else the signed one in this package */
+const kriyaManifest = (say) => runtimeManifest(readDevice(), { say })
 
 const MAX_MANIFEST = 1024 * 1024
 

@@ -27,7 +27,8 @@ import { judgeCopy } from "../src/edit/gates/copy.js"
 import { GRADES } from "../src/edit/recipes/reel.js"
 import { licenceVerdict, manifestLicenceProblems } from "../src/edit/runtime/licences.js"
 import { openManifest } from "../src/edit/runtime/manifest.js"
-import { activeRuntime, install, installPack } from "../src/edit/runtime/setup.js"
+// ET-TY-REG-02: the released setup.js, kept as it shipped (only its import paths point back at src/)
+import { activeRuntime, install, installPack } from "./edit/setup-pre-tp7.js"
 import { openManifest as openBefore } from "./edit/manifest-pre-tp7.js"
 import { makeIndex, makeProject, ms } from "./edit/fixture.js"
 import { freshHome, ROOT } from "./helpers.js"
@@ -389,9 +390,11 @@ test("ET-TP-REG-02 for TP7: a project with a kit serialises and replays; one wit
 })
 
 test("ET-TY-REG-02: the previous client release reads the manifest that carries the font pack, installs its core, and then the pack", async () => {
-  // The previous release's manifest.js is this one: TP7 changed neither it nor setup.js
-  assert.equal(readFileSync(join(ROOT, "src", "edit", "runtime", "manifest.js"), "utf8"), readFileSync(join(ROOT, "tests", "edit", "manifest-pre-tp7.js"), "utf8"))
-  assert.equal(sha256(readFileSync(join(ROOT, "src", "edit", "runtime", "setup.js"))), "48802a51b9e86aa39efdd0b4ffbdc193b9105c38a497bdc28629ef3119a6c9c3", "setup.js as released before TP7")
+  // TP7 changed neither manifest.js nor setup.js; Windows (win32-x64) changed both, so each is kept as released
+  assert.equal(sha256(readFileSync(join(ROOT, "tests", "edit", "manifest-pre-tp7.js"))), "4c602722ad58158959931c16da699c73477683028bffcca1b0bf89cad94491c5", "manifest.js as released before TP7")
+  // setup.js changed for Windows (win32-x64), so the release before it is kept in tests/edit: byte for byte, once its imports point back
+  const released = readFileSync(join(ROOT, "tests", "edit", "setup-pre-tp7.js"), "utf8").replace('"../../src/paths.js"', '"../../paths.js"').replace('"../../src/edit/runtime/licences.js"', '"./licences.js"').replace('"../../src/edit/runtime/manifest.js"', '"./manifest.js"')
+  assert.equal(sha256(released), "48802a51b9e86aa39efdd0b4ffbdc193b9105c38a497bdc28629ef3119a6c9c3", "setup.js as released before TP7")
   const keys = generateKeyPairSync("ed25519")
   const trusted = [keys.publicKey.export({ type: "spki", format: "der" }).toString("base64")]
   const signed = (data) => {

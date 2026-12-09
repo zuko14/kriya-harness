@@ -27,7 +27,8 @@ export const EFFECTS = {
   reframe: { mode: { enum: ["subject", "fixed"] }, "x?": "int", "y?": "int" },
   zoom: { scale: "num", "ease?": "str", "x?": "int", "y?": "int" },
   matte: { "model?": "str" },
-  grade: { "lift?": "num", "gamma?": "num", "gain?": "num", "saturation?": "num", "ev?": "num", "match?": "id", "temperature?": "num", "vibrance?": "num", "vignette?": "num" },
+  // correct: the primary correction (auto_correct), drawn before the look's own values
+  grade: { "lift?": "num", "gamma?": "num", "gain?": "num", "saturation?": "num", "ev?": "num", "match?": "id", "temperature?": "num", "vibrance?": "num", "vignette?": "num", "correct?": { "ev?": "num", "temperature?": "num", "saturation?": "num", "gain?": "num" } },
   lut: { asset: "id" },
   stabilize: { "strength?": "num" },
   fade: { "in?": "flicks", "out?": "flicks" },

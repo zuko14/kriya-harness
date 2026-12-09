@@ -9,7 +9,7 @@ import { createAsk } from "../src/edit/director/ask.js"
 import { gatewaySend } from "../src/edit/director/gateway.js"
 import { CLOUD_ONLY, localModels, NO_MODEL } from "../src/edit/director/local.js"
 import { createGovernor } from "../src/edit/loop/governor.js"
-import { fetchFeatures, LOCAL_FEATURES } from "../src/edit/runtime/fetch.js"
+import { bundledManifest, fetchFeatures, LOCAL_FEATURES, runtimeManifest } from "../src/edit/runtime/fetch.js"
 import { manifestFrom } from "../src/edit/runtime/cli.js"
 import { checkRuntime } from "../src/edit/runtime/doctor.js"
 import { freshHome } from "./helpers.js"
@@ -137,7 +137,7 @@ test("ES-05: no model at all says so plainly; the Studio's status names where th
   assert.deepEqual(await none.status(null), { mode: "none", reason: "signed_out", message: NO_MODEL })
   const own = localModels({ file: ownSetup(home, "https://api.example.com/v1"), find: noLocal })
   const status = await own.status(null)
-  assert.deepEqual(status, { mode: "own", reason: "signed_out", label: "Custom · vendor/head", cloudOnly: CLOUD_ONLY })
+  assert.deepEqual(status, { mode: "own", reason: "signed_out", label: "Custom · vendor/head", level: "balanced", cloudOnly: CLOUD_ONLY })
   assert.ok(!JSON.stringify(status).includes(KEY))
   assert.deepEqual(await own.status({ url: "x", token: "t" }), { mode: "kriya" })
   own.markDown()
@@ -217,5 +217,40 @@ test("ES-10: kriya edit doctor with system FFmpeg and no Media Runtime says edit
   const report = await checkRuntime({ home: freshHome(), platform: "darwin-arm64", run: async (c, a) => answers[[c, ...a].join(" ")] ?? Promise.reject(new Error("ENOENT")), free: () => 300e9, memory: 16 * 2 ** 30, cpu: "Apple M5", cwd: "/", say: (l) => lines.push(l) })
   assert.equal(report.editing, "local")
   assert.match(lines.join("\n"), /ok {4}editing on this FFmpeg 8\.0\.1: import, cutting, captions, grading and export work now/)
-  assert.match(lines.join("\n"), /kriya edit setup --manifest/)
+  assert.match(lines.join("\n"), /no Kriya account needed/)
+})
+
+test("ES-11: a fresh npm install gets the Media Runtime with no account: the signed manifest in the package, verified by the pinned key", async () => {
+  const bundled = bundledManifest()
+  assert.ok(bundled.data.platforms["darwin-arm64"], "the platform the Studio runs on by default")
+  for (const a of bundled.data.platforms["darwin-arm64"].artifacts) assert.match(a.url, /^https:\/\//)
+  // Not by any other key, and not a byte changed
+  assert.throws(() => bundledManifest(["MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE="]), /isn't signed by a key this client trusts/)
+  const lines = []
+  // Signed out
+  assert.equal((await runtimeManifest(null, { say: (l) => lines.push(l) })).text, bundled.text)
+  // Suspended (503) or a refused port: the bundled one, said plainly
+  const suspended = await kriyaAnswering(503)
+  try {
+    assert.equal((await runtimeManifest({ url: suspended.url, token: "t" }, { say: (l) => lines.push(l) })).text, bundled.text)
+  } finally {
+    await suspended.close()
+  }
+  assert.equal((await runtimeManifest({ url: "http://127.0.0.1:9", token: "t" }, { say: (l) => lines.push(l) })).text, bundled.text)
+  assert.equal(lines.length, 2)
+  assert.match(lines[0], /signed manifest in this package/)
+  // A Kriya that answers and refuses stands: editing switched off (404), or the device refused (401).
+  // One that sends a manifest it didn't sign is refused, never replaced
+  for (const status of [404, 401]) {
+    const refusing = await kriyaAnswering(status)
+    try {
+      await assert.rejects(runtimeManifest({ url: refusing.url, token: "t" }), status === 404 ? /isn't available on your Kriya/ : undefined)
+    } finally {
+      await refusing.close()
+    }
+  }
+  const forged = async () => {
+    throw new (await import("../src/edit/runtime/manifest.js")).RuntimeError("This runtime isn't signed by a key this client trusts, so it won't be installed.")
+  }
+  await assert.rejects(runtimeManifest({ url: "x", token: "t" }, { fetchImpl: forged }), /isn't signed/)
 })

@@ -42,6 +42,10 @@ jobs:
       - run: node scripts/smoke.js
       # The portable suites: Crew, MCP servers and keys, web search, local models (with real
       # kriya run sessions against a fake Ollama), skills and their switches, modes
+      # Editing Studio on Windows (EQ-11): build the AppContainer runner with Windows' own csc and prove it
+      # on this machine (no network, only its grants, its job kills what it started), then the suites
+      - run: node src/edit/runtime/windows-sandbox.js
+      - run: node --test --test-timeout=240000 tests/edit-windows.test.js tests/edit-runtime.test.js
       - run: node --test --test-timeout=240000 tests/windows.test.js tests/crew.test.js tests/mcp-servers.test.js tests/local-ollama.test.js tests/local-model.test.js tests/local-skills.test.js tests/skills-page.test.js tests/kriya-tools.test.js tests/skill-switches.test.js tests/modes.test.js
   # Harness upgrade U5 (KU-ADR-18): the DeepSeek Harness compatibility gate,
   # its own check so a DSH break is named on the pull request: the seams

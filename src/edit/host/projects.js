@@ -15,7 +15,7 @@ import { CUSTOM_BLOCK, CUSTOM_VERSION, partsProblems } from "../engine/custom.js
 import { motionLength, nearestKit, writeMotion } from "../director/custom-motion.js"
 import { gateCustomTile } from "../gates/tile.js"
 import { cleanScene, SCENE_BLOCK, SCENE_KINDS, SCENE_THEMES, SCENE_VERSION, swapsFor } from "../engine/scenes.js"
-import { parseCube } from "../engine/color.js"
+import { autoCorrection, measureColour, parseCube } from "../engine/color.js"
 import { fingerprint } from "../engine/media.js"
 import { probe } from "../engine/probe.js"
 import { EngineFailure, runTool } from "../engine/tool.js"
@@ -260,6 +260,40 @@ export function createProjects({ home, roots, scheduler, tools, governor = null,
         state.journal.close()
         state.indexDb.close()
       }
+    },
+
+    /**
+     * Auto colour: each picture clip (or one) measured from its own footage, and given a primary
+     * correction (auto_correct) in one change the person can undo. Measures, never guesses: a clip
+     * that can't be read is left as it is and said. clear: takes every correction away instead.
+     * @returns {Promise<{ ok: boolean, diagnostics: object[], corrected: number, notes: string[] }>}
+     */
+    async autoColour(state, { clip = null, clear = false, signal } = {}) {
+      const { picture } = solve(state.log.current, state.index)
+      const items = picture.filter((item) => (!clip || item.clip === clip) && !item.hold)
+      const assets = new Map(state.log.current.assets.map((a) => [a.id, a]))
+      const source = sourcesOf(state)
+      const ops = []
+      const notes = []
+      const seen = new Set()
+      for (const item of items) {
+        if (seen.has(item.clip) || assets.get(item.asset)?.kind !== "video") continue
+        seen.add(item.clip)
+        if (clear) {
+          ops.push({ op: "auto_correct", clip: item.clip, clear: true })
+          continue
+        }
+        try {
+          const stats = await measureColour(source(item.asset), { from: item.in / FLICKS, to: item.out / FLICKS, frames: 8, signal })
+          ops.push({ op: "auto_correct", clip: item.clip, ...(autoCorrection(stats) ?? { clear: true }) })
+        } catch (error) {
+          if (signal?.aborted) throw error
+          notes.push(`Clip ${item.clip} couldn't be measured (${error.message}), so its colour was left as it is.`)
+        }
+      }
+      if (!ops.length) return { ok: true, diagnostics: [], corrected: 0, notes: notes.length ? notes : ["There's no video clip in the cut to correct yet."] }
+      const result = change(state, { ops, author: "person" })
+      return { ...result, corrected: ops.filter((op) => !op.clear).length, notes }
     },
 
     undo(state) {
@@ -923,6 +957,21 @@ export function createProjects({ home, roots, scheduler, tools, governor = null,
           }
         } else if (applied.colourMatch) styled.push("The reference's colour wasn't matched: this computer's FFmpeg has no lut3d.")
         fit = { kept: applied.kept.map(({ id, text, target }) => ({ id, text, ...(target ? { target } : {}) })) }
+      }
+      // Auto colour on a make: each video file measured once, a primary correction per file the recipe puts on its clips
+      if (request.brief?.autoColour === true && !request.brief.correct && !replay) {
+        const correct = {}
+        for (const file of state.log.current.assets.filter((a) => a.kind === "video").slice(0, 24)) {
+          try {
+            const seconds = Math.min(600, (file.facts.duration ?? 0) / FLICKS)
+            const values = seconds > 0 ? autoCorrection(await measureColour(sourcesOf(state)(file.id), { from: 0, to: seconds, frames: 12, signal })) : null
+            if (values) correct[file.id] = values
+          } catch (error) {
+            if (signal?.aborted) throw error
+            styled.push(`${file.path.split(/[\\/]/).at(-1)} couldn't be measured for colour (${error.message}), so it wasn't corrected.`)
+          }
+        }
+        request = { ...request, brief: { ...request.brief, correct } }
       }
       // "generated:<mood>": a bed Kriya writes itself (music-bed.js), so a cut can have music with no file to find
       const mood = /^generated:(\w+)$/.exec(request.brief?.music ?? "")?.[1]

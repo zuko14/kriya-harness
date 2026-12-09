@@ -12,7 +12,7 @@ import { ALL_LOOKS, pageLimits, pages, placeOf, readablePages } from "../engine/
 import { paperEdit } from "../index/views.js"
 import { isSceneBlock } from "../core/layout.js"
 import { graphicOps, isPlanGraphic } from "./graphic-clips.js"
-import { candidateLines, deliverableFor, fitLines, GRADES, recipeFor, remadeClips, runsOf, STORY_SCHEMA, trimIndex } from "./reel.js"
+import { candidateLines, correctionsFor, deliverableFor, fitLines, GRADES, recipeFor, remadeClips, runsOf, STORY_SCHEMA, trimIndex } from "./reel.js"
 import { sceneOps } from "./scene-clips.js"
 import { referenceLook } from "./reference-look.js"
 
@@ -270,6 +270,7 @@ export async function planAssembly({ project, index: fullIndex, brief = {}, ask,
   const look = GRADES[brief.grade] ?? (brief.customGrade && typeof brief.customGrade === "object" ? brief.customGrade : null)
   const pictures = live.flatMap((p) => clipsOf.get(p.id))
   // TP6: a reference's colour as a measured match (a LUT the Host wrote), only when this brief carries one
+  const correcting = correctionsFor(pictures, brief.correct)
   const grading = brief.lut ? pictures.map((c) => ({ op: "apply_lut", clip: c.id, asset: brief.lut })) : look ? pictures.map((c) => ({ op: "grade", clip: c.id, ...look })) : []
   const cleaning = brief.cleanVoice && !voice ? live.filter((p) => clipOf(p.asset)?.speech).flatMap((p) => clipsOf.get(p.id)).map((c) => ({ op: "clean_voice", clip: c.id, strength: 0.6 })) : []
   const runs = voice ? [wordsRun(fullIndex, voice, clipOf(voice.asset))] : live.flatMap((p) => (chosenBy.get(p.id) ?? []).flatMap((l) => runsOf(l)))
@@ -279,7 +280,7 @@ export async function planAssembly({ project, index: fullIndex, brief = {}, ask,
   const joins = Object.hasOwn(TRANSITIONS, brief.transition ?? "") ? live.slice(1).map((p) => ({ op: "transition", clip: clipsOf.get(p.id)[0].id, kind: brief.transition, duration: TRANSITION_DEFAULT })) : []
   if (brief.coldOpen || brief.punches || brief.angles || brief.titles || brief.ramps || brief.broll === "own") notes.push("A cold open, punch-ins, angles, title cards, speed ramps and automatic B-roll are a single take's; a film of several files doesn't use them yet.")
 
-  let allOps = [...ops, ...style, ...conform, ...grading, ...cleaning, ...over, ...captions, ...music, ...narration, ...joins]
+  let allOps = [...ops, ...style, ...conform, ...correcting, ...grading, ...cleaning, ...over, ...captions, ...music, ...narration, ...joins]
   step = apply(project, allOps, { index: fullIndex, author: "agent" })
   if (!step.applied) throw new Error(`The film was refused: ${step.diagnostics[0].message}`)
   // TP6: a reference's grain, corners and bars over the whole film, only when this brief carries them (EH-59)

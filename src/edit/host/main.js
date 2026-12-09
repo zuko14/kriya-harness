@@ -8,6 +8,7 @@ import { homedir } from "node:os"
 import { delimiter } from "node:path"
 
 import { readCapabilities, toolVersion } from "../engine/capabilities.js"
+import { activeRuntime, runChild } from "../runtime/setup.js"
 import { gatewaySend } from "../director/gateway.js"
 import { createScheduler, DEFAULT_SLOTS } from "../graph/scheduler.js"
 import { createGovernor } from "../loop/governor.js"
@@ -47,9 +48,18 @@ function takeLock() {
 
 if (!takeLock()) process.exit(0)
 
+// Windows: FFmpeg runs only inside the proved runner (tool.js), so it's built and checked before the first probe.
+// A refusal leaves the runner unproved, and every FFmpeg run then fails closed with "no_confinement"
+const sandboxReady =
+  process.platform === "win32"
+    ? import("../engine/windows.js")
+        .then((windows) => windows.prepareRunner({ home, run: runChild(home), chrome: windows.runtimeChrome(activeRuntime(home)), log }))
+        .then((proved) => proved.missing && log(proved.missing))
+        .catch((error) => log(`windows sandbox: ${error.message}`))
+    : Promise.resolve()
 let tools
 const readTools = () =>
-  (tools ??= Promise.all([readCapabilities(), toolVersion()])
+  (tools ??= sandboxReady.then(() => Promise.all([readCapabilities(), toolVersion()]))
     .then(([capabilities, version]) => ({ capabilities, version }))
     .catch(() => ({ capabilities: { filters: new Set(), encoders: new Set() }, version: "missing" })))
 

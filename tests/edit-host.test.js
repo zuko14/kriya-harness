@@ -328,3 +328,30 @@ test("media and tiles serve by opaque id, with Range; jobs list, and a cancel st
     await stopHost(w.home)
   }
 })
+
+test("ET-FRESH-01: a fresh install, never signed in: the Studio opens, the Director asks for a model, and an API key saved in the Studio is never shown back", async () => {
+  // A model server running on this machine would be found (correctly); the fresh install has none
+  const w = await world({ extraEnv: { KRIYA_LOCAL_MODEL: "off" } })
+  try {
+    const api = await session(w)
+    const before = (await api("GET", "/director")).json
+    assert.equal(before.status.mode, "none")
+    assert.deepEqual(before.models, [])
+    assert.ok(before.keys.some((k) => k.id === "openrouter" && k.saved === false && /^https:\/\//.test(k.keysUrl)))
+    assert.equal(before.keys.some((k) => k.id === "custom"), false, "a custom provider needs its address: the harness's Developer tab")
+    const key = "sk-or-fresh-install-0123456789abcdef"
+    assert.equal((await api("POST", "/director/key", { provider: "openrouter", key: "" })).status, 400)
+    assert.equal((await api("POST", "/director/key", { provider: "custom", key })).status, 400)
+    const saved = await api("POST", "/director/key", { provider: "openrouter", key: ` ${key} ` })
+    assert.equal(saved.status, 200)
+    assert.equal(saved.text.includes(key), false, "never the key back")
+    assert.deepEqual(saved.json.providers.map((p) => p.id), ["openrouter"])
+    assert.equal(saved.json.keys.find((k) => k.id === "openrouter").last4, key.slice(-4))
+    assert.equal(JSON.parse(readFileSync(join(w.home, "own-models.json"), "utf8")).keys.openrouter.key, key, "stored as Kriya Harness stores it")
+    // Only the person, in the Studio: a key or a choice never comes in over the socket
+    await assert.rejects(hostCall(w.home, "POST", "/director/key", { provider: "openrouter", key }), /Only the person/)
+    assert.equal((await api("GET", "/runtime")).status, 200)
+  } finally {
+    await stopHost(w.home)
+  }
+})

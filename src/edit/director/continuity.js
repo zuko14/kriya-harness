@@ -81,7 +81,7 @@ export function remapIds(before, after, index) {
 // What a remake undoes: edits to the picture, the captions and the voice, which it rebuilds.
 // A title, a graphic, B-roll, a marker or a sound sits on its own track and is still there, so
 // replaying it would put it on screen twice; the music and the opening are the plan's to set
-const REMADE = new Set(["keep_range", "remove_range", "use_take", "reorder", "trim", "split", "ripple_delete", "punch_in", "reframe", "speed", "speed_ramp", "freeze", "stabilize", "set_camera", "caption_style", "caption_edit", "caption_emphasis", "text_behind", "transition", "clean_voice", "set_level", "grade", "match_color", "apply_lut", "fix_exposure"])
+const REMADE = new Set(["keep_range", "remove_range", "use_take", "reorder", "trim", "split", "ripple_delete", "punch_in", "reframe", "speed", "speed_ramp", "freeze", "stabilize", "set_camera", "caption_style", "caption_edit", "caption_emphasis", "text_behind", "transition", "clean_voice", "set_level", "grade", "match_color", "apply_lut", "fix_exposure", "auto_correct"])
 
 /**
  * The edits worth replaying on a remade cut: those the remake undid. One aimed at a clip
@@ -107,6 +107,7 @@ const LINES = [
   ["seconds", "Length", (v) => (v ? `${v} s` : "the recipe's")],
   ["captions", "Captions", plain],
   ["grade", "Colour look", plain],
+  ["autoColour", "Colour correction", onOff],
   ["music", "Music", (v) => plain(v).replace(/^generated:/, "")],
   ["cleanVoice", "Voice cleanup", onOff],
   ["hook", "Hook line", (v) => (v ? "chosen" : "none")],

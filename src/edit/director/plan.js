@@ -38,6 +38,7 @@ export const PLAN_SCHEMA = {
         grade: { type: "string", enum: ["natural", ...Object.keys(GRADES)] },
         music: { type: "string", enum: ["none", "reference", ...Object.keys(MOODS)] },
         cleanVoice: { type: "boolean" },
+        autoColour: { type: "boolean" },
         hook: { anyOf: [{ type: "null" }, ID] },
         coldOpen: { anyOf: [{ type: "null" }, { type: "object", properties: { from: ID, to: ID, mono: { type: "boolean" } }, required: ["from", "to"], additionalProperties: false }] },
         cutSound: { type: "string", enum: ["none", "whoosh", "pop"] },
@@ -84,6 +85,7 @@ export function briefOf(settings = {}) {
     ...(settings.grade && settings.grade !== "natural" ? { grade: settings.grade } : {}),
     ...(settings.music && Object.hasOwn(ALL_MOODS, settings.music) ? { music: `generated:${settings.music}` } : {}),
     ...(settings.cleanVoice ? { cleanVoice: true } : {}),
+    ...(settings.autoColour ? { autoColour: true } : {}),
     ...(settings.hook ? { hook: settings.hook } : {}),
     ...(settings.coldOpen ? { coldOpen: settings.coldOpen } : {}),
     ...(settings.cutSound && SOUNDS.includes(settings.cutSound) ? { cutSound: settings.cutSound } : {}),
@@ -169,6 +171,7 @@ const SAID = [
   ["music", /\bupbeat\b[^.]{0,24}\bmusic|\bmusic\b[^.]{0,16}\bupbeat/i, "upbeat"],
   ["music", /\bwarm\b[^.]{0,24}\bmusic|\bmusic\b[^.]{0,16}\bwarm/i, "warm"],
   ["music", /\b(?:calm|soft|gentle|low)\b[^.]{0,24}\bmusic|\bmusic\b/i, "calm"],
+  ["autoColour", /\bcolou?r[- ]?(?:correct|balanc|fix)|\b(?:fix|correct|balance)\b[^.]{0,20}\b(?:colou?rs?|exposure|white balance|lighting)\b|\bauto[- ]?colou?r/i, true],
   ["cleanVoice", /\bnoise\b|\bdenois|\bclean (?:up )?(?:the |my |your )?(?:voice|audio)/i, true],
   ["cutSound", /\bwhoosh/i, "whoosh"],
   ["cutSound", /\bpops? on\b/i, "pop"],
@@ -321,7 +324,7 @@ export async function planCut({ ask, project, index, text, history = [], previou
     previous ? `Your previous plan, which they want changed: ${JSON.stringify(previous.settings ? { ...previous, settings: previousSettings } : previous).slice(0, 3000)}. Revise it by what they say now; keep what they didn't ask to change.` : "",
     scenes.length ? `Animated explainer scenes that take over the frame while the voice keeps playing are already planned on these lines: ${scenes.map((s) => `${s.from} (${s.kind}: ${s.title || s.items[0].text})`).join("; ")}. Say so in one sentence of your pitch. They're code-drawn from the speaker's words, so promise no others, and don't choose a hook or cold open on those lines.` : "",
     ...(playbooks ? playbookPrompt(footageFacts(project, index, take)) : []),
-    "You are the Director: plan the whole cut the way a top editor pitches it. Decide the opening (a hook sentence first, or a cold open: one strong later moment of 2 to 6 seconds played first, in black and white, before the story starts), the pacing (punch-ins), captions, the colour look, music, sound design (a sound on each cut, a riser into the story after a cold open), whether to clean background noise from the voice, the format and the length. You can also cut one camera like two (angles: wide then tight on alternate clips), lay the person's other clips over the story as B-roll (broll 'own', only if the project has other video), pop key words on screen as title cards (titles, when there are no captions), and ramp the speed out of a cold open into the story (ramps). Follow the references where they say something. Don't promise what these settings can't do: no stock footage or generated video.",
+    "You are the Director: plan the whole cut the way a top editor pitches it. Decide the opening (a hook sentence first, or a cold open: one strong later moment of 2 to 6 seconds played first, in black and white, before the story starts), the pacing (punch-ins), captions, the colour look, music, sound design (a sound on each cut, a riser into the story after a cold open), whether to clean background noise from the voice, whether to correct the footage's colour (autoColour: exposure and white balance measured and fixed under any look; say yes when the footage looks dark, flat or tinted, or the person asks), the format and the length. You can also cut one camera like two (angles: wide then tight on alternate clips), lay the person's other clips over the story as B-roll (broll 'own', only if the project has other video), pop key words on screen as title cards (titles, when there are no captions), and ramp the speed out of a cold open into the story (ramps). Follow the references where they say something. Don't promise what these settings can't do: no stock footage or generated video.",
     "Answer with JSON only: `say` is your pitch in 2 to 4 plain sentences, `steps` the concrete things you'll do, and `settings` exactly what will be made: every promise in the pitch has its setting (captions, grade, music, cleanVoice, cutSound, introSound, punches, seconds, coldOpen), because only the settings are made. Use sentence ids for `hook` and word ids for `coldOpen`, only from the paper edit. Music 'reference' means follow the music reference.",
   ].filter(Boolean).join("\n")
   // Only real faults go back to the model: a second refusal throws the whole plan away for the

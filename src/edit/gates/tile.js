@@ -84,7 +84,7 @@ export async function gateCustomTile({ node, output, canvas, safe, runtime, work
         const dir = join(work, "ocr")
         mkdirSync(dir, { recursive: true })
         await run("ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-ss", (Math.min(last, 1000) / 1000).toFixed(3), "-i", file, "-f", "lavfi", "-i", `color=c=0x808080:s=${output.width}x${output.height}`, "-filter_complex", "[0:v]setpts=PTS-STARTPTS[tile];[1:v][tile]overlay=shortest=1", "-frames:v", "1", "-y", join(dir, "t0000.png")], { timeoutMs: 60_000 })
-        const seen = readOcr(await run(helper.path, [dir], { timeoutMs: 120_000 })).get("t0000.png")
+        const seen = readOcr(await run(helper.path, [...(helper.args ?? []), dir], { timeoutMs: 120_000 })).get("t0000.png")
         const judged = judgeCopy([{ tile: { kind: "block", node, at: 0 }, seen: seen?.text ?? "", unsure: seen?.unsure ?? [] }], thresholds)
         results.push({ id: "QG-10", status: judged.failures.length ? "failed" : judged.unread?.length ? "not_checked" : "passed", failures: judged.failures })
       }

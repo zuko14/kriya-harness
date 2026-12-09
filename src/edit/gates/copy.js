@@ -1,6 +1,6 @@
 // QG-10 Copy (QUALITY_GATES §2, ED10): the text as rendered, read back by OCR, against
 // the text the plan meant, and the names and numbers in it against what was said.
-// macOS uses Vision through a small helper compiled once; other systems say so.
+// macOS uses Vision through a small helper compiled once; Windows its own reader (text.ps1); other systems say so.
 
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs"
@@ -10,12 +10,26 @@ import { fileURLToPath } from "node:url"
 import { isSceneBlock } from "../core/layout.js"
 import { scriptOf } from "../engine/captions.js"
 import { sceneText } from "../engine/scenes.js"
+import { powershellHelper } from "../engine/windows.js"
 
 const HELPER = join(dirname(fileURLToPath(import.meta.url)), "text.swift")
+const WINDOWS_HELPER = join(dirname(fileURLToPath(import.meta.url)), "text.ps1")
 const FLICKS = 705_600_000
 
-/** The compiled reader's path, building it on first use. @returns {Promise<{ path?: string, missing?: string }>} */
+/**
+ * The reader to call (`run(path, [...args, folder, language?])`), building it on first use.
+ * reads: the scripts it reads on this computer; a Mac reads Latin and Devanagari (SPIKES §6).
+ * @returns {Promise<{ path?: string, args?: string[], reads?: string[], missing?: string }>}
+ */
 export async function ocrHelper(binDir, run, platform = process.platform) {
+  if (platform === "win32") {
+    const helper = await powershellHelper(WINDOWS_HELPER, binDir, run, { missing: "Reading rendered text needs Windows' own text recognition, which didn't answer" })
+    if (helper.missing) return helper
+    // EQ-17: without an English reader QG-10 isn't checked, and says so; Hindi is rare in Windows' reader, so
+    // Devanagari usually goes to the glyph check, as the other Indian scripts do everywhere
+    if (!helper.check["en-US"]) return { missing: "Windows has no text recognition for English on this PC (Settings, Time & language, Language & region: English (United States) with its optical character recognition), so rendered text isn't read back." }
+    return { path: helper.path, args: helper.args, reads: helper.check["hi-IN"] ? ["latin", "devanagari"] : ["latin"] }
+  }
   if (platform !== "darwin") return { missing: "Reading rendered text on this system needs the Media Runtime's OCR, which isn't in it yet." }
   const source = readFileSync(HELPER)
   const path = join(binDir, `ocr-${createHash("sha256").update(source).digest("hex").slice(0, 12)}`)

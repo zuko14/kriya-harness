@@ -339,8 +339,11 @@ async function qg10({ plan, run, thresholds, tilePath, binDir, work, motion, gly
   // TP7 (EQ-17, SPIKES §6): a tile drawn with a type kit is read in Devanagari too (hi-IN), and the
   // scripts no reader reads are checked glyph by glyph. A tile without a kit is read as before
   const scriptsOf = (tile) => scriptsIn(intendedText(tile))
-  const devanagari = (tile) => !!tile.node.type && scriptsOf(tile).includes("devanagari") && scriptsOf(tile).every((script) => Object.hasOwn(OCR_READS, script))
-  const unreadable = (tile) => !!tile.node.type && scriptsOf(tile).some((script) => !Object.hasOwn(OCR_READS, script))
+  // The scripts this computer's reader reads (Windows: Latin, and Devanagari only where it has Hindi); the rest go to the glyph check
+  const readable = new Set(helper.reads ?? Object.keys(OCR_READS))
+  const devanagari = (tile) => !!tile.node.type && scriptsOf(tile).includes("devanagari") && scriptsOf(tile).every((script) => Object.hasOwn(OCR_READS, script) && readable.has(script))
+  const unreadable = (tile) => !!tile.node.type && scriptsOf(tile).some((script) => !Object.hasOwn(OCR_READS, script) || !readable.has(script))
+  const read = (folder, ...rest) => run(helper.path, [...(helper.args ?? []), folder, ...rest], { timeoutMs: 300_000 })
   try {
     mkdirSync(join(dir, "hi"))
     const fileOf = (tile, i) => join(dir, devanagari(tile) ? "hi" : "", `t${String(i).padStart(4, "0")}.png`)
@@ -354,11 +357,11 @@ async function qg10({ plan, run, thresholds, tilePath, binDir, work, motion, gly
       // The tile from zero: a seek rounded to just before a frame made the overlay's first output plain grey, an empty read (found on real footage)
       await run("ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-ss", at.toFixed(3), "-i", tilePath(tile.key), "-f", "lavfi", "-i", `color=c=0x808080:s=${plan.output.width}x${plan.output.height}`, "-filter_complex", "[0:v]setpts=PTS-STARTPTS[tile];[1:v][tile]overlay=shortest=1", "-frames:v", "1", "-y", fileOf(tile, i)], { timeoutMs: 60_000 })
     }
-    let seen = readOcr(await run(helper.path, [dir], { timeoutMs: 300_000 }))
+    let seen = readOcr(await read(dir))
     // The reader swallows its own errors: every tile blank at once is the reader, not the screen (found under load).
     // One more read; a render that's really blank still fails
-    if (tiles.length > 1 && tiles.every((_, i) => !seen.get(`t${String(i).padStart(4, "0")}.png`)?.text)) seen = readOcr(await run(helper.path, [dir], { timeoutMs: 300_000 }))
-    if (tiles.some(devanagari)) for (const [name, read] of readOcr(await run(helper.path, [join(dir, "hi"), OCR_READS.devanagari], { timeoutMs: 300_000 }))) seen.set(name, read)
+    if (tiles.length > 1 && tiles.every((_, i) => !seen.get(`t${String(i).padStart(4, "0")}.png`)?.text)) seen = readOcr(await read(dir))
+    if (tiles.some(devanagari)) for (const [name, read] of readOcr(await read(join(dir, "hi"), OCR_READS.devanagari))) seen.set(name, read)
     const judged = judgeCopy(tiles.map((tile, i) => {
       const read = seen.get(`t${String(i).padStart(4, "0")}.png`)
       return { tile, seen: read?.text ?? "", unsure: read?.unsure ?? [], reads: devanagari(tile) ? ["latin", "devanagari"] : ["latin"] }

@@ -102,6 +102,10 @@ export function fromOklab([L, a, b]) {
 
 /* ───────────────────────────── statistics ───────────────────────────── */
 
+// What counts as a near-neutral pixel for white balance (OKLab chroma, lightness)
+// muted: the wider net for a shot whose whole picture carries a cast (nothing is near grey any more)
+export const NEUTRAL = { chroma: 0.03, muted: 0.08, lightness: [0.3, 0.92] }
+
 /**
  * Colour statistics of RGB24 pixels: OKLab mean and covariance, a 16-bin lightness
  * histogram, contrast (lightness spread) and saturation (mean chroma). Numbers only.
@@ -112,6 +116,10 @@ export function statsOf(rgb, step = 1) {
   const moment = [0, 0, 0, 0, 0, 0] // LL La Lb aa ab bb
   const luma = new Array(16).fill(0)
   let [n, chroma] = [0, 0]
+  // Near-neutral pixels (low chroma, mid lightness): where a colour cast shows without a painted wall or a shirt's own colour
+  const grey = [0, 0, 0]
+  const muted = [0, 0, 0]
+  let lit = 0
   for (let i = 0; i + 2 < rgb.length; i += 3 * step) {
     const [L, a, b] = toOklab([rgb[i] / 255, rgb[i + 1] / 255, rgb[i + 2] / 255])
     mean[0] += L
@@ -124,7 +132,19 @@ export function statsOf(rgb, step = 1) {
     moment[4] += a * b
     moment[5] += b * b
     luma[Math.min(15, Math.floor(L * 16))]++
-    chroma += Math.hypot(a, b)
+    const c = Math.hypot(a, b)
+    chroma += c
+    if (L > NEUTRAL.lightness[0] && L < NEUTRAL.lightness[1]) lit++
+    if (L > NEUTRAL.lightness[0] && L < NEUTRAL.lightness[1] && c < NEUTRAL.muted) {
+      muted[0] += a
+      muted[1] += b
+      muted[2]++
+      if (c < NEUTRAL.chroma) {
+        grey[0] += a
+        grey[1] += b
+        grey[2]++
+      }
+    }
     n++
   }
   if (!n) throw new RangeError("there are no pixels to measure")
@@ -135,7 +155,7 @@ export function statsOf(rgb, step = 1) {
     [e[1] - m[0] * m[1], e[3] - m[1] * m[1], e[4] - m[1] * m[2]],
     [e[2] - m[0] * m[2], e[4] - m[1] * m[2], e[5] - m[2] * m[2]],
   ]
-  return { mean: m, cov, luma: luma.map((v) => v / n), contrast: Math.sqrt(Math.max(0, cov[0][0])), saturation: chroma / n, n }
+  return { mean: m, cov, luma: luma.map((v) => v / n), contrast: Math.sqrt(Math.max(0, cov[0][0])), saturation: chroma / n, n, neutral: grey[2] ? { a: grey[0] / grey[2], b: grey[1] / grey[2], share: grey[2] / n } : null, muted: muted[2] ? { a: muted[0] / muted[2], b: muted[1] / muted[2], share: muted[2] / lit } : null }
 }
 
 /** Samples `frames` frames of [from, to) seconds of a file, as small RGB24, through FFmpeg. */
@@ -266,4 +286,45 @@ export function balanceOps(clips, limits = OFF) {
     else settled.push({ clip, stats })
   }
   return ops
+}
+
+/* ─────────────────────────── primary correction ─────────────────────────── */
+
+// Where a well-exposed, neutral shot sits (OKLab), and how far a correction may move it.
+// Calibrated on FFmpeg 9.0.2 (2026-12-09): colortemperature moves a grey's b by ≈ −1.6e-5 per kelvin near 6500 K.
+// Exposure is in stops and renders as a gamma lift (gradeSteps), so blacks stay black and whites white
+// White balance reads only near-neutral pixels (at least minNeutral of the frame) and goes `balance` of the way:
+// a correction that overshoots on a green wall is worse than one that leaves a little warmth. Exposure isn't lifted
+// past `clipped` of the frame already near white
+export const CORRECT = { lightness: 0.56, deadL: 0.05, maxEv: 1.2, deadB: 0.008, kPerB: 1 / 1.6e-5, kelvin: [5500, 7500], balance: 0.5, minNeutral: 0.05, chroma: 0.035, minChroma: 0.012, maxSaturation: 1.15, contrast: 0.15, minContrast: 0.03, maxGain: 1.2, clipped: 0.04 }
+const round = (v, step) => Number((Math.round(v / step) * step).toFixed(4))
+
+/**
+ * A shot's primary correction from its statistics (statsOf): exposure toward mid-grey, a colour cast
+ * neutralised by temperature, flat footage given a little contrast and colour. Gentle by design: a
+ * correction makes footage look right, the look is the person's. A shot with almost no colour is
+ * taken as black and white on purpose and left uncoloured. null when nothing needs correcting.
+ * @returns {{ ev?: number, temperature?: number, saturation?: number, gain?: number } | null}
+ */
+export function autoCorrection(stats, c = CORRECT) {
+  const [L] = stats.mean
+  const out = {}
+  const dL = c.lightness - L
+  // Highlights already near white (the top sixteenth of lightness) hold a lift back to a quarter
+  const bright = stats.luma?.[15] ?? 0
+  const lift = dL > 0 && bright > c.clipped ? 0.25 : 1
+  // In stops: OKLab lightness is about the cube root of luminance, so a doubling of light is ×2^(1/3)
+  const stops = L > 0.001 ? 3 * Math.log2(c.lightness / L) : c.maxEv
+  if (Math.abs(dL) > c.deadL) out.ev = round(Math.max(-c.maxEv, Math.min(c.maxEv, stops * 0.8 * lift)), 0.05)
+  // The cast from near-neutral pixels only; a frame with too few of them keeps its white balance
+  // else from muted pixels when they're most of the lit picture (a cast over everything), never from saturated objects
+  const cast = stats.neutral && stats.neutral.share >= c.minNeutral ? stats.neutral.b : stats.muted && stats.muted.share >= 0.3 ? stats.muted.b : null
+  if (cast !== null && stats.saturation >= c.minChroma && Math.abs(cast) > c.deadB) out.temperature = round(Math.max(c.kelvin[0], Math.min(c.kelvin[1], 6500 + cast * c.kPerB * c.balance)), 50)
+  if (stats.saturation >= c.minChroma && stats.saturation < c.chroma) out.saturation = round(Math.min(c.maxSaturation, c.chroma / stats.saturation), 0.01)
+  // Below minContrast the frame is flat on purpose (a slate, a wall); a decoder's dither alone would read as "flat footage"
+  if (stats.contrast >= c.minContrast && stats.contrast < c.contrast * 0.85) out.gain = round(Math.min(c.maxGain, c.contrast / stats.contrast), 0.01)
+  // A gamma lift flattens a little (measured: +0.55 stops cost 8% of the spread); give that back
+  if (out.ev > 0) out.gain = round(Math.min(c.maxGain, Math.max(out.gain ?? 1, 1 + 0.15 * out.ev)), 0.01)
+  for (const [k, v] of Object.entries(out)) if ((k === "ev" && v === 0) || (k !== "ev" && k !== "temperature" && v === 1) || (k === "temperature" && v === 6500)) delete out[k]
+  return Object.keys(out).length ? out : null
 }

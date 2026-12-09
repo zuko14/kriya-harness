@@ -67,16 +67,14 @@ test("Linux: bubblewrap's arguments unshare everything (the network too), bind t
   assert.throws(() => bwrapArgs({ read: ["relative/path"], write: [] }), /no such file|plain absolute/i)
 })
 
-test("Windows: only a runner the Media Runtime ships and verified; none, and motion is refused, never run open", () => {
+test("Windows: only a runner this PC's self-test proved, Chrome included; none, and motion is refused, never run open", () => {
   assert.equal(confinement("win32", () => false, { runner: () => null }).kind, null)
   assert.match(confinement("win32", () => false, { runner: () => null }).missing, /AppContainer/)
   assert.deepEqual(confinement("win32", () => false, { runner: () => "C:\\kriya\\runner.exe" }), { kind: "appcontainer", path: "C:\\kriya\\runner.exe" })
-  // The runner comes only from the active runtime's manifest, present on disk; no signed manifest has one yet
-  const runtime = { dir: "/r", manifest: { platforms: { "win32-x64": { artifacts: [{ id: "appcontainer-runner", entry: "runner.exe" }] } } } }
-  assert.equal(windowsRunner(runtime, (p) => p === join("/r", "appcontainer-runner", "runner.exe")), join("/r", "appcontainer-runner", "runner.exe"))
-  assert.equal(windowsRunner(runtime, () => false), null)
-  assert.equal(windowsRunner({ dir: "/r", manifest: { platforms: { "darwin-arm64": { artifacts: [] } } } }), null)
-  assert.equal(windowsRunner(null), null)
+  // The runner is the one built and proved on this PC (windows.js); for Chrome, only if Chrome ran inside it
+  assert.equal(windowsRunner(() => ({ path: "C:\\k\\runner.exe", chrome: true, loopback: true })), "C:\\k\\runner.exe")
+  assert.equal(windowsRunner(() => ({ path: "C:\\k\\runner.exe", chrome: false, loopback: false })), null)
+  assert.equal(windowsRunner(() => null), null)
   assert.deepEqual(appContainerArgs({ read: ["C:\\rt"], write: ["C:\\work"] }), ["--read", "C:\\rt", "--write", "C:\\work", "--network", "loopback", "--"])
   const wrapped = confine("C:\\chrome.exe", ["--headless"], { read: ["C:\\rt"], write: ["C:\\work"] }, { kind: "appcontainer", path: "C:\\runner.exe" })
   assert.deepEqual([wrapped.command, ...wrapped.args.slice(-2)], ["C:\\runner.exe", "C:\\chrome.exe", "--headless"])
@@ -86,7 +84,7 @@ test("Windows: only a runner the Media Runtime ships and verified; none, and mot
   assert.throws(() => confine("/x", [], { read: [], write: [] }, { kind: "something" }), (e) => e.reason === "no_confinement")
 })
 
-test("ES-03: FFmpeg and FFprobe without network: sandbox-exec on macOS, bubblewrap on Linux (refused without it), today's path on Windows", () => {
+test("ES-03: FFmpeg and FFprobe without network: sandbox-exec on macOS, bubblewrap on Linux, the proved runner on Windows (refused without either)", () => {
   const mac = confined("ffmpeg", ["-i", "a"], { platform: "darwin", exists: () => true })
   assert.equal(mac[0], "/usr/bin/sandbox-exec")
   const linux = confined("/usr/bin/ffprobe", ["x"], { platform: "linux", exists: (p) => p === "/usr/bin/bwrap" })
@@ -94,7 +92,7 @@ test("ES-03: FFmpeg and FFprobe without network: sandbox-exec on macOS, bubblewr
   assert.ok(linux[1].includes("--unshare-net") && linux[1].includes("--die-with-parent"))
   assert.deepEqual(linux[1].slice(-3), ["--", "/usr/bin/ffprobe", "x"])
   assert.throws(() => confined("ffmpeg", [], { platform: "linux", exists: () => false }), (e) => e.reason === "no_confinement")
-  assert.deepEqual(confined("ffmpeg.exe", ["x"], { platform: "win32", exists: () => true }), ["ffmpeg.exe", ["x"]], "no runner yet: not wrapped, and not called confined")
+  assert.throws(() => confined("ffmpeg.exe", ["x"], { platform: "win32", exists: () => true, runner: () => null }), (e) => e.reason === "no_confinement", "no proved runner: refused, never run open")
   assert.deepEqual(confined("swiftc", ["x"], { platform: "linux", exists: () => false }), ["swiftc", ["x"]], "only the media tools")
 })
 

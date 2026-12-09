@@ -6,7 +6,7 @@ import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { cpSync, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs"
 import { once } from "node:events"
-import { dirname, join } from "node:path"
+import { dirname, isAbsolute, join, parse } from "node:path"
 import { promisify } from "node:util"
 
 import { kriyaHome } from "../../paths.js"
@@ -19,17 +19,46 @@ const GB = 1e9
 export const platformId = () => `${process.platform}-${process.arch}`
 export const mediaRoot = (home = kriyaHome()) => join(home, "media")
 
+// Windows' own variables a program needs to start at all (SystemRoot for sockets and crypto, PATHEXT and
+// COMSPEC for finding programs, the profile and temp folders); none is a secret of Kriya's
+const WINDOWS_ENV = ["PATHEXT", "SystemRoot", "SystemDrive", "windir", "COMSPEC", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS"]
+
 /** A child's environment, built from scratch: nothing of Kriya's is inherited (ES-23). */
-export function childEnv(home = kriyaHome(), env = process.env) {
+export function childEnv(home = kriyaHome(), env = process.env, platform = process.platform) {
   const root = mediaRoot(home)
-  return { PATH: env.PATH, HOME: env.HOME, TMPDIR: env.TMPDIR, UV_CACHE_DIR: join(root, ".downloads", "uv"), UV_PYTHON_INSTALL_DIR: join(root, ".python"), UV_NO_CONFIG: "1" }
+  // process.env is case-blind on Windows; a plain object (tests) isn't, so the names are Windows' own spelling
+  const windows = platform === "win32" ? Object.fromEntries(WINDOWS_ENV.map((name) => [name, env[name]])) : {}
+  return { PATH: env.PATH, HOME: env.HOME, TMPDIR: env.TMPDIR, ...windows, UV_CACHE_DIR: join(root, ".downloads", "uv"), UV_PYTHON_INSTALL_DIR: join(root, ".python"), UV_NO_CONFIG: "1" }
+}
+
+/** The interpreter of a uv environment: Scripts\python.exe on Windows, bin/python elsewhere. */
+export const venvPython = (venv, platform = process.platform) => (platform === "win32" ? join(venv, "Scripts", "python.exe") : join(venv, "bin", "python"))
+
+// Windows 10 1803+ ships bsdtar here, and it reads zip. Never a PATH lookup: Git's GNU tar takes "C:" for a remote host
+const windowsTar = (env = process.env) => join(env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
+
+/** An archive entry that would land outside its folder (zip-slip): absolute, a drive, or a ".." step. */
+export const unsafeEntry = (name) => isAbsolute(name) || /^[A-Za-z]:/.test(name) || name.startsWith("\\") || name.split(/[\\/]/).includes("..")
+
+/** Unpacks a zip into `target` after reading its names: one unsafe name and nothing is unpacked. */
+export async function unzipInto(part, target, run, os = process.platform) {
+  const [list, extract] = os === "win32" ? [[windowsTar(), ["-tf", part]], [windowsTar(), ["-xf", part, "-C", target]]] : [["unzip", ["-Z1", part]], ["unzip", ["-q", "-o", part, "-d", target]]]
+  const bad = (await run(...list)).split(/\r?\n/).find((name) => name && unsafeEntry(name))
+  if (bad) throw new RuntimeError(`The archive has an entry outside its folder (${bad.slice(0, 120)}), so nothing was unpacked.`)
+  await run(...extract)
 }
 
 export const runChild = (home) => async (command, args) => (await exec(command, args, { env: childEnv(home), maxBuffer: 64 * 1024 * 1024 })).stdout
 
 const freeBytes = (dir) => {
-  const { bavail, bsize } = statfsSync(dir)
-  return Number(bavail) * Number(bsize)
+  let stats
+  try {
+    stats = statfsSync(dir)
+  } catch {
+    // shortcut: libuv's Windows statfs is asked of a folder; if a folder is refused, the drive's root (C:\) answers for the same disk
+    stats = statfsSync(parse(dir).root)
+  }
+  return Number(stats.bavail) * Number(stats.bsize)
 }
 
 const sizeOf = (path) => (existsSync(path) ? statSync(path).size : 0)
@@ -89,25 +118,25 @@ async function download(artifact, part, onBytes = () => {}) {
   }
 }
 
-async function placeArtifact(artifact, root, dir, home, say, progress = () => {}) {
+async function placeArtifact(artifact, root, dir, home, say, progress = () => {}, os = process.platform) {
   say(`Downloading ${artifact.id} ${artifact.version} (${(artifact.bytes / 1e6).toFixed(0)} MB)`)
   const part = join(root, ".downloads", `${artifact.sha256}.part`)
   progress({ step: artifact.id, done: sizeOf(part), total: artifact.bytes })
   await download(artifact, part, (done) => progress({ step: artifact.id, done, total: artifact.bytes }))
   const target = join(dir, artifact.id)
   mkdirSync(target, { recursive: true })
-  if (artifact.unpack === "zip") await runChild(home)("unzip", ["-q", "-o", part, "-d", target])
+  if (artifact.unpack === "zip") await unzipInto(part, target, runChild(home), os)
   else cpSync(part, join(target, artifact.entry))
   rmSync(part)
 }
 
-async function placePython(python, dir, run, say, progress) {
+async function placePython(python, dir, run, say, progress, os = process.platform) {
   say(`Installing the ${python.id} environment (Python ${python.version}, ${python.packages.length} packages)`)
   progress({ step: python.id, done: null, total: null })
   const lock = join(dir, `${python.id}.lock`)
   writeFileSync(lock, python.requirements)
   const venv = join(dir, "python")
-  const interpreter = join(venv, "bin", "python")
+  const interpreter = venvPython(venv, os)
   await run("uv", ["venv", "--python", python.version, venv])
   await run("uv", ["pip", "install", "--python", interpreter, "--require-hashes", "--only-binary", ":all:", "--index-url", "https://pypi.org/simple", "-r", lock])
   await run(interpreter, ["-c", `import ${python.check}`])
@@ -174,21 +203,24 @@ export async function install({ text, data }, { home = kriyaHome(), platform = p
     return activeRuntime(home)
   }
 
-  try {
-    await run("uv", ["--version"])
-  } catch {
-    throw new RuntimeError(`uv isn't installed: ${spec.system.find((tool) => tool.id === "uv")?.fix ?? "install uv"}.`)
+  if (spec.python) {
+    try {
+      await run("uv", ["--version"])
+    } catch {
+      throw new RuntimeError(`uv isn't installed: ${spec.system.find((tool) => tool.id === "uv")?.fix ?? "install uv"}.`)
+    }
   }
   // An archive and its unpacked copy exist at once, and unpack to about twice its size
-  const needed = spec.artifacts.reduce((sum, artifact) => sum + artifact.bytes * 3, spec.python.estimateBytes)
+  const needed = spec.artifacts.reduce((sum, artifact) => sum + artifact.bytes * 3, spec.python?.estimateBytes ?? 0)
   const available = free(dirname(dir))
   if (available < needed) throw new RuntimeError(`This needs about ${(needed / GB).toFixed(1)} GB free, and there are ${(available / GB).toFixed(1)} GB.`)
 
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
   try {
-    for (const artifact of spec.artifacts) await placeArtifact(artifact, root, dir, home, say, progress)
-    await placePython(spec.python, dir, run, say, progress)
+    const os = platform.split("-")[0]
+    for (const artifact of spec.artifacts) await placeArtifact(artifact, root, dir, home, say, progress, os)
+    if (spec.python) await placePython(spec.python, dir, run, say, progress, os)
     writeFileSync(join(dir, "manifest.json"), text)
     writeFileSync(join(dir, ".complete"), hash)
     // The environment no longer needs it, and it's as big as the environment
@@ -235,7 +267,7 @@ export async function installPack({ text, data }, id, { home = kriyaHome(), plat
   mkdirSync(join(root, ".downloads"), { recursive: true })
   mkdirSync(dir, { recursive: true })
   try {
-    for (const artifact of pack.artifacts) await placeArtifact(artifact, root, dir, home, say)
+    for (const artifact of pack.artifacts) await placeArtifact(artifact, root, dir, home, say, undefined, platform.split("-")[0])
     writeFileSync(join(dir, ".complete"), hash)
   } catch (error) {
     rmSync(dir, { recursive: true, force: true })

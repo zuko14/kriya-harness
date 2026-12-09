@@ -414,11 +414,13 @@ test("ET-REG-01: the switch is off in code; on by default only where the Studio 
   switchEnv(args, env)
   assert.equal(env.KRIYA_EDIT, "on")
   assert.deepEqual(args, [])
-  // Where it runs (macOS on Apple silicon): on unless the person said off; anywhere else: off, always
+  // macOS on Apple silicon: on unless the person said off. Windows x64: off until the person turns it on
+  // (default waits for the owner's sign-off on a real PC). Anywhere else: off, always
   for (const [platform, given, expected] of [
     ["darwin-arm64", [], "on"],
     ["darwin-arm64", ["--no-edit"], "off"],
     ["win32-x64", [], "off"],
+    ["win32-x64", ["--edit"], "on"],
     ["win32-arm64", [], "off"],
     ["linux-x64", [], "off"],
     ["darwin-x64", [], "off"],
@@ -428,12 +430,12 @@ test("ET-REG-01: the switch is off in code; on by default only where the Studio 
     editDefault(e, platform)
     assert.equal(e.KRIYA_EDIT, expected, `${platform} ${given}`)
   }
-  assert.deepEqual([...EDIT_PLATFORMS], ["darwin-arm64"])
+  assert.deepEqual([...EDIT_PLATFORMS], ["darwin-arm64", "win32-x64"])
 
   const home = freshHome()
   const off = await kriya(["edit", "doctor"], { KRIYA_EDIT: "off", KRIYA_HOME: home })
   assert.equal(off.code, 1)
-  assert.match(off.stdout, editSupported() ? /Editing is off/ : /runs on macOS on Apple silicon for now/)
+  assert.match(off.stdout, editSupported() ? /Editing is off/ : /runs on macOS on Apple silicon and Windows x64 for now/)
   assert.doesNotMatch(off.stdout, /FFmpeg/)
   assert.equal(existsSync(join(home, "media")), false)
 
@@ -488,4 +490,34 @@ test("ES-23: children get a built environment, never the device token", async ()
   assert.equal(JSON.stringify(env).includes("secret"), false)
   assert.equal(env.PATH, "/bin")
   assert.ok(env.UV_CACHE_DIR.startsWith("/tmp/home"), "the runtime's files stay in the runtime's folder")
+})
+
+test("EB-11: one setup installs the core, then the speech pack the signed manifest offers, where speech-to-text finds it; a wrong licence installs no pack", async () => {
+  const home = freshHome()
+  const weights = Buffer.alloc(120_000, 5)
+  const config = Buffer.from('{"n_mels":128}')
+  const files = await fileServer({ "/tool.bin": Buffer.alloc(200_000, 7), "/weights.safetensors": weights, "/config.json": config })
+  try {
+    const { MODEL, recogniser } = await import("../src/edit/index/layers/words.js")
+    const { installAll } = await import("../src/edit/runtime/complete.js")
+    const part = (entry, data, over = {}) => ({ id: MODEL, version: "a4aaeec", url: `${files.url}/${entry}`, sha256: sha256(data), bytes: data.length, unpack: "none", entry, licence: "MIT", ...over })
+    const manifest = fixtureManifest(files.url)
+    assert.equal(recogniser(await installAll(open(manifest), options(home)), PLATFORM).missing, "The speech model isn't installed with this Media Runtime yet.", "a manifest without the pack: the core only, as before")
+    const withSpeech = fixtureManifest(files.url, { version: "2026.11.2" })
+    withSpeech.platforms[PLATFORM].packs = { "pack-speech": { artifacts: [part("weights.safetensors", weights), part("config.json", config)] } }
+    const result = await installAll(open(withSpeech), options(home))
+    const dir = join(home, "media", "2026.11.2", "packs", "pack-speech", MODEL)
+    assert.deepEqual(readFileSync(join(dir, "weights.safetensors")), weights)
+    assert.deepEqual(readFileSync(join(dir, "config.json")), config)
+    const found = recogniser(result, PLATFORM)
+    assert.equal(found.missing, undefined)
+    assert.equal(found.model, dir, "speech-to-text finds the pack's model")
+
+    const refused = fixtureManifest(files.url, { version: "2026.11.9" })
+    refused.platforms[PLATFORM].packs = { "pack-speech": { artifacts: [part("weights.safetensors", weights, { licence: "CC-BY-NC-4.0" })] } }
+    await assert.rejects(installAll(open(refused), options(home)), /licence table/)
+    assert.equal(existsSync(join(home, "media", "2026.11.9")), false)
+  } finally {
+    await files.close()
+  }
 })

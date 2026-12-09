@@ -21,7 +21,7 @@ export const LAYERS = [
 const RANK = Object.fromEntries(LAYERS.map((layer, i) => [layer.id, i]))
 const OF = {
   broll: ["place_broll", "place_over", "transition"],
-  look: ["grade", "match_color", "apply_lut", "fix_exposure", "set_look", "add_effect", "add_adjustment", "remove_effect"],
+  look: ["grade", "match_color", "apply_lut", "fix_exposure", "auto_correct", "set_look", "add_effect", "add_adjustment", "remove_effect"],
   captions: ["caption_style", "caption_edit", "caption_emphasis", "add_title", "add_lower_third", "add_motion", "text_behind", "set_type_kit"],
   audio: ["add_sfx", "set_music", "music_shape", "duck", "clean_voice", "set_level", "room_tone"],
 }
