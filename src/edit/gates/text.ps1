@@ -46,6 +46,17 @@ foreach ($item in Get-ChildItem -LiteralPath $Folder -Filter *.png -File | Sort-
     $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
     $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
     $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+    # Windows' reader can miss a large line at full size that it reads at half (a 1080p intro card, found on real
+    # renders): a page read empty is read once more at half size. A blank page is still blank, and what's read is
+    # still judged word by word, so this finds text that's there and never excuses text that isn't
+    if (@($result.Lines).Count -eq 0) {
+      $transform = New-Object Windows.Graphics.Imaging.BitmapTransform
+      $transform.ScaledWidth = [uint32][Math]::Max(1, [Math]::Floor($decoder.PixelWidth / 2))
+      $transform.ScaledHeight = [uint32][Math]::Max(1, [Math]::Floor($decoder.PixelHeight / 2))
+      $transform.InterpolationMode = [Windows.Graphics.Imaging.BitmapInterpolationMode]::Fant
+      $half = Await ($decoder.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8, [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied, $transform, [Windows.Graphics.Imaging.ExifOrientationMode]::IgnoreExifOrientation, [Windows.Graphics.Imaging.ColorManagementMode]::DoNotColorManage)) ([Windows.Graphics.Imaging.SoftwareBitmap])
+      $result = Await ($engine.RecognizeAsync($half)) ([Windows.Media.Ocr.OcrResult])
+    }
   } finally {
     $stream.Dispose()
   }

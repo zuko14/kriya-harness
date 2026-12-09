@@ -150,13 +150,22 @@ const FACE = /@font-face\{font-family:'[^']+';src:url\("kriya-font:([a-z0-9-]+)"
 /** The font ids a composition asks for. */
 export const fontsAsked = (html) => [...String(html).matchAll(FACE)].map((m) => m[1])
 
+// Windows reads Helvetica as Arial (its font substitutes), so both names get Arial's four faces: regular up to
+// 599, Bold from 600, each with its italic. A heavier weight is Bold, never Arial Black (a family in its own right)
+const ARIAL_FACES = [["normal", "100 599", '"Arial"),local("ArialMT"'], ["normal", "600 900", '"Arial Bold"),local("Arial-BoldMT"'], ["italic", "100 599", '"Arial Italic"),local("Arial-ItalicMT"'], ["italic", "600 900", '"Arial Bold Italic"),local("Arial-BoldItalicMT"']]
+export const WINDOWS_ARIAL = ["Helvetica", "Arial"].flatMap((family) => ARIAL_FACES.map(([style, weight, names]) => `@font-face{font-family:${family};font-style:${style};font-weight:${weight};src:local(${names})}`)).join("")
+
 /**
  * A composition with each asked font's file put in as data. A font this computer
  * doesn't have is dropped from the page, so its system stack draws.
  * @param {string} html
  * @param {Map<string, string> | undefined} files font id → path, from installedFonts()
  */
-export function withFonts(html, files) {
+export function withFonts(html, files, platform = process.platform) {
+  // Windows: the system stacks end in Arial, and Arial at 800 is Arial Black, too tall for a 1.2 line (every
+  // heading and caption came back clipped, so every gate failed); Arial Bold stands in, the weight a Mac's
+  // Helvetica Neue draws. local() fetches nothing. Here, not in the document, so pre-TP7 tiles stay byte for byte
+  if (platform === "win32") html = html.replace("<style>", `<style>${WINDOWS_ARIAL}`)
   if (!html.includes("kriya-font:")) return html
   return html.replace(FACE, (rule, id) => {
     const path = files?.get(id)

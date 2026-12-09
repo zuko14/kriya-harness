@@ -57,7 +57,9 @@ export function createIndexer({ db, cache, binDir, language = "en", run = runToo
       resources: ["gpu"],
       async run({ path, facts, signal, fingerprint }) {
         if (!facts.hasAudio) unavailable("This file has no sound, so it has no words.")
-        const engine = recogniser(runtime(), platform)
+        // recogniser reads the manifest by platform id (win32-x64, darwin-arm64), not process.platform: with
+        // "win32" a Windows runtime's speech was never found, and a Mac was given faster-whisper for mlx
+        const engine = recogniser(runtime(), `${platform}-${process.arch}`)
         if (engine.missing) unavailable(engine.missing)
         const audio = join(cache, "speech", `${fingerprint}.wav`)
         mkdirSync(join(cache, "speech"), { recursive: true })

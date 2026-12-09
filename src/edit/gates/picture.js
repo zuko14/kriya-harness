@@ -99,7 +99,9 @@ const SMALL = { w: 96, h: 96 }
 /** A tile's frames, small, as alpha: is there motion at all, and how many frames are there. */
 export async function tileFrames(file, run) {
   const chunks = []
-  await run("ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-i", file, "-vf", `alphaextract,scale=${SMALL.w}:${SMALL.h},format=gray`, "-f", "rawvideo", "pipe:1"], { timeoutMs: 120_000, onStdout: (chunk) => chunks.push(chunk) })
+  // accurate_rnd: FFmpeg 9's fast rounding lifted a fully transparent tile to 1-3 when scaled (found on Windows,
+  // Gyan's 9.1), so every pixel looked covered and a small caption's motion was never weighed by its own share
+  await run("ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-i", file, "-vf", `alphaextract,scale=${SMALL.w}:${SMALL.h}:flags=bicubic+accurate_rnd,format=gray`, "-f", "rawvideo", "pipe:1"], { timeoutMs: 120_000, onStdout: (chunk) => chunks.push(chunk) })
   const data = Buffer.concat(chunks)
   const size = SMALL.w * SMALL.h
   const frames = []

@@ -1,6 +1,10 @@
 import { execFileSync } from "node:child_process"
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
+
+import { cscPath } from "../../src/edit/engine/windows.js"
 
 import { heard, lengthOf } from "./script.js"
 
@@ -28,12 +32,34 @@ export function rawTake(file) {
 
 export function fakeRuntime(home) {
   const dir = join(home, "media", "9.9.9")
-  mkdirSync(join(dir, "python", "bin"), { recursive: true })
   mkdirSync(join(dir, "models", "whisper-large-v3-turbo"), { recursive: true })
-  const python = join(dir, "python", "bin", "python")
-  writeFileSync(python, `#!/bin/sh\ncat <<'EOF'\n${heard().map((w) => JSON.stringify({ w: ` ${w.text}`, s: w.s.toFixed(3), e: w.e.toFixed(3), p: 0.95 })).join("\n")}\nEOF\n`)
-  chmodSync(python, 0o755)
-  writeFileSync(join(dir, "manifest.json"), "{}")
+  const lines = heard().map((w) => JSON.stringify({ w: ` ${w.text}`, s: w.s.toFixed(3), e: w.e.toFixed(3), p: 0.95 })).join("\n")
+  if (process.platform === "win32") {
+    // Windows runs no shell script: a stand-in python.exe, built once by Windows' own C# compiler, prints the
+    // lines kept beside it. The manifest names a Python environment, as one with speech-to-text would (EQ-23)
+    mkdirSync(join(dir, "python", "Scripts"), { recursive: true })
+    copyFileSync(standInExe(), join(dir, "python", "Scripts", "python.exe"))
+    writeFileSync(join(dir, "python", "Scripts", "heard.txt"), `${lines}\n`)
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify({ platforms: { "win32-x64": { python: { packages: [] } } } }))
+  } else {
+    mkdirSync(join(dir, "python", "bin"), { recursive: true })
+    const python = join(dir, "python", "bin", "python")
+    writeFileSync(python, `#!/bin/sh\ncat <<'EOF'\n${lines}\nEOF\n`)
+    chmodSync(python, 0o755)
+    writeFileSync(join(dir, "manifest.json"), "{}")
+  }
   writeFileSync(join(dir, ".complete"), "test")
   writeFileSync(join(home, "media", "current.json"), JSON.stringify({ current: "9.9.9", previous: null }))
+}
+
+// The Windows stand-in recogniser: prints heard.txt from its own folder, whatever it is asked
+const STAND_IN = `class P{static void Main(){System.Console.Out.Write(System.IO.File.ReadAllText(System.IO.Path.Combine(System.AppDomain.CurrentDomain.BaseDirectory,"heard.txt")));}}`
+function standInExe() {
+  const exe = join(tmpdir(), `kriya-test-recogniser-${createHash("sha256").update(STAND_IN).digest("hex").slice(0, 12)}.exe`)
+  if (existsSync(exe)) return exe
+  const source = `${exe}.${process.pid}.cs`
+  writeFileSync(source, STAND_IN)
+  execFileSync(cscPath(), ["/nologo", "/target:exe", `/out:${exe}.${process.pid}.exe`, source], { stdio: "ignore", windowsHide: true })
+  renameSync(`${exe}.${process.pid}.exe`, exe)
+  return exe
 }

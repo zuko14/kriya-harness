@@ -18,7 +18,7 @@ import { CONTRAST, cleanTypeKit, contrastRatio, kitNode, PAIRS, readableColors, 
 import { GRAPHICS_SCHEMA, GRAPHICS_SCHEMA_2, graphicProblems } from "../src/edit/director/graphics.js"
 import { consoleSchema, typeKitSchema } from "../src/edit/director/revise.js"
 import { ALL_LOOKS, ARRIVALS, captionAtRest, captionComposition, LOOKS, MARKS, MORE_CAPTION_LOOKS, pageLimits, pages, placeOf } from "../src/edit/engine/captions.js"
-import { clusterCount, FONT_LICENCES, FONT_PACK, fontFaces, fontsAsked, fontsFor, FONTS, fontStackFor, glyphProblems, installedFonts, OCR_READS, SCRIPT_FONTS, scriptRuns, scriptsIn, shippedOnly, withFonts } from "../src/edit/engine/fonts.js"
+import { clusterCount, FONT_LICENCES, FONT_PACK, fontFaces, fontsAsked, fontsFor, FONTS, fontStackFor, glyphProblems, installedFonts, OCR_READS, SCRIPT_FONTS, scriptRuns, scriptsIn, shippedOnly, WINDOWS_ARIAL, withFonts } from "../src/edit/engine/fonts.js"
 import { ALL_GRAPHIC_KINDS, cleanGraphic, countSteps, GRAPHIC_ACCENTS, GRAPHIC_KINDS, GRAPHIC_TONES, KIT2_KINDS, LOWER_STYLES_2 } from "../src/edit/engine/graphics.js"
 import { ALL_MOODS } from "../src/edit/engine/music-bed.js"
 import { blockComposition, lintComposition } from "../src/edit/engine/motion.js"
@@ -88,7 +88,11 @@ test("ET-TY-02: the fallback chain: shipped families first, the system stacks un
   assert.match(filled, /src:url\("data:font\/ttf;base64,bm90IHJlYWxseSBhIGZvbnQ="\)/)
   assert.doesNotMatch(filled, /kriya-font:|Noto Sans Telugu/)
   assert.equal(withFonts("<p>no fonts</p>", undefined), "<p>no fonts</p>")
-  assert.equal(withFonts(html, undefined), "<style></style>")
+  assert.equal(withFonts(html, undefined, "darwin"), "<style></style>")
+  // Windows: Arial's 800 is Arial Black, too tall for a 1.2 line; Arial Bold stands in, from this computer only
+  assert.equal(withFonts(html, undefined, "win32"), `<style>${WINDOWS_ARIAL}</style>`)
+  assert.equal(withFonts("<p>no style</p>", undefined, "win32"), "<p>no style</p>")
+  assert.deepEqual(lintComposition(withFonts(html, undefined, "win32")), [])
   // A composition asking for a font names no address a lint would refuse
   assert.deepEqual(lintComposition(html), [])
   // Installed means: the pack finished (.complete), and only files its signed manifest names
