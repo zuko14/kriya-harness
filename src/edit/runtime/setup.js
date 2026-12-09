@@ -6,7 +6,7 @@ import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { cpSync, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs"
 import { once } from "node:events"
-import { dirname, isAbsolute, join, parse } from "node:path"
+import { dirname, isAbsolute, join, parse, posix, win32 } from "node:path"
 import { promisify } from "node:util"
 
 import { kriyaHome } from "../../paths.js"
@@ -32,7 +32,7 @@ export function childEnv(home = kriyaHome(), env = process.env, platform = proce
 }
 
 /** The interpreter of a uv environment: Scripts\python.exe on Windows, bin/python elsewhere. */
-export const venvPython = (venv, platform = process.platform) => (platform === "win32" ? join(venv, "Scripts", "python.exe") : join(venv, "bin", "python"))
+export const venvPython = (venv, platform = process.platform) => (platform === "win32" ? win32.join(venv, "Scripts", "python.exe") : posix.join(venv, "bin", "python"))
 
 // Windows 10 1803+ ships bsdtar here, and it reads zip. Never a PATH lookup: Git's GNU tar takes "C:" for a remote host
 const windowsTar = (env = process.env) => join(env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")

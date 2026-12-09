@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { execFileSync, spawn } from "node:child_process"
+import { spawn } from "node:child_process"
 import { createHash, generateKeyPairSync, sign } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
@@ -175,12 +175,45 @@ test("ET-RT-01: a server that ignores Range starts the file over, and the hash s
   }
 })
 
+function storedZip(name, text) {
+  const n = Buffer.from(name, "utf8")
+  const c = Buffer.from(text, "utf8")
+  let crc = 0xffffffff
+  for (const byte of c) {
+    crc ^= byte
+    for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0)
+  }
+  crc = (crc ^ 0xffffffff) >>> 0
+  const local = Buffer.alloc(30 + n.length)
+  local.writeUInt32LE(0x04034b50, 0)
+  local.writeUInt16LE(20, 4)
+  local.writeUInt32LE(crc, 14)
+  local.writeUInt32LE(c.length, 18)
+  local.writeUInt32LE(c.length, 22)
+  local.writeUInt16LE(n.length, 26)
+  n.copy(local, 30)
+  const cdOffset = local.length + c.length
+  const cd = Buffer.alloc(46 + n.length)
+  cd.writeUInt32LE(0x02014b50, 0)
+  cd.writeUInt16LE(20, 4)
+  cd.writeUInt16LE(20, 6)
+  cd.writeUInt32LE(crc, 16)
+  cd.writeUInt32LE(c.length, 20)
+  cd.writeUInt32LE(c.length, 24)
+  cd.writeUInt16LE(n.length, 28)
+  n.copy(cd, 46)
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(1, 8)
+  eocd.writeUInt16LE(1, 10)
+  eocd.writeUInt32LE(cd.length, 12)
+  eocd.writeUInt32LE(cdOffset, 16)
+  return Buffer.concat([local, c, cd, eocd])
+}
+
 test("ET-RT-01: a zip artifact unpacks into the runtime", async () => {
   const home = freshHome()
-  const dir = mkdtempSync(join(tmpdir(), "kriya-zip-"))
-  writeFileSync(join(dir, "hello.txt"), "hello")
-  execFileSync("zip", ["-q", "fixture.zip", "hello.txt"], { cwd: dir })
-  const data = readFileSync(join(dir, "fixture.zip"))
+  const data = storedZip("hello.txt", "hello")
   const files = await fileServer({ "/tool.bin": data })
   try {
     await install(open(fixtureManifest(files.url, { data, over: { unpack: "zip", entry: "hello.txt" } })), options(home))
@@ -486,10 +519,11 @@ test("ET-REG-03: against a server with no editing the client says so, and hello 
 
 test("ES-23: children get a built environment, never the device token", async () => {
   const { childEnv } = await import("../src/edit/runtime/setup.js")
-  const env = childEnv("/tmp/home", { PATH: "/bin", HOME: "/h", KRIYA_DEVICE_TOKEN: "secret", KRIYA_TOKEN: "secret", OPENROUTER_API_KEY: "secret" })
+  const home = freshHome()
+  const env = childEnv(home, { PATH: "/bin", HOME: "/h", KRIYA_DEVICE_TOKEN: "secret", KRIYA_TOKEN: "secret", OPENROUTER_API_KEY: "secret" })
   assert.equal(JSON.stringify(env).includes("secret"), false)
   assert.equal(env.PATH, "/bin")
-  assert.ok(env.UV_CACHE_DIR.startsWith("/tmp/home"), "the runtime's files stay in the runtime's folder")
+  assert.ok(env.UV_CACHE_DIR.startsWith(home), "the runtime's files stay in the runtime's folder")
 })
 
 test("EB-11: one setup installs the core, then the speech pack the signed manifest offers, where speech-to-text finds it; a wrong licence installs no pack", async () => {

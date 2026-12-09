@@ -33,7 +33,7 @@ test("ES-23 on Windows: the child keeps the variables Windows needs and no secre
   for (const key of ["PATH", "SystemRoot", "USERPROFILE", "LOCALAPPDATA", "TEMP", "PATHEXT"]) assert.equal(env[key], WIN_ENV[key], key)
   for (const key of ["OPENROUTER_API_KEY", "KRIYA_TOKEN", "GITHUB_TOKEN"]) assert.equal(env[key], undefined, key)
   assert.equal(childEnv("/h", WIN_ENV, "darwin").SystemRoot, undefined, "a Mac gets none of them")
-  assert.equal(venvPython("C:\\rt\\python", "win32"), join("C:\\rt\\python", "Scripts", "python.exe"))
+  assert.equal(venvPython("C:\\rt\\python", "win32"), "C:\\rt\\python\\Scripts\\python.exe")
   assert.equal(venvPython("/rt/python", "darwin"), "/rt/python/bin/python")
 })
 
