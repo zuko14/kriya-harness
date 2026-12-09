@@ -190,7 +190,7 @@ test("ES-05: the profile denies outbound network but loopback, people's folders,
   }
   assert.equal(confinement("linux", () => false).kind, null, "no bubblewrap installed: nothing to confine with")
   assert.equal(confinement("darwin", () => true).kind, "sandbox-exec")
-  assert.throws(() => confine("chrome", [], { read: [], write: [] }, confinement("win32")), (e) => e.reason === "no_confinement")
+  assert.throws(() => confine("chrome", [], { read: [], write: [] }, confinement("win32", undefined, { runner: () => null })), (e) => e.reason === "no_confinement")
   const wrapped = confine("/bin/echo", ["hi"], { read: [], write: [] }, { kind: "sandbox-exec" })
   assert.deepEqual([wrapped.command, wrapped.args[0], wrapped.args.slice(-2)], ["/usr/bin/sandbox-exec", "-p", ["/bin/echo", "hi"]])
 })

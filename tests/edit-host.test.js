@@ -92,7 +92,7 @@ test("ET-HOST-01: one Host per machine: a second start attaches, and it outlives
     const starter = spawn(process.execPath, ["--input-type=module", "-e", `import { ensureHost } from ${JSON.stringify(pathToFileURL(join(ROOT, "src/edit/host/client.js")).href)}; const h = await ensureHost({ env: process.env, home: process.env.KRIYA_HOME }); console.log(h.pid); process.exit(0)`], { env: w.env, stdio: ["ignore", "pipe", "inherit"], windowsHide: true })
     let out = ""
     starter.stdout.on("data", (d) => (out += d))
-    await new Promise((done) => starter.on("exit", done))
+    await new Promise((done) => starter.on("close", done))
     const pid = Number(out.trim())
     assert.ok(pid > 0)
     await new Promise((done) => setTimeout(done, 200))

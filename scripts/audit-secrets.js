@@ -9,6 +9,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, extname, join } from "node:path"
+import { pathToFileURL } from "node:url"
 
 import { kriyaHome } from "../src/paths.js"
 
@@ -103,7 +104,7 @@ export function audit({ home, exports = exportsOf(home), env = process.env, user
   return { files, findings: findings.filter((f, i) => findings.findIndex((g) => g.file === f.file && g.kind === f.kind) === i) }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2)
   const home = args.includes("--home") ? args[args.indexOf("--home") + 1] : kriyaHome()
   const extra = args.flatMap((arg, i) => (arg === "--exports" ? [args[i + 1]] : []))
