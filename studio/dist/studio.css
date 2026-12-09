@@ -721,7 +721,7 @@ h2 { font-size: 13.5px; font-weight: 600; text-transform: none; letter-spacing: 
 .colour-status { margin: 0; }
 .colour-sliders { display: grid; gap: 4px 16px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
 .colour-row { display: grid; grid-template-columns: 84px minmax(0, 1fr) 64px; gap: 8px; align-items: center; min-height: 44px; }
-.colour-row input[type="range"] { width: 100%; min-height: 32px; }
+.colour-row input[type="range"] { width: 100%; min-height: 44px; }
 .colour-value { font-variant-numeric: tabular-nums; text-align: right; font-size: 12px; }
 .colour-strip .row.tight { flex-wrap: wrap; }
 .director-row > .note { flex: 1 1 320px; margin: 0; padding: 11px 16px; border-radius: 14px; color: var(--ink); background: var(--glass-thick); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); box-shadow: var(--rim), inset 3px 0 0 var(--teal), var(--lift); }

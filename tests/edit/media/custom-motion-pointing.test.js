@@ -328,6 +328,8 @@ test("the Studio: draw a box, ring or arrow on the monitor and send it; the cust
     // Draw a ring on the paused monitor: the drag in screen pixels, the mark in thousandths of the frame
     const drawOn = async (kind, from, to) => {
       await tools.getByRole("button", { name: kind, exact: true }).click()
+      // As a person would: the monitor in view first (Windows' taller fonts scroll it under the header by now)
+      await page.locator(".draw-layer").scrollIntoViewIfNeeded()
       const area = await page.locator(".draw-layer").boundingBox()
       await page.mouse.move(area.x + area.width * from[0], area.y + area.height * from[1])
       await page.mouse.down()

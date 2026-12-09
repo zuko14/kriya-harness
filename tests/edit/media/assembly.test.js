@@ -191,7 +191,9 @@ test("ET-ASM-UI: the storyboard by pointer and by keyboard, the bin, and mention
     await shoot(page, "1280-light-direct")
     await page.emulateMedia({ colorScheme: "dark" })
     assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(10, 18, 19)", "dark paper")
-    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector(".sb-card")).backgroundColor), "rgb(10, 18, 19)", "a card follows the theme")
+    // Since the glass material (71723b3) a card is the theme's --chip, reached through a 0.2 s transition
+    await page.waitForFunction(() => getComputedStyle(document.querySelector(".sb-card")).backgroundColor === "rgba(242, 234, 223, 0.075)", null, { timeout: 2000 }).catch(() => {})
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector(".sb-card")).backgroundColor), "rgba(242, 234, 223, 0.075)", "a card follows the theme")
     await shoot(page, "1280-dark-direct")
 
     // 360 px: the strip is a list, and each row has Move up and Move down
