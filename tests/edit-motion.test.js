@@ -176,16 +176,18 @@ test("ET-SEC-04 (lint): network, clocks, randomness, outside code and GSAP are r
 /* ─────────────────────────────── confinement ─────────────────────────────── */
 
 test("ES-05: the profile denies outbound network but loopback, people's folders, and lets back only what a render needs", () => {
-  // The macOS profile is plain text, so it's checked on every system: its paths are real everywhere (it resolves them)
-  const profile = sandboxProfile({ read: ["/usr/bin"], write: [realpathSync(tmpdir())] })
-  assert.match(profile, /\(deny network-outbound\)/)
-  assert.match(profile, /\(allow network-outbound \(remote ip "localhost:\*"\)\)/)
-  assert.doesNotMatch(profile, /unix-socket/, "no unix socket: the Host's and the daemon's sockets stay out of reach")
-  assert.doesNotMatch(profile, /local ip/, "a local-address rule opens every outbound connection (found in ED8)")
-  assert.match(profile, /\(deny file-read\* file-write\* \(subpath "\/Users"\) \(subpath "\/Volumes"\) \(subpath "\/private\/tmp"\) \(subpath "\/private\/var\/folders"\)/)
-  const lines = profile.split("\n")
-  assert.ok(lines.findIndex((l) => l.startsWith("(deny file-read*")) < lines.findIndex((l) => l.includes('(subpath "/usr/bin")')), "denials first, so the allowances win")
-  assert.throws(() => sandboxProfile({ read: ['/tmp/a"b'], write: [] }), /./)
+  // The macOS profile is plain text: its paths are real on POSIX, while Windows uses AppContainer
+  if (process.platform !== "win32") {
+    const profile = sandboxProfile({ read: ["/usr/bin"], write: [realpathSync(tmpdir())] })
+    assert.match(profile, /\(deny network-outbound\)/)
+    assert.match(profile, /\(allow network-outbound \(remote ip "localhost:\*"\)\)/)
+    assert.doesNotMatch(profile, /unix-socket/, "no unix socket: the Host's and the daemon's sockets stay out of reach")
+    assert.doesNotMatch(profile, /local ip/, "a local-address rule opens every outbound connection (found in ED8)")
+    assert.match(profile, /\(deny file-read\* file-write\* \(subpath "\/Users"\) \(subpath "\/Volumes"\) \(subpath "\/private\/tmp"\) \(subpath "\/private\/var\/folders"\)/)
+    const lines = profile.split("\n")
+    assert.ok(lines.findIndex((l) => l.startsWith("(deny file-read*")) < lines.findIndex((l) => l.includes('(subpath "/usr/bin")')), "denials first, so the allowances win")
+    assert.throws(() => sandboxProfile({ read: ['/tmp/a"b'], write: [] }), /./)
+  }
   assert.equal(confinement("linux", () => false).kind, null, "no bubblewrap installed: nothing to confine with")
   assert.equal(confinement("darwin", () => true).kind, "sandbox-exec")
   assert.throws(() => confine("chrome", [], { read: [], write: [] }, confinement("win32")), (e) => e.reason === "no_confinement")

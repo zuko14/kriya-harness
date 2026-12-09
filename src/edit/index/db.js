@@ -31,8 +31,15 @@ const flagList = (text) => (text ? text.split(",") : [])
 
 export function openIndexDb(file) {
   const db = new DatabaseSync(file)
-  if (file !== ":memory:") db.exec("pragma journal_mode = wal")
-  db.exec(SCHEMA)
+  try {
+    if (file !== ":memory:") db.exec("pragma journal_mode = wal")
+    db.exec(SCHEMA)
+  } catch (error) {
+    try {
+      db.close()
+    } catch {}
+    throw error
+  }
 
   const tx = (work) => {
     db.exec("begin")

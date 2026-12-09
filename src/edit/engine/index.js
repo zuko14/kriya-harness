@@ -3,7 +3,7 @@
 // never written; everything goes to the cache or exports/.
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs"
-import { dirname, extname, isAbsolute, join, sep } from "node:path"
+import { dirname, extname, isAbsolute, join, resolve, sep } from "node:path"
 
 import { BUSES, busOf, duckEnvelope, MUSIC_UNDER_VOICE, SFX_UNDER_VOICE } from "../core/audio.js"
 import { animatedZoom, audioArgs, joinArgs, muxArgs, peakArgs, proxyArgs, segmentArgs, stemsMixArgs, thumbArgs } from "../core/ffmpeg.js"
@@ -39,13 +39,17 @@ const inside = (path, root) => path === root || path.startsWith(root.endsWith(se
  * must sit inside a root. @returns {string} the real path
  */
 export function guardPath(path, roots) {
+  const realRoots = roots.map((root) => realpathSync(root))
+  const candidates = [...realRoots, ...roots.map((root) => resolve(root))]
+  const resolved = resolve(path)
   let real
   try {
     real = realpathSync(path)
   } catch {
+    if (!candidates.some((root) => inside(resolved, root))) throw new EngineFailure("input", "outside_project", "That file isn't in this project's folders.")
     throw new EngineFailure("input", "missing_file", "A source file is missing. It may have moved.")
   }
-  if (!roots.some((root) => inside(real, realpathSync(root)))) throw new EngineFailure("input", "outside_project", "That file isn't in this project's folders.")
+  if (!realRoots.some((root) => inside(real, root))) throw new EngineFailure("input", "outside_project", "That file isn't in this project's folders.")
   return real
 }
 

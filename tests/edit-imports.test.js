@@ -9,7 +9,8 @@ import { ROOT } from "./helpers.js"
 
 const IMPORT = /\b(?:import|export)\s[^"'`]*?from\s*["'`]([^"'`]+)|\bimport\s*\(\s*["'`]([^"'`]+)|\bimport\s*["'`]([^"'`]+)/g
 
-const filesIn = (dir) => readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? filesIn(join(dir, entry.name)) : entry.name.endsWith(".js") ? [join(dir, entry.name)] : []))
+const slash = (path) => path.replaceAll("\\", "/")
+const filesIn = (dir) => readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? filesIn(join(dir, entry.name)) : entry.name.endsWith(".js") ? [slash(join(dir, entry.name))] : []))
 
 const importsOf = (file) => [...readFileSync(join(ROOT, file), "utf8").matchAll(IMPORT)].map((match) => match[1] ?? match[2] ?? match[3])
 
@@ -18,10 +19,11 @@ function reach(start) {
   const seen = new Set()
   const external = new Set()
   const walk = (file) => {
-    if (seen.has(file)) return
-    seen.add(file)
-    for (const target of importsOf(file)) {
-      if (target.startsWith(".")) walk(relative(ROOT, resolve(join(ROOT, dirname(file)), target)))
+    const clean = slash(file)
+    if (seen.has(clean)) return
+    seen.add(clean)
+    for (const target of importsOf(clean)) {
+      if (target.startsWith(".")) walk(relative(ROOT, resolve(join(ROOT, dirname(clean)), target)))
       else external.add(target)
     }
   }

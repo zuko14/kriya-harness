@@ -203,7 +203,7 @@ test("ET-GR-06: traces survive a restart, and a version bump only when the node'
 })
 
 function child(file, log, mode) {
-  return spawn(process.execPath, [join(ROOT, "tests", "edit", "graph-crash-child.js"), file, log, mode], { stdio: ["ignore", "pipe", "inherit"] })
+  return spawn(process.execPath, [join(ROOT, "tests", "edit", "graph-crash-child.js"), file, log, mode], { stdio: ["ignore", "pipe", "inherit"], windowsHide: true, env: { ...process.env, NO_COLOR: "1" } })
 }
 
 test("ET-GR-04: kill mid-run, and a restart redoes no completed node", async () => {
@@ -230,7 +230,7 @@ test("ET-GR-04: kill mid-run, and a restart redoes no completed node", async () 
   let out = ""
   again.stdout.on("data", (d) => (out += d))
   await new Promise((done) => again.on("exit", done))
-  assert.equal(out.trim(), "3")
+  assert.equal(out.replace(/\x1b\[[0-9;]*m/g, "").trim(), "3")
   assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["a", "b", "c", "c"], "a and b ran once; only the killed node ran again")
 })
 

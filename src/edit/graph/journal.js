@@ -14,10 +14,17 @@ create table if not exists traces (id text primary key, version integer not null
 
 export function openJournal(file) {
   const db = new DatabaseSync(file)
-  if (file !== ":memory:") db.exec("pragma journal_mode = wal")
-  db.exec(SCHEMA)
-  db.exec("update steps set status = 'pending' where status = 'running'")
-  db.exec("update jobs set status = 'pending' where status = 'running'")
+  try {
+    if (file !== ":memory:") db.exec("pragma journal_mode = wal")
+    db.exec(SCHEMA)
+    db.exec("update steps set status = 'pending' where status = 'running'")
+    db.exec("update jobs set status = 'pending' where status = 'running'")
+  } catch (error) {
+    try {
+      db.close()
+    } catch {}
+    throw error
+  }
 
   const plain = (row) => (row ? { ...row } : null)
   return {

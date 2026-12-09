@@ -5,6 +5,7 @@ import { request } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { pathToFileURL } from "node:url"
 
 import { hostCall, ensureHost, stopHost } from "../src/edit/host/client.js"
 import { isPipe, socketPath, tokenPath } from "../src/edit/host/paths.js"
@@ -88,7 +89,7 @@ test("ET-HOST-01: one Host per machine: a second start attaches, and it outlives
     assert.ok(await waitFor(() => !alive(w.host.pid)))
 
     // Started by a process that then exits, as the harness or the daemon might
-    const starter = spawn(process.execPath, ["--input-type=module", "-e", `import { ensureHost } from ${JSON.stringify(join(ROOT, "src/edit/host/client.js"))}; const h = await ensureHost({ env: process.env, home: process.env.KRIYA_HOME }); console.log(h.pid); process.exit(0)`], { env: w.env, stdio: ["ignore", "pipe", "inherit"] })
+    const starter = spawn(process.execPath, ["--input-type=module", "-e", `import { ensureHost } from ${JSON.stringify(pathToFileURL(join(ROOT, "src/edit/host/client.js")).href)}; const h = await ensureHost({ env: process.env, home: process.env.KRIYA_HOME }); console.log(h.pid); process.exit(0)`], { env: w.env, stdio: ["ignore", "pipe", "inherit"], windowsHide: true })
     let out = ""
     starter.stdout.on("data", (d) => (out += d))
     await new Promise((done) => starter.on("exit", done))

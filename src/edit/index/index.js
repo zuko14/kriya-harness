@@ -57,7 +57,7 @@ export function createIndexer({ db, cache, binDir, language = "en", run = runToo
       resources: ["gpu"],
       async run({ path, facts, signal, fingerprint }) {
         if (!facts.hasAudio) unavailable("This file has no sound, so it has no words.")
-        const engine = recogniser(runtime())
+        const engine = recogniser(runtime(), platform)
         if (engine.missing) unavailable(engine.missing)
         const audio = join(cache, "speech", `${fingerprint}.wav`)
         mkdirSync(join(cache, "speech"), { recursive: true })

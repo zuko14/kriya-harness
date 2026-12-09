@@ -370,7 +370,7 @@ async function world({ assembly: on }) {
   })
   const home = realpathSync(mkdtempSync(join(tmpdir(), "kh-")))
   try {
-    const login = spawn(process.execPath, [join(ROOT, "bin", "kriya.js"), "login", "--url", fake.url, "--no-browser"], { env: { ...process.env, KRIYA_HOME: home }, stdio: "ignore" })
+    const login = spawn(process.execPath, [join(ROOT, "bin", "kriya.js"), "login", "--url", fake.url, "--no-browser"], { env: { ...process.env, KRIYA_HOME: home }, stdio: "ignore", windowsHide: true })
     assert.equal(await new Promise((done) => login.on("exit", done)), 0, "signed in to the fake Kriya")
     const root = join(home, "work")
     const bin = join(home, "bin")
@@ -383,7 +383,7 @@ async function world({ assembly: on }) {
     await ensureHost({ env, home })
     const call = (method, path, body) => hostCall(home, method, path, body)
     const { id } = await call("POST", "/projects", { name: "Film", folder })
-    const names = ["IMG_0042.wav", "beach <final> 2.wav", "ref.wav"]
+    const names = ["IMG_0042.wav", "beach [final] 2.wav", "ref.wav"]
     for (const name of names) writeFileSync(join(folder, name), name)
     const a1 = await call("POST", `/projects/${id}/assets`, { path: join(folder, names[0]) })
     const a2 = await call("POST", `/projects/${id}/assets`, { path: join(folder, names[1]) })
@@ -450,7 +450,7 @@ test("the Host, switch on: handles in the view, a label and a storyboard stored 
     assert.ok(sent.includes(`⟦1⟧ = clip 2 (asset ${a2.id}, audio) labelled "beach b shot b", file name "beach final 2", only from 1.0s to 2.0s of that file`), sent.slice(-900))
     assert.ok(sent.includes(`⟦2⟧ = clip 1 (asset ${a1.id}, audio), file name "IMG 0042"`))
     assert.ok(sent.includes("A place like ⟦1⟧ in their words is a clip they pointed at"))
-    assert.equal(sent.includes("beach <final> 2.wav") || sent.includes(w.folder), false, "no file name as written, and no path")
+    assert.equal(sent.includes("beach [final] 2.wav") || sent.includes(w.folder), false, "no file name as written, and no path")
     const fenced = sent.slice(sent.lastIndexOf("<<UNTRUSTED_CONTENT", sent.indexOf("⟦1⟧ = clip")), sent.indexOf("<<END_UNTRUSTED_CONTENT>>", sent.indexOf("⟦1⟧ = clip")))
     assert.ok(fenced.includes("⟦2⟧ = clip 1"), "both lines are inside one fence")
 

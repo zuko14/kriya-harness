@@ -13,6 +13,7 @@ import { H, W } from "../src/edit/index/layers/quality.js"
 import { analyseDelivery, flagWords } from "../src/edit/index/layers/retakes.js"
 import { readWords } from "../src/edit/index/layers/words.js"
 import { paperEdit, shotDigest, tokens, UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from "../src/edit/index/views.js"
+import { venvPython } from "../src/edit/runtime/setup.js"
 
 // The Footage Index with every tool faked: these tests count the work, they don't
 // measure media. tests/edit/media/index.test.js runs the real FFmpeg.
@@ -48,10 +49,10 @@ const FACES = JSON.stringify({ frame: "f000002.jpg", faces: [{ x: 0.25, y: 0.5, 
 // Faked as macOS (the Swift and Vision face helper) on every system, so these tests mean the same on Linux CI
 function world({ runtime = true, swift = true, fail = null, platform = "darwin" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "kh-index-"))
-  const python = join(dir, "rt", "python", "bin", "python")
+  const python = venvPython(join(dir, "rt", "python"), platform.split("-")[0])
   mkdirSync(join(dir, "rt", "python", "bin"), { recursive: true })
   mkdirSync(join(dir, "rt", "models", "whisper-large-v3-turbo"), { recursive: true })
-  writeFileSync(python, "")
+  writeFileSync(join(dir, "rt", "python", "bin", "python"), "")
   const calls = []
   const run = async (command, args, options = {}) => {
     const kind = command === "ffprobe" ? (args.includes("packet=pts") ? "packets" : "probe") : command === python ? "words" : command === "swiftc" ? "swiftc" : command.includes("faces-") ? "faces" : args.join(" ").includes("ebur128") ? "sound" : args.includes("pcm_s16le") ? "speech" : args.join(" ").includes("scdet") ? "shots" : args.includes("rawvideo") ? "quality" : args.join(" ").includes("fps=1") ? "frames" : "other"
@@ -272,12 +273,12 @@ test("ET-HR-09: transcripts are cached: a new session on the same index runs no 
   w.db.close()
   const reopened = openIndexDb(join(w.dir, "index.sqlite"))
   const calls = []
-  const indexer = createIndexer({ db: reopened, cache: join(w.dir, "cache"), binDir: join(w.dir, "bin"), run: async (command) => calls.push(command), runtime: () => ({ dir: join(w.dir, "rt") }) })
+  const indexer = createIndexer({ db: reopened, cache: join(w.dir, "cache"), binDir: join(w.dir, "bin"), run: async (command) => calls.push(command), runtime: () => ({ dir: join(w.dir, "rt") }), platform: "darwin" })
   await indexer.indexAsset(w.asset(), "/media/take.mov")
   assert.deepEqual(calls, [], "nothing ran at all")
   assert.equal(reopened.read().words.length, 9)
   // A different language is a different transcript
-  const hindi = createIndexer({ db: reopened, cache: join(w.dir, "cache"), binDir: join(w.dir, "bin"), language: "hi", run: async (command) => (calls.push(command), ""), runtime: () => ({ dir: join(w.dir, "rt") }) })
+  const hindi = createIndexer({ db: reopened, cache: join(w.dir, "cache"), binDir: join(w.dir, "bin"), language: "hi", run: async (command) => (calls.push(command), ""), runtime: () => ({ dir: join(w.dir, "rt") }), platform: "darwin" })
   await hindi.indexAsset(w.asset(), "/media/take.mov", { only: ["L2"] })
   assert.ok(calls.some((c) => c.endsWith("python")))
 })

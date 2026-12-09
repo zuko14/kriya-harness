@@ -45,7 +45,7 @@ export function secretValues({ home, env = process.env }) {
 /** The person's own paths, as they'd appear in a shared file. */
 export function pathPatterns(home = homedir()) {
   return [
-    ["home path", new RegExp(home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))],
+    ["home path", new RegExp(home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\\\\/g, "\\\\{1,2}"))],
     ["user path", /(?:\/Users|\/home)\/[^/\s"'<>]+\//],
     ["user path", /[A-Za-z]:\\\\?Users\\\\?[^\\\s"'<>]+/],
   ]

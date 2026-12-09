@@ -34,7 +34,7 @@ const USAGE = `Usage:
 export function openInBrowser(url, { platform = process.platform, run = spawn } = {}) {
   const [command, args] = platform === "darwin" ? ["open", [url]] : platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]]
   try {
-    run(command, args, { stdio: "ignore", detached: true }).on("error", () => {}).unref()
+    run(command, args, { stdio: "ignore", detached: true, windowsHide: true }).on("error", () => {}).unref()
     return true
   } catch {
     return false

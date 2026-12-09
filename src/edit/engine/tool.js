@@ -82,7 +82,7 @@ export function runTool(command, args, { timeoutMs = 0, stallMs = 0, signal, onS
   return new Promise((done, fail) => {
     if (signal?.aborted) return fail(signal.reason)
     const [file, argv] = confined(command, args)
-    const child = spawn(file, argv, { env, stdio: ["ignore", "pipe", "pipe"], ...(cwd ? { cwd } : {}) })
+    const child = spawn(file, argv, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...(cwd ? { cwd } : {}) })
     let out = ""
     let tail = ""
     let stopped = null

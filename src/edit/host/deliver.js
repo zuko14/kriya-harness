@@ -3,7 +3,7 @@
 // when the signed manifest ships its weights as an artifact (EB-11), never because a
 // folder with the right name exists.
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve, sep } from "node:path"
 
 import { thumbArgs } from "../core/ffmpeg.js"
@@ -117,7 +117,19 @@ export function writeHandoff({ project, index, exportsDir, sourcePath }) {
       continue
     }
     mkdirSync(dirname(target), { recursive: true })
-    symlinkSync(sourcePath(entry.asset), target)
+    const source = sourcePath(entry.asset)
+    try {
+      symlinkSync(source, target)
+    } catch (error) {
+      if (process.platform === "win32" && error.code === "EPERM") {
+        // Standard Windows accounts can't make symlinks without Developer Mode: link on the same volume, else copy
+        try {
+          linkSync(source, target)
+        } catch {
+          copyFileSync(source, target)
+        }
+      } else throw error
+    }
   }
   for (const [name, text] of Object.entries(files)) writeFileSync(join(folder, name), text, { flag: "wx" })
   const manifest = { kriya: "handoff", version: 1, name: project.name, fps: timeline.fps, duration: timeline.duration, files: Object.keys(files), media, chapters: markers, omitted }
