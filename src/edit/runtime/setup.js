@@ -118,14 +118,15 @@ async function download(artifact, part, onBytes = () => {}) {
   }
 }
 
-async function placeArtifact(artifact, root, dir, home, say, progress = () => {}, os = process.platform) {
+async function placeArtifact(artifact, root, dir, home, say, progress = () => {}) {
   say(`Downloading ${artifact.id} ${artifact.version} (${(artifact.bytes / 1e6).toFixed(0)} MB)`)
   const part = join(root, ".downloads", `${artifact.sha256}.part`)
   progress({ step: artifact.id, done: sizeOf(part), total: artifact.bytes })
   await download(artifact, part, (done) => progress({ step: artifact.id, done, total: artifact.bytes }))
   const target = join(dir, artifact.id)
   mkdirSync(target, { recursive: true })
-  if (artifact.unpack === "zip") await unzipInto(part, target, runChild(home), os)
+  // runChild executes on this machine, so the archive tool follows process.platform even when a test asks for another manifest platform
+  if (artifact.unpack === "zip") await unzipInto(part, target, runChild(home))
   else cpSync(part, join(target, artifact.entry))
   rmSync(part)
 }
@@ -218,9 +219,8 @@ export async function install({ text, data }, { home = kriyaHome(), platform = p
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
   try {
-    const os = platform.split("-")[0]
-    for (const artifact of spec.artifacts) await placeArtifact(artifact, root, dir, home, say, progress, os)
-    if (spec.python) await placePython(spec.python, dir, run, say, progress, os)
+    for (const artifact of spec.artifacts) await placeArtifact(artifact, root, dir, home, say, progress)
+    if (spec.python) await placePython(spec.python, dir, run, say, progress, platform.split("-")[0])
     writeFileSync(join(dir, "manifest.json"), text)
     writeFileSync(join(dir, ".complete"), hash)
     // The environment no longer needs it, and it's as big as the environment
@@ -267,7 +267,7 @@ export async function installPack({ text, data }, id, { home = kriyaHome(), plat
   mkdirSync(join(root, ".downloads"), { recursive: true })
   mkdirSync(dir, { recursive: true })
   try {
-    for (const artifact of pack.artifacts) await placeArtifact(artifact, root, dir, home, say, undefined, platform.split("-")[0])
+    for (const artifact of pack.artifacts) await placeArtifact(artifact, root, dir, home, say)
     writeFileSync(join(dir, ".complete"), hash)
   } catch (error) {
     rmSync(dir, { recursive: true, force: true })

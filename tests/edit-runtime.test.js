@@ -12,7 +12,7 @@ import { runDaemon } from "../src/daemon.js"
 import { checkRuntime, hardwareTier } from "../src/edit/runtime/doctor.js"
 import { fetchManifest } from "../src/edit/runtime/fetch.js"
 import { openManifest, RuntimeError, TRUSTED_KEYS } from "../src/edit/runtime/manifest.js"
-import { activeRuntime, install, rollback } from "../src/edit/runtime/setup.js"
+import { activeRuntime, install, rollback, venvPython } from "../src/edit/runtime/setup.js"
 import { EDIT_PLATFORMS, editDefault, editSupported, switchEnv, SWITCHES } from "../src/modes.js"
 import { readDevice, writeDevice } from "../src/store.js"
 import { startFakeKriya } from "./fake-kriya.js"
@@ -414,7 +414,7 @@ test("ET-RT-03: with a working runtime every check passes, and a broken sidecar 
     await files.close()
   }
   chmodSync(join(home, "media", "2026.11.0", "tool", "tool.bin"), 0o755)
-  const python = join(home, "media", "2026.11.0", "python", "bin", "python")
+  const python = venvPython(join(home, "media", "2026.11.0", "python"), "darwin")
   const answers = { [`${python} -c import mlx_whisper`]: "" }
   const healthy = probe({ home, run: machine(answers) })
   const report = await healthy.run
