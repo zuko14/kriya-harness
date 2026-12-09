@@ -3,7 +3,7 @@
 // `ensureHost` starts one, detached, so it outlives whoever asked (EH-05).
 
 import { spawn } from "node:child_process"
-import { mkdirSync, openSync } from "node:fs"
+import { closeSync, mkdirSync, openSync } from "node:fs"
 import { request } from "node:http"
 import { join } from "node:path"
 
@@ -65,7 +65,11 @@ export async function ensureHost({ env = process.env, home = kriyaHome(), stamp 
   mkdirSync(editHome(home), { recursive: true })
   const log = openSync(logPath(home), "a")
   const main = join(import.meta.dirname, "main.js")
-  spawn(process.execPath, [main], { detached: true, windowsHide: true, stdio: ["ignore", log, log], env: { ...env, KRIYA_HOME: home } }).unref()
+  try {
+    spawn(process.execPath, [main], { detached: true, windowsHide: true, stdio: ["ignore", log, log], env: { ...env, KRIYA_HOME: home } }).unref()
+  } finally {
+    closeSync(log)
+  }
   const started = Date.now()
   while (Date.now() - started < START_MS) {
     const answer = await contact(home)

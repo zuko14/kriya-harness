@@ -89,12 +89,14 @@ test("ET-HOST-01: one Host per machine: a second start attaches, and it outlives
     assert.ok(await waitFor(() => !alive(w.host.pid)))
 
     // Started by a process that then exits, as the harness or the daemon might
-    const starter = spawn(process.execPath, ["--input-type=module", "-e", `import { ensureHost } from ${JSON.stringify(pathToFileURL(join(ROOT, "src/edit/host/client.js")).href)}; const h = await ensureHost({ env: process.env, home: process.env.KRIYA_HOME }); console.log(h.pid); process.exit(0)`], { env: w.env, stdio: ["ignore", "pipe", "inherit"], windowsHide: true })
+    const starter = spawn(process.execPath, ["--input-type=module", "-e", `import { ensureHost } from ${JSON.stringify(pathToFileURL(join(ROOT, "src/edit/host/client.js")).href)}; const h = await ensureHost({ env: process.env, home: process.env.KRIYA_HOME }); process.stdout.write(String(h.pid), () => process.exit(0))`], { env: w.env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
     let out = ""
+    let err = ""
     starter.stdout.on("data", (d) => (out += d))
-    await new Promise((done) => starter.on("close", done))
+    starter.stderr.on("data", (d) => (err += d))
+    const code = await new Promise((done) => starter.on("close", done))
     const pid = Number(out.trim())
-    assert.ok(pid > 0)
+    assert.ok(pid > 0, JSON.stringify({ code, out, err }))
     await new Promise((done) => setTimeout(done, 200))
     assert.ok(alive(pid), "the parent is gone, the Host isn't")
     assert.equal((await ensureHost({ env: w.env, home: w.home })).pid, pid)
