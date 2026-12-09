@@ -59,9 +59,11 @@ export function sameRegion({ source, output, mode = "fill", cropX }) {
   return { source: { x: cropX === undefined ? Math.floor((source.width - w) / 2) : Math.max(0, Math.min(source.width - w, cropX)), y: Math.floor((source.height - h) / 2), w, h }, output: { x: 0, y: 0, w: output.width, h: output.height } }
 }
 
+// Grey before the scale: FFmpeg 9.1's area scaler from a decoded tv-range yuv420p frame to 32×18
+// reads a flat black 16 as 11–15 (found on Windows x64), which a flat frame can't survive
 async function thumbAt(file, t, region, run) {
   const chunks = []
-  await run("ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-ss", seconds(Math.max(0, t)), "-protocol_whitelist", "file,pipe", "-i", file, "-frames:v", "1", "-vf", `crop=${region.w}:${region.h}:${region.x}:${region.y},scale=${THUMB.w}:${THUMB.h}:flags=area,format=gray`, "-f", "rawvideo", "pipe:1"], { timeoutMs: 120_000, onStdout: (chunk) => chunks.push(chunk) })
+  await run("ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-ss", seconds(Math.max(0, t)), "-protocol_whitelist", "file,pipe", "-i", file, "-frames:v", "1", "-vf", `crop=${region.w}:${region.h}:${region.x}:${region.y},format=gray,scale=${THUMB.w}:${THUMB.h}:flags=area`, "-f", "rawvideo", "pipe:1"], { timeoutMs: 120_000, onStdout: (chunk) => chunks.push(chunk) })
   const data = Buffer.concat(chunks)
   return data.length >= THUMB.w * THUMB.h ? data.subarray(0, THUMB.w * THUMB.h) : null
 }
