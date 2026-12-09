@@ -11,17 +11,12 @@ import { fingerprint } from "../src/edit/engine/media.js"
 import { EngineFailure, runTool } from "../src/edit/engine/tool.js"
 import { openJournal } from "../src/edit/graph/journal.js"
 import { makeProject, ms } from "./edit/fixture.js"
+import { fakeCommand, linkFile } from "./edit/fake-tools.js"
 
 // The Engine's logic with fake tools: no FFmpeg, no media (those are in tests/edit/media/).
 
 const folder = () => realpathSync(mkdtempSync(join(tmpdir(), "kriya-eng-")))
-
-function tool(body) {
-  const file = join(folder(), "tool")
-  writeFileSync(file, `#!/bin/sh\n${body}\n`)
-  chmodSync(file, 0o755)
-  return file
-}
+const tool = (spec) => fakeCommand(folder(), "tool", typeof spec === "string" ? { sh: spec } : spec)
 
 const failure = (check) => (error) => {
   assert.ok(error instanceof EngineFailure, String(error))
@@ -30,20 +25,20 @@ const failure = (check) => (error) => {
 }
 
 test("ET-ENG-07: a timeout, a hang and a crash each end as a typed failure", async () => {
-  await assert.rejects(runTool(tool("sleep 30"), [], { timeoutMs: 100 }), failure((e) => assert.deepEqual([e.kind, e.reason], ["render", "timeout"])))
-  await assert.rejects(runTool(tool("echo start >&2; sleep 30"), [], { timeoutMs: 60_000, stallMs: 150 }), failure((e) => assert.deepEqual([e.kind, e.reason], ["render", "hang"])))
-  await assert.rejects(runTool(tool("kill -SEGV $$"), []), failure((e) => assert.deepEqual([e.kind, e.reason], ["render", "crash"])))
-  await assert.rejects(runTool(tool("echo 'x: Invalid data found when processing input' >&2; exit 1"), []), failure((e) => assert.deepEqual([e.kind, e.reason], ["input", "unreadable"])))
-  await assert.rejects(runTool(tool("echo 'No space left on device' >&2; exit 1"), []), failure((e) => assert.deepEqual([e.kind, e.reason], ["environment", "low_disk"])))
-  await assert.rejects(runTool(tool("echo 'No such filter: zscale' >&2; exit 1"), []), failure((e) => assert.deepEqual([e.kind, e.reason], ["environment", "missing_feature"])))
-  await assert.rejects(runTool(tool("echo oops >&2; exit 3"), []), failure((e) => assert.deepEqual([e.kind, e.reason], ["render", "failed"])))
+  await assert.rejects(runTool(await tool({ sh: "sleep 30", sleepMs: 30_000 }), [], { timeoutMs: 100 }), failure((e) => assert.deepEqual([e.kind, e.reason], ["render", "timeout"])))
+  await assert.rejects(runTool(await tool({ sh: "echo start >&2; sleep 30", stderr: "start\n", sleepMs: 30_000 }), [], { timeoutMs: 60_000, stallMs: 150 }), failure((e) => assert.deepEqual([e.kind, e.reason], ["render", "hang"])))
+  if (process.platform !== "win32") await assert.rejects(runTool(await tool("kill -SEGV $$"), []), failure((e) => assert.deepEqual([e.kind, e.reason], ["render", "crash"])))
+  await assert.rejects(runTool(await tool({ sh: "echo 'x: Invalid data found when processing input' >&2; exit 1", stderr: "x: Invalid data found when processing input\n", exitCode: 1 }), []), failure((e) => assert.deepEqual([e.kind, e.reason], ["input", "unreadable"])))
+  await assert.rejects(runTool(await tool({ sh: "echo 'No space left on device' >&2; exit 1", stderr: "No space left on device\n", exitCode: 1 }), []), failure((e) => assert.deepEqual([e.kind, e.reason], ["environment", "low_disk"])))
+  await assert.rejects(runTool(await tool({ sh: "echo 'No such filter: zscale' >&2; exit 1", stderr: "No such filter: zscale\n", exitCode: 1 }), []), failure((e) => assert.deepEqual([e.kind, e.reason], ["environment", "missing_feature"])))
+  await assert.rejects(runTool(await tool({ sh: "echo oops >&2; exit 3", stderr: "oops\n", exitCode: 3 }), []), failure((e) => assert.deepEqual([e.kind, e.reason], ["render", "failed"])))
   await assert.rejects(runTool("/no/such/tool", []), failure((e) => assert.deepEqual([e.kind, e.reason], ["environment", "missing_tool"])))
 })
 
 test("a progress line keeps a slow tool from counting as hung; a cancel kills it; a good run returns stdout", async () => {
-  assert.equal((await runTool(tool("for i in 1 2 3 4; do echo p >&2; sleep 0.4; done; echo done"), [], { stallMs: 1000 })).trim(), "done")
+  assert.equal((await runTool(await tool({ sh: "for i in 1 2 3 4; do echo p >&2; sleep 0.4; done; echo done", progressCount: 4, progressMs: 400, stdout: "done\n" }), [], { stallMs: 1000 })).trim(), "done")
   const stop = new AbortController()
-  const running = runTool(tool("sleep 30"), [], { signal: stop.signal })
+  const running = runTool(await tool({ sh: "sleep 30", sleepMs: 30_000 }), [], { signal: stop.signal })
   stop.abort(new Error("cancelled"))
   await assert.rejects(running, /cancelled/)
 })
@@ -51,7 +46,7 @@ test("a progress line keeps a slow tool from counting as hung; a cancel kills it
 test("ES-23: a tool never sees the device token, whatever the parent has", async () => {
   process.env.KRIYA_DEVICE_TOKEN = "secret-token"
   try {
-    const out = await runTool(tool("env"), [])
+    const out = await runTool(await tool({ sh: "env", dumpEnv: true }), [])
     assert.equal(out.includes("secret-token"), false)
     assert.equal(out.includes("KRIYA_DEVICE_TOKEN"), false)
   } finally {
@@ -64,12 +59,12 @@ test("ET-ENG-03: a path outside the project's roots is refused, including throug
   const outside = folder()
   writeFileSync(join(root, "in.mov"), "x")
   writeFileSync(join(outside, "secret.mov"), "x")
-  symlinkSync(join(outside, "secret.mov"), join(root, "link.mov"))
+  const linked = linkFile(join(outside, "secret.mov"), join(root, "link.mov"))
   mkdirSync(join(root, "sub"))
   assert.equal(guardPath(join(root, "in.mov"), [root]), join(root, "in.mov"))
   const refused = failure((e) => assert.equal(e.reason, "outside_project"))
   assert.throws(() => guardPath(join(outside, "secret.mov"), [root]), refused)
-  assert.throws(() => guardPath(join(root, "link.mov"), [root]), refused)
+  if (linked) assert.throws(() => guardPath(join(root, "link.mov"), [root]), refused)
   assert.throws(() => guardPath(join(root, "sub", "..", "..", "x"), [root]), failure((e) => assert.ok(["outside_project", "missing_file"].includes(e.reason))))
   assert.throws(() => guardPath(join(root, "nope.mov"), [root]), failure((e) => assert.equal(e.reason, "missing_file")))
   // A sibling whose name starts the same isn't inside

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
 import { request } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -7,7 +7,8 @@ import { test } from "node:test"
 
 import { ensureHost, hostCall, stopHost } from "../src/edit/host/client.js"
 import { openIndexDb } from "../src/edit/index/db.js"
-import { hostHeaders } from "../src/edit/host/paths.js"
+import { hostHeaders, socketPath } from "../src/edit/host/paths.js"
+import { fakeTools, pathEnv } from "./edit/fake-tools.js"
 
 // The Studio's editing ease (2026-11-09, from use): fixing misheard words, picking files
 // instead of typing paths, style references, and setup and indexing that show progress.
@@ -50,13 +51,11 @@ async function world() {
   const root = join(home, "work")
   const bin = join(home, "bin")
   mkdirSync(join(root, "film"), { recursive: true })
-  mkdirSync(bin)
-  writeFileSync(join(bin, "ffmpeg"), `#!/bin/sh\ncase "$*" in\n*-filters*) echo " .S. lut3d V->V x";;\n*-encoders*) echo " V....D libx264 x";;\n*-version*) echo "ffmpeg version 9.0.2";;\n*) echo failed >&2; exit 1;;\nesac\n`)
-  // A video, so a reference can be one
-  writeFileSync(join(bin, "ffprobe"), `#!/bin/sh\ncase "$*" in\n*packet=pts*) printf '0\\n512\\n1024\\n';;\n*) echo '{"streams":[{"index":0,"codec_type":"video","width":640,"height":360,"avg_frame_rate":"30/1","time_base":"1/15360","duration_ts":15360},{"index":1,"codec_type":"audio","sample_rate":"48000","channels":2,"duration_ts":48000,"time_base":"1/48000"}],"format":{"format_name":"mov,mp4,m4a,3gp,3g2,mj2","duration":"1.0"}}';;\nesac\n`)
-  chmodSync(join(bin, "ffmpeg"), 0o755)
-  chmodSync(join(bin, "ffprobe"), 0o755)
-  const env = { ...process.env, KRIYA_HOME: home, KRIYA_EDIT_ROOTS: root, KRIYA_EDIT_IDLE_MS: "60000", PATH: `${bin}:${process.env.PATH}` }
+  await fakeTools(home, bin, {
+    ffprobeJson: '{"streams":[{"index":0,"codec_type":"video","width":640,"height":360,"avg_frame_rate":"30/1","time_base":"1/15360","duration_ts":15360},{"index":1,"codec_type":"audio","sample_rate":"48000","channels":2,"duration_ts":48000,"time_base":"1/48000"}],"format":{"format_name":"mov,mp4,m4a,3gp,3g2,mj2","duration":"1.0"}}',
+    ffprobePts: "0\n512\n1024\n",
+  })
+  const env = pathEnv(bin, { KRIYA_HOME: home, KRIYA_EDIT_ROOTS: root, KRIYA_EDIT_IDLE_MS: "60000" })
   const host = await ensureHost({ env, home })
   const call = (method, path, body) => hostCall(home, method, path, body)
   return { home, root, host, call }
@@ -65,7 +64,7 @@ async function world() {
 /** A raw upload over the socket, as the Studio's file picker sends one. */
 function upload(home, path, bytes) {
   return new Promise((done, fail) => {
-    const req = request({ socketPath: join(home, "edit", "host.sock"), method: "POST", path, headers: hostHeaders(home) }, (res) => {
+    const req = request({ socketPath: socketPath(home), method: "POST", path, headers: hostHeaders(home) }, (res) => {
       const chunks = []
       res.on("data", (c) => chunks.push(c))
       res.on("end", () => done({ status: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString() || "{}") }))

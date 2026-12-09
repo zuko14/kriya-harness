@@ -28,7 +28,7 @@ export function childEnv(home = kriyaHome(), env = process.env, platform = proce
   const root = mediaRoot(home)
   // process.env is case-blind on Windows; a plain object (tests) isn't, so the names are Windows' own spelling
   const windows = platform === "win32" ? Object.fromEntries(WINDOWS_ENV.map((name) => [name, env[name]])) : {}
-  return { PATH: env.PATH, HOME: env.HOME, TMPDIR: env.TMPDIR, ...windows, UV_CACHE_DIR: join(root, ".downloads", "uv"), UV_PYTHON_INSTALL_DIR: join(root, ".python"), UV_NO_CONFIG: "1" }
+  return { PATH: env.PATH ?? env.Path, HOME: env.HOME, TMPDIR: env.TMPDIR, ...windows, UV_CACHE_DIR: join(root, ".downloads", "uv"), UV_PYTHON_INSTALL_DIR: join(root, ".python"), UV_NO_CONFIG: "1" }
 }
 
 /** The interpreter of a uv environment: Scripts\python.exe on Windows, bin/python elsewhere. */

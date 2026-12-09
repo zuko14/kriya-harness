@@ -218,6 +218,8 @@ test("the preview: a master that fits as it is; a bigger one at a bitrate that f
 
 test("the Host's socket routes: a whole job only; a cancel it doesn't know says so", async () => {
   const home = temp("kt-host-")
+  const { prepareTestRunner } = await import("./edit/fake-tools.js")
+  await prepareTestRunner(home)
   const env = { ...process.env, KRIYA_HOME: home, KRIYA_EDIT_ROOTS: home, KRIYA_EDIT_IDLE_MS: "60000" }
   await ensureHost({ env, home })
   try {

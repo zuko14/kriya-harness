@@ -8,6 +8,7 @@ import { apply } from "../src/edit/core/ops.js"
 import { newProject } from "../src/edit/core/project.js"
 import { clock, timesIn, timesView } from "../src/edit/director/revise.js"
 import { ensureHost, hostCall, stopHost } from "../src/edit/host/client.js"
+import { fakeTools, pathEnv } from "./edit/fake-tools.js"
 import { FORMATS, GRADES, recipeFor } from "../src/edit/recipes/reel.js"
 import { indexOf, lengthOf } from "./edit/script.js"
 
@@ -87,12 +88,8 @@ test("deleting a project removes only Kriya's own data; the person's folder stay
   const root = join(home, "work")
   const bin = join(home, "bin")
   mkdirSync(join(root, "film"), { recursive: true })
-  mkdirSync(bin)
-  writeFileSync(join(bin, "ffmpeg"), `#!/bin/sh\ncase "$*" in\n*-filters*) echo " .S. lut3d V->V x";;\n*-encoders*) echo " V....D libx264 x";;\n*-version*) echo "ffmpeg version 9.0.2";;\n*) echo failed >&2; exit 1;;\nesac\n`)
-  writeFileSync(join(bin, "ffprobe"), `#!/bin/sh\necho '{"streams":[{"index":0,"codec_type":"audio","sample_rate":"48000","channels":2,"duration_ts":48000,"time_base":"1/48000"}],"format":{"format_name":"wav","duration":"1.0"}}'\n`)
-  chmodSync(join(bin, "ffmpeg"), 0o755)
-  chmodSync(join(bin, "ffprobe"), 0o755)
-  const env = { ...process.env, KRIYA_HOME: home, KRIYA_EDIT_ROOTS: root, KRIYA_EDIT_IDLE_MS: "60000", PATH: `${bin}:${process.env.PATH}` }
+  await fakeTools(home, bin)
+  const env = pathEnv(bin, { KRIYA_HOME: home, KRIYA_EDIT_ROOTS: root, KRIYA_EDIT_IDLE_MS: "60000" })
   await ensureHost({ env, home })
   const call = (method, path, body) => hostCall(home, method, path, body)
   try {

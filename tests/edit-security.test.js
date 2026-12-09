@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { request } from "node:http"
 import { tmpdir } from "node:os"
 import { join, relative, sep } from "node:path"
@@ -22,6 +22,7 @@ import { createGovernor } from "../src/edit/loop/governor.js"
 import { planReel } from "../src/edit/recipes/reel.js"
 import { prng } from "./edit/fixture.js"
 import { indexOf, LINES, lengthOf } from "./edit/script.js"
+import { fakeTools, linkDir, linkFile, pathEnv } from "./edit/fake-tools.js"
 import { ROOT } from "./helpers.js"
 
 // ED17's threat suite (SECURITY_AND_THREATS §2), the parts that need no real media.
@@ -80,9 +81,9 @@ test("ES-01: guardPath never returns a path outside its roots, for 3,000 fuzzed 
   mkdirSync(outside)
   writeFileSync(join(root, "media", "take.mov"), "x")
   writeFileSync(join(outside, "secret.mov"), "x")
-  symlinkSync(outside, join(root, "media", "escape"))
-  symlinkSync(join(outside, "secret.mov"), join(root, "media", "link.mov"))
-  symlinkSync(join(root, "media", "take.mov"), join(root, "inner.mov"))
+  linkDir(outside, join(root, "media", "escape"))
+  const linkedOut = linkFile(join(outside, "secret.mov"), join(root, "media", "link.mov"))
+  const linkedIn = linkFile(join(root, "media", "take.mov"), join(root, "inner.mov"))
   const parts = ["..", ".", "media", "escape", "link.mov", "take.mov", "secret.mov", "outside", "project", "", "%2e%2e", "..\\..", "media/../..", "\u0000"]
   const random = prng(1717)
   let inside = 0
@@ -102,8 +103,8 @@ test("ES-01: guardPath never returns a path outside its roots, for 3,000 fuzzed 
     }
   }
   assert.ok(inside > 100, "and real files inside are still found")
-  assert.equal(guardPath(join(root, "inner.mov"), [root]), join(root, "media", "take.mov"), "a link that stays inside is fine")
-  assert.throws(() => guardPath(join(root, "media", "link.mov"), [root]), /isn't in this project's folders/)
+  if (linkedIn) assert.equal(guardPath(join(root, "inner.mov"), [root]), join(root, "media", "take.mov"), "a link that stays inside is fine")
+  if (linkedOut) assert.throws(() => guardPath(join(root, "media", "link.mov"), [root]), /isn't in this project's folders/)
   assert.throws(() => guardPath(join(root, "media", "escape", "secret.mov"), [root]), /isn't in this project's folders/)
 })
 
@@ -238,14 +239,10 @@ test("EG-2, ET-SEC-06: after a real Host session the audit finds no token, key, 
   const root = join(home, "work")
   const bin = join(home, "bin")
   mkdirSync(join(root, "film"), { recursive: true })
-  mkdirSync(bin)
-  writeFileSync(join(bin, "ffmpeg"), `#!/bin/sh\ncase "$*" in\n*-filters*) echo " .S. lut3d V->V x";;\n*-encoders*) echo " V....D libx264 x";;\n*-version*) echo "ffmpeg version 9.0.2";;\n*) echo failed >&2; exit 1;;\nesac\n`)
-  writeFileSync(join(bin, "ffprobe"), `#!/bin/sh\necho '{"streams":[{"index":0,"codec_type":"audio","sample_rate":"48000","channels":2,"duration_ts":48000,"time_base":"1/48000"}],"format":{"format_name":"wav","duration":"1.0"}}'\n`)
-  chmodSync(join(bin, "ffmpeg"), 0o755)
-  chmodSync(join(bin, "ffprobe"), 0o755)
+  await fakeTools(home, bin)
   const token = "dEvIcEtOkEn-sentinel-0123456789abcdefABCDEF"
   writeFileSync(join(home, "device.json"), JSON.stringify({ url: "https://kriya.example", token, deviceId: "d1" }))
-  const env = { ...process.env, KRIYA_HOME: home, KRIYA_EDIT_ROOTS: root, KRIYA_EDIT_IDLE_MS: "60000", PATH: `${bin}:${process.env.PATH}`, KRIYA_DEVICE_TOKEN: token, OPENROUTER_API_KEY: "sk-or-v1-sentinelsentinelsentinel0001" }
+  const env = pathEnv(bin, { KRIYA_HOME: home, KRIYA_EDIT_ROOTS: root, KRIYA_EDIT_IDLE_MS: "60000", KRIYA_DEVICE_TOKEN: token, OPENROUTER_API_KEY: "sk-or-v1-sentinelsentinelsentinel0001" })
   const host = await ensureHost({ env, home })
   try {
     const { token: launch } = await hostCall(home, "POST", "/internal/launch")

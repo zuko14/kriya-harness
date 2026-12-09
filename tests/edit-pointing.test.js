@@ -20,6 +20,7 @@ import { hostHeaders, socketPath } from "../src/edit/host/paths.js"
 import { cleanMark } from "../src/edit/host/server.js"
 import { markFromDrag, toFrame, toShown } from "../studio/src/draw.js"
 import { startFakeKriya } from "./fake-kriya.js"
+import { fakeTools, pathEnv } from "./edit/fake-tools.js"
 import { ROOT } from "./helpers.js"
 import { indexOf, lengthOf, wordId } from "./edit/script.js"
 
@@ -193,12 +194,13 @@ async function hostWorld(customMotion, chat) {
   const bin = join(home, "bin")
   const folder = join(home, "work", "film")
   mkdirSync(folder, { recursive: true })
-  mkdirSync(bin)
-  writeFileSync(join(bin, "ffmpeg"), `#!/bin/sh\ncase "$*" in\n*-filters*) echo " .S. gblur V->V x";;\n*-encoders*) echo " V....D libx264 x";;\n*-version*) echo "ffmpeg version 9.0.2";;\n*) exit 1;;\nesac\n`)
-  writeFileSync(join(bin, "ffprobe"), `#!/bin/sh\necho '{"streams":[{"index":0,"codec_type":"video","width":1080,"height":1920,"r_frame_rate":"30/1","avg_frame_rate":"30/1","duration_ts":300,"time_base":"1/30","color_primaries":"bt709","color_transfer":"bt709","color_space":"bt709","color_range":"tv"}],"format":{"format_name":"mov","duration":"10.0"}}'\n`)
-  for (const tool of ["ffmpeg", "ffprobe"]) chmodSync(join(bin, tool), 0o755)
+  await fakeTools(home, bin, {
+    filters: " .S. gblur V->V x",
+    stderr: "",
+    ffprobeJson: '{"streams":[{"index":0,"codec_type":"video","width":1080,"height":1920,"r_frame_rate":"30/1","avg_frame_rate":"30/1","duration_ts":300,"time_base":"1/30","color_primaries":"bt709","color_transfer":"bt709","color_space":"bt709","color_range":"tv"}],"format":{"format_name":"mov","duration":"10.0"}}',
+  })
   // No Media Runtime here: a custom animation can't be checked, so it is never offered
-  const env = { ...process.env, KRIYA_HOME: home, KRIYA_EDIT_ROOTS: join(home, "work"), KRIYA_EDIT_IDLE_MS: "60000", PATH: `${bin}:${process.env.PATH}` }
+  const env = pathEnv(bin, { KRIYA_HOME: home, KRIYA_EDIT_ROOTS: join(home, "work"), KRIYA_EDIT_IDLE_MS: "60000" })
   await ensureHost({ env, home })
   const call = (method, path, body) => hostCall(home, method, path, body).catch((error) => error)
   const { id } = await call("POST", "/projects", { name: "Film", folder })

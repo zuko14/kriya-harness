@@ -1,12 +1,14 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import { request } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 
 import { hostCall, ensureHost, stopHost } from "../src/edit/host/client.js"
+import { isPipe, socketPath, tokenPath } from "../src/edit/host/paths.js"
+import { fakeTools, linkDir, linkFile, pathEnv } from "./edit/fake-tools.js"
 import { ROOT } from "./helpers.js"
 
 // The Edit Host as a real detached process, in a temporary home, with a fake FFmpeg
@@ -30,28 +32,17 @@ const waitFor = async (check, ms = 8000) => {
   return false
 }
 
-function fakeFfmpeg(dir, log, { slow = 0 } = {}) {
-  const file = join(dir, "ffmpeg")
-  writeFileSync(file, `#!/bin/sh\nenv >> "${log}"\ncase "$*" in\n*-filters*) echo " .S. lut3d V->V x";;\n*-encoders*) echo " V....D libx264 x";;\n*-version*) echo "ffmpeg version 9.0.2";;\n*) sleep ${slow}; echo failed >&2; exit 1;;\nesac\n`)
-  chmodSync(file, 0o755)
-  return file
-}
-
-/** A temporary home, roots and a Host. */
-async function world({ idle = 60_000, ttl, slow, extraEnv = {} } = {}) {
+async function world({ idle = 60_000, ttl, slow, extraEnv = {}, envLog = false } = {}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "kh-")))
   const root = join(home, "work")
   const outside = realpathSync(mkdtempSync(join(tmpdir(), "kout-")))
   const bin = join(home, "bin")
   mkdirSync(root)
-  mkdirSync(bin)
-  const envLog = join(home, "tool-env.log")
-  fakeFfmpeg(bin, envLog, { slow })
-  writeFileSync(join(bin, "ffprobe"), `#!/bin/sh\necho '{"streams":[{"index":0,"codec_type":"audio","sample_rate":"48000","channels":2,"duration_ts":48000,"time_base":"1/48000"}],"format":{"format_name":"wav","duration":"1.0"}}'\n`)
-  chmodSync(join(bin, "ffprobe"), 0o755)
-  const env = { ...process.env, KRIYA_HOME: home, KRIYA_EDIT_ROOTS: root, KRIYA_EDIT_IDLE_MS: String(idle), PATH: `${bin}:${process.env.PATH}`, ...(ttl ? { KRIYA_EDIT_TOKEN_TTL_MS: String(ttl) } : {}), ...extraEnv }
+  const logFile = join(home, "tool-env.log")
+  await fakeTools(home, bin, { slow, envLog: envLog ? logFile : null })
+  const env = pathEnv(bin, { KRIYA_HOME: home, KRIYA_EDIT_ROOTS: root, KRIYA_EDIT_IDLE_MS: String(idle), ...(ttl ? { KRIYA_EDIT_TOKEN_TTL_MS: String(ttl) } : {}), ...extraEnv })
   const host = await ensureHost({ env, home })
-  return { home, root, outside, env, host, envLog }
+  return { home, root, outside, env, host, envLog: logFile }
 }
 
 function http(port, method, path, { headers = {}, body, hostHeader = `127.0.0.1:${port}` } = {}) {
@@ -159,7 +150,8 @@ test("ET-SEC-09: a foreign Host or Origin is refused on every route; no session 
     assert.equal((await http(port, "GET", "/host", { headers: { "sec-fetch-site": "cross-site" } })).status, 403)
     assert.equal((await http(port, "POST", "/session", { body: { token: "x" }, headers: { origin: "http://evil.example" } })).status, 403)
     assert.equal((await http(port, "POST", "/internal/launch")).status, 404, "the launch route is on the socket only")
-    assert.equal(statSync(join(w.home, "edit", "host.sock")).mode & 0o077, 0)
+    if (!isPipe(socketPath(w.home))) assert.equal(statSync(socketPath(w.home)).mode & 0o077, 0)
+    else assert.ok(existsSync(tokenPath(w.home)) && !existsSync(join(w.home, "edit", "host.sock")))
     const res = await http(port, "GET", "/host")
     assert.equal(res.headers["access-control-allow-origin"], undefined, "no CORS, ever")
   } finally {
@@ -194,8 +186,8 @@ test("ET-HOST-03: a path outside a project is refused on every route, including 
     mkdirSync(folder)
     writeFileSync(join(folder, "take.wav"), "x")
     writeFileSync(join(w.outside, "secret.wav"), "x")
-    symlinkSync(join(w.outside, "secret.wav"), join(folder, "link.wav"))
-    symlinkSync(w.outside, join(folder, "dir"))
+    const linked = linkFile(join(w.outside, "secret.wav"), join(folder, "link.wav"))
+    linkDir(w.outside, join(folder, "dir"))
 
     assert.equal((await api("POST", "/projects", { name: "Bad", folder: w.outside })).status, 403)
     assert.equal((await api("GET", `/browse?root=${encodeURIComponent(w.outside)}`)).status, 403)
@@ -210,7 +202,7 @@ test("ET-HOST-03: a path outside a project is refused on every route, including 
     const { id } = made.json
     assert.ok(existsSync(join(folder, "Film.kriya-edit")))
 
-    for (const path of [join(w.outside, "secret.wav"), join(folder, "link.wav"), `${folder}/../../../etc/hosts`, "/etc/hosts"]) {
+    for (const path of [join(w.outside, "secret.wav"), ...(linked ? [join(folder, "link.wav")] : []), join(folder, "dir", "secret.wav"), `${folder}/../../../etc/hosts`, "/etc/hosts"]) {
       const res = await api("POST", `/projects/${id}/assets`, { path })
       assert.ok([403, 404].includes(res.status), `${path}: ${res.status}`)
     }
@@ -267,15 +259,40 @@ test("projects: create, apply operations, survive a restart, with history replay
   }
 })
 
+function findFile(dir, name) {
+  if (!existsSync(dir)) return null
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      const hit = findFile(p, name)
+      if (hit) return hit
+    } else if (entry.name === name) return p
+  }
+  return null
+}
+
 test("ET-HOST-05: no child process's environment holds the device token", async () => {
-  const w = await world({ extraEnv: { KRIYA_DEVICE_TOKEN: "sentinel-device-token", OPENROUTER_API_KEY: "sentinel-key" } })
+  const w = await world({ envLog: true, extraEnv: { KRIYA_DEVICE_TOKEN: "sentinel-device-token", OPENROUTER_API_KEY: "sentinel-key" } })
   try {
     const api = await session(w)
     assert.equal((await api("GET", "/host")).status, 200)
-    assert.ok(await waitFor(() => existsSync(w.envLog)), "FFmpeg was asked what it can do")
-    const seen = readFileSync(w.envLog, "utf8")
+    let logFile = w.envLog
+    if (process.platform === "win32") {
+      // Inside AppContainer, FFmpeg can write only to the output directory granted for a render job
+      const folder = join(w.root, "env")
+      mkdirSync(folder)
+      writeFileSync(join(folder, "take.wav"), "x")
+      const { id } = (await api("POST", "/projects", { name: "Env", folder })).json
+      const asset = (await api("POST", `/projects/${id}/assets`, { path: join(folder, "take.wav") })).json
+      await api("PATCH", `/projects/${id}`, { ops: [{ op: "keep_range", asset: asset.id, from: 0, to: 705_600_000 }] })
+      await api("POST", "/jobs", { project: id, quality: "draft" })
+      assert.ok(await waitFor(() => (logFile = findFile(join(w.home, "edit", id, "cache"), "tool-env.log"))), "FFmpeg ran inside its sandbox")
+    } else {
+      assert.ok(await waitFor(() => existsSync(logFile)), "FFmpeg was asked what it can do")
+    }
+    const seen = readFileSync(logFile, "utf8")
     assert.equal(seen.includes("sentinel"), false)
-    assert.match(seen, /PATH=/)
+    assert.match(seen, /PATH=/i)
   } finally {
     await stopHost(w.home)
   }

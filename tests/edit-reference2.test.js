@@ -495,14 +495,16 @@ test("ET-RF2-REG-01, ET-TP-REG-01: off, the Host has no route, no flag and drops
     try {
       const login = spawn(process.execPath, [join(ROOT, "bin", "kriya.js"), "login", "--url", fake.url, "--no-browser"], { env: { ...process.env, KRIYA_HOME: home }, stdio: "ignore" })
       assert.equal(await new Promise((done) => login.on("exit", done)), 0)
+      const { fakeTools, pathEnv } = await import("./edit/fake-tools.js")
       const bin = join(home, "bin")
       const folder = join(home, "work", "film")
       mkdirSync(folder, { recursive: true })
-      mkdirSync(bin)
-      writeFileSync(join(bin, "ffmpeg"), `#!/bin/sh\ncase "$*" in\n*-filters*) echo " .S. noise V->V x";;\n*-encoders*) echo " V....D libx264 x";;\n*-version*) echo "ffmpeg version 9.0.2";;\n*) exit 1;;\nesac\n`)
-      writeFileSync(join(bin, "ffprobe"), `#!/bin/sh\necho '{"streams":[{"index":0,"codec_type":"video","width":640,"height":360,"r_frame_rate":"30/1","avg_frame_rate":"30/1","duration_ts":90,"time_base":"1/30","color_primaries":"bt709","color_transfer":"bt709","color_space":"bt709","color_range":"tv"}],"format":{"format_name":"mov","duration":"3.000000"}}'\n`)
-      for (const tool of ["ffmpeg", "ffprobe"]) chmodSync(join(bin, tool), 0o755)
-      const env = { ...process.env, KRIYA_HOME: home, KRIYA_EDIT_ROOTS: join(home, "work"), KRIYA_EDIT_IDLE_MS: "60000", PATH: `${bin}:${process.env.PATH}` }
+      await fakeTools(home, bin, {
+        filters: " .S. noise V->V x",
+        stderr: "",
+        ffprobeJson: '{"streams":[{"index":0,"codec_type":"video","width":640,"height":360,"r_frame_rate":"30/1","avg_frame_rate":"30/1","duration_ts":90,"time_base":"1/30","color_primaries":"bt709","color_transfer":"bt709","color_space":"bt709","color_range":"tv"}],"format":{"format_name":"mov","duration":"3.000000"}}',
+      })
+      const env = pathEnv(bin, { KRIYA_HOME: home, KRIYA_EDIT_ROOTS: join(home, "work"), KRIYA_EDIT_IDLE_MS: "60000" })
       await ensureHost({ env, home })
       const call = (method, path, body) =>
         new Promise((done, fail) => {

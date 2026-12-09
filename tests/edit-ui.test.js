@@ -119,6 +119,8 @@ function http(port, method, path, { headers = {}, body, hostHeader = `127.0.0.1:
 
 async function host() {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "kh-ui-")))
+  const { prepareTestRunner } = await import("./edit/fake-tools.js")
+  await prepareTestRunner(home)
   mkdirSync(join(home, "work"))
   const env = { ...process.env, KRIYA_HOME: home, KRIYA_EDIT_ROOTS: join(home, "work"), KRIYA_EDIT_IDLE_MS: "60000" }
   return { home, ...(await ensureHost({ env, home })) }

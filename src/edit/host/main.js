@@ -69,7 +69,7 @@ const sse = new Set()
 // harness Web UI with the Studio row that pinged in the last minute
 let liveAt = 0
 const governor = createGovernor({ send: gatewaySend(), live: () => Date.now() - liveAt < 60_000 })
-const projects = createProjects({ home, roots, scheduler, tools: readTools, governor })
+const projects = createProjects({ home, roots, scheduler, tools: readTools, ready: () => sandboxReady, governor })
 const tavi = createTavi({ home, projects, jobs: () => jobs, tools: readTools, log })
 const jobs = createJobs({
   projects,

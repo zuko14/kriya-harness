@@ -74,6 +74,8 @@ test("ET-TST-01: an undone choice teaches nothing; bad values and a bad file tea
 
 test("ET-TST-01: nothing is written by a tool: the rules' routes refuse the socket every tool and the daemon use", async () => {
   const home = temp()
+  const { prepareTestRunner } = await import("./edit/fake-tools.js")
+  await prepareTestRunner(home)
   const env = { ...process.env, KRIYA_HOME: home, KRIYA_EDIT_ROOTS: home, KRIYA_EDIT_IDLE_MS: "60000" }
   await ensureHost({ env, home })
   try {

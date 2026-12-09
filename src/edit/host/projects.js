@@ -170,7 +170,7 @@ function customBlocksOf(project) {
   })
 }
 
-export function createProjects({ home, roots, scheduler, tools, governor = null, features = askServer, tiers = askTiers, confinement = osConfinement, gateTile = gateCustomTile }) {
+export function createProjects({ home, roots, scheduler, tools, ready = async () => {}, governor = null, features = askServer, tiers = askTiers, confinement = osConfinement, gateTile = gateCustomTile }) {
   const base = editHome(home)
   let known = null
   const taste = createTaste({ home })
@@ -284,6 +284,7 @@ export function createProjects({ home, roots, scheduler, tools, governor = null,
           continue
         }
         try {
+          await ready()
           const stats = await measureColour(source(item.asset), { from: item.in / FLICKS, to: item.out / FLICKS, frames: 8, signal })
           ops.push({ op: "auto_correct", clip: item.clip, ...(autoCorrection(stats) ?? { clear: true }) })
         } catch (error) {
@@ -349,6 +350,7 @@ export function createProjects({ home, roots, scheduler, tools, governor = null,
           throw new EngineFailure("input", "refused", error.message)
         }
       }
+      if (!lut) await ready()
       const { facts: probed } = lut ? { facts: {} } : await probe(real)
       const facts = { ...probed, ...extraFacts }
       const id = `a${state.log.current.assets.length + 1}`
@@ -364,6 +366,7 @@ export function createProjects({ home, roots, scheduler, tools, governor = null,
 
     /** Runs the Footage Index on one asset; word and shot anchors resolve once it has. */
     async indexAsset(state, assetId, { signal, onStep } = {}) {
+      await ready()
       const asset = state.log.current.assets.find((item) => item.id === assetId)
       if (!asset || !["video", "audio"].includes(asset.kind)) throw new EngineFailure("input", "unknown_asset", "There is no such video or sound in this project.")
       const path = guardPath(isAbsolute(asset.path) ? asset.path : join(state.folder, asset.path), [...roots, state.folder])
@@ -415,6 +418,7 @@ export function createProjects({ home, roots, scheduler, tools, governor = null,
         const input = join(dir, "said.media")
         writeFileSync(input, audio)
         const wav = join(dir, "said.wav")
+        await ready()
         await runTool("ffmpeg", speechArgs(input, wav), { signal, timeoutMs: 60_000 })
         const env = { ...childEnv(), HF_HUB_OFFLINE: "1", HF_HUB_DISABLE_TELEMETRY: "1" }
         const words = readWords(await runTool(engine.python, transcribeArgs(engine, wav, state.log.current.brief?.language ?? "en"), { signal, env, timeoutMs: 120_000 }))

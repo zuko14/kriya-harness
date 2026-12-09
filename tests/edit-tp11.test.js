@@ -18,7 +18,8 @@ import { sameSecret } from "../src/edit/host/server.js"
 import { createTavi, orderIn, orderLine } from "../src/edit/host/tavi.js"
 import { readDevice } from "../src/store.js"
 import { startFakeKriya } from "./fake-kriya.js"
-import { freshHome, ROOT } from "./helpers.js"
+import { freshHome, privateFile, ROOT } from "./helpers.js"
+import { prepareTestRunner } from "./edit/fake-tools.js"
 import { indexOf, lengthOf } from "./edit/script.js"
 
 // TP11 (CRAFT_UPGRADE §9, TOP_TIER_PLAN §4 TP11): the platforms half, proven by the arguments each sandbox
@@ -100,12 +101,13 @@ test("ES-03: FFmpeg and FFprobe without network: sandbox-exec on macOS, bubblewr
 
 test("the Host's channel takes a command only with this launch's token: owner-only file, refused without it or with another, gone when it stops; the Studio's page is as it was", async () => {
   const home = temp("kt-token-")
+  await prepareTestRunner(home)
   const env = { ...process.env, KRIYA_HOME: home, KRIYA_EDIT_ROOTS: home, KRIYA_EDIT_IDLE_MS: "60000" }
   const live = await ensureHost({ env, home })
   try {
     const token = hostToken(home)
     assert.match(token, /^[a-f0-9]{64}$/)
-    assert.equal(statSync(tokenPath(home)).mode & 0o077, 0, "only its owner reads it")
+    assert.ok(privateFile(tokenPath(home)), "only its owner reads it")
     assert.deepEqual(Object.keys(await hostCall(home, "GET", "/internal/info")).sort(), ["busy", "pid", "port", "stamp"])
     const raw = (headers) =>
       new Promise((done, fail) => {

@@ -7,6 +7,7 @@ import { test } from "node:test"
 import { commit, createLog, parseEntry } from "../src/edit/core/history.js"
 import { parseProject, serialize } from "../src/edit/core/project.js"
 import { ensureHost, hostCall, stopHost } from "../src/edit/host/client.js"
+import { fakeTools, pathEnv } from "./edit/fake-tools.js"
 import { makeIndex, makeProject, prng } from "./edit/fixture.js"
 
 // EG-3 (ED17): malformed input fails closed with a plain diagnostic, and damage on disk
@@ -124,12 +125,8 @@ async function world({ slow = 0 } = {}) {
   const root = join(home, "work")
   const bin = join(home, "bin")
   mkdirSync(root)
-  mkdirSync(bin)
-  writeFileSync(join(bin, "ffmpeg"), `#!/bin/sh\ncase "$*" in\n*-filters*) echo " .S. lut3d V->V x";;\n*-encoders*) echo " V....D libx264 x";;\n*-version*) echo "ffmpeg version 9.0.2";;\n*) sleep ${slow}; echo failed >&2; exit 1;;\nesac\n`)
-  writeFileSync(join(bin, "ffprobe"), `#!/bin/sh\necho '{"streams":[{"index":0,"codec_type":"audio","sample_rate":"48000","channels":2,"duration_ts":48000,"time_base":"1/48000"}],"format":{"format_name":"wav","duration":"1.0"}}'\n`)
-  chmodSync(join(bin, "ffmpeg"), 0o755)
-  chmodSync(join(bin, "ffprobe"), 0o755)
-  const env = { ...process.env, KRIYA_HOME: home, KRIYA_EDIT_ROOTS: root, KRIYA_EDIT_IDLE_MS: "60000", PATH: `${bin}:${process.env.PATH}` }
+  await fakeTools(home, bin, { slow })
+  const env = pathEnv(bin, { KRIYA_HOME: home, KRIYA_EDIT_ROOTS: root, KRIYA_EDIT_IDLE_MS: "60000" })
   const call = (method, path, body) => hostCall(home, method, path, body)
   const start = () => ensureHost({ env, home })
   async function project(name) {

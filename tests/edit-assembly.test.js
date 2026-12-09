@@ -23,6 +23,7 @@ import { chipText, mentionQuery, pickClips, toMessage, tokensIn } from "../studi
 import { addPart, assemblyOp, fitPart, movePart, partLabel, partsOf, placePart, removePart, stretchOf } from "../studio/src/storyboard.js"
 import { makeIndex, makeProject, ms } from "./edit/fixture.js"
 import { startFakeKriya } from "./fake-kriya.js"
+import { fakeTools, pathEnv } from "./edit/fake-tools.js"
 import { ROOT } from "./helpers.js"
 
 // TP1 (ASSEMBLY_AND_INTENT §2 to §4, TOP_TIER_PLAN §5): clip handles, the storyboard's one
@@ -368,25 +369,30 @@ async function world({ assembly: on }) {
     },
   })
   const home = realpathSync(mkdtempSync(join(tmpdir(), "kh-")))
-  const login = spawn(process.execPath, [join(ROOT, "bin", "kriya.js"), "login", "--url", fake.url, "--no-browser"], { env: { ...process.env, KRIYA_HOME: home }, stdio: "ignore" })
-  assert.equal(await new Promise((done) => login.on("exit", done)), 0, "signed in to the fake Kriya")
-  const root = join(home, "work")
-  const bin = join(home, "bin")
-  const folder = join(root, "film")
-  mkdirSync(folder, { recursive: true })
-  mkdirSync(bin)
-  writeFileSync(join(bin, "ffmpeg"), `#!/bin/sh\ncase "$*" in\n*-filters*) echo " .S. lut3d V->V x";;\n*-encoders*) echo " V....D libx264 x";;\n*-version*) echo "ffmpeg version 9.0.2";;\n*) echo failed >&2; exit 1;;\nesac\n`)
-  writeFileSync(join(bin, "ffprobe"), `#!/bin/sh\necho '{"streams":[{"index":0,"codec_type":"audio","sample_rate":"48000","channels":2,"duration_ts":480000,"time_base":"1/48000"}],"format":{"format_name":"wav","duration":"10.0"}}'\n`)
-  for (const tool of ["ffmpeg", "ffprobe"]) chmodSync(join(bin, tool), 0o755)
-  const env = { ...process.env, KRIYA_HOME: home, KRIYA_EDIT_ROOTS: root, KRIYA_EDIT_IDLE_MS: "60000", PATH: `${bin}:${process.env.PATH}` }
-  await ensureHost({ env, home })
-  const call = (method, path, body) => hostCall(home, method, path, body)
-  const { id } = await call("POST", "/projects", { name: "Film", folder })
-  const names = ["IMG_0042.wav", "beach <final> 2.wav", "ref.wav"]
-  for (const name of names) writeFileSync(join(folder, name), name)
-  const a1 = await call("POST", `/projects/${id}/assets`, { path: join(folder, names[0]) })
-  const a2 = await call("POST", `/projects/${id}/assets`, { path: join(folder, names[1]) })
-  return { home, env, folder, call, id, a1, a2, prompts, fake, files: () => Object.fromEntries([join(folder, "Film.kriya-edit"), ...["root.json", "ops.jsonl", "head"].map((name) => join(home, "edit", id, name))].map((file) => [file, `${readFileSync(file, "utf8")}@${statSync(file).mtimeMs}`])) }
+  try {
+    const login = spawn(process.execPath, [join(ROOT, "bin", "kriya.js"), "login", "--url", fake.url, "--no-browser"], { env: { ...process.env, KRIYA_HOME: home }, stdio: "ignore" })
+    assert.equal(await new Promise((done) => login.on("exit", done)), 0, "signed in to the fake Kriya")
+    const root = join(home, "work")
+    const bin = join(home, "bin")
+    const folder = join(root, "film")
+    mkdirSync(folder, { recursive: true })
+    await fakeTools(home, bin, {
+      ffprobeJson: '{"streams":[{"index":0,"codec_type":"audio","sample_rate":"48000","channels":2,"duration_ts":480000,"time_base":"1/48000"}],"format":{"format_name":"wav","duration":"10.0"}}',
+    })
+    const env = pathEnv(bin, { KRIYA_HOME: home, KRIYA_EDIT_ROOTS: root, KRIYA_EDIT_IDLE_MS: "60000" })
+    await ensureHost({ env, home })
+    const call = (method, path, body) => hostCall(home, method, path, body)
+    const { id } = await call("POST", "/projects", { name: "Film", folder })
+    const names = ["IMG_0042.wav", "beach <final> 2.wav", "ref.wav"]
+    for (const name of names) writeFileSync(join(folder, name), name)
+    const a1 = await call("POST", `/projects/${id}/assets`, { path: join(folder, names[0]) })
+    const a2 = await call("POST", `/projects/${id}/assets`, { path: join(folder, names[1]) })
+    return { home, env, folder, call, id, a1, a2, prompts, fake, files: () => Object.fromEntries([join(folder, "Film.kriya-edit"), ...["root.json", "ops.jsonl", "head"].map((name) => join(home, "edit", id, name))].map((file) => [file, `${readFileSync(file, "utf8")}@${statSync(file).mtimeMs}`])) }
+  } catch (error) {
+    await stopHost(home).catch(() => {})
+    await fake.close().catch(() => {})
+    throw error
+  }
 }
 const end = async (w) => {
   await stopHost(w.home)

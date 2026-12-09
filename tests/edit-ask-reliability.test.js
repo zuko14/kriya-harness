@@ -9,6 +9,7 @@ import { tidyConsole } from "../src/edit/director/revise.js"
 import { ensureHost, hostCall, stopHost } from "../src/edit/host/client.js"
 import { codeStamp } from "../src/edit/host/paths.js"
 import { createGovernor } from "../src/edit/loop/governor.js"
+import { fakeTools, pathEnv } from "./edit/fake-tools.js"
 
 // "The model's answer didn't fit, twice: isn't valid JSON" kept coming back after the fix
 // was merged (2026-11-09): the running Host was the one started before the update, so it
@@ -54,12 +55,8 @@ async function world({ slow = 0 } = {}) {
   const root = join(home, "work")
   const bin = join(home, "bin")
   mkdirSync(join(root, "film"), { recursive: true })
-  mkdirSync(bin)
-  writeFileSync(join(bin, "ffmpeg"), `#!/bin/sh\ncase "$*" in\n*-filters*) echo " .S. lut3d V->V x";;\n*-encoders*) echo " V....D libx264 x";;\n*-version*) echo "ffmpeg version 9.0.2";;\n*) sleep ${slow}; echo failed >&2; exit 1;;\nesac\n`)
-  writeFileSync(join(bin, "ffprobe"), `#!/bin/sh\necho '{"streams":[{"index":0,"codec_type":"audio","sample_rate":"48000","channels":2,"duration_ts":48000,"time_base":"1/48000"}],"format":{"format_name":"wav","duration":"1.0"}}'\n`)
-  chmodSync(join(bin, "ffmpeg"), 0o755)
-  chmodSync(join(bin, "ffprobe"), 0o755)
-  const env = { ...process.env, KRIYA_HOME: home, KRIYA_EDIT_ROOTS: root, KRIYA_EDIT_IDLE_MS: "60000", PATH: `${bin}:${process.env.PATH}` }
+  await fakeTools(home, bin, { slow })
+  const env = pathEnv(bin, { KRIYA_HOME: home, KRIYA_EDIT_ROOTS: root, KRIYA_EDIT_IDLE_MS: "60000" })
   return { home, root, env }
 }
 

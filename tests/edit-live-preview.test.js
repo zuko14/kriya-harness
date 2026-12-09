@@ -18,6 +18,7 @@ import { blurFilter, duckAt, frameRects, gainAt, gainOf, gradeFilter, itemAt, so
 import { handleAt, HANDLE, snapTo } from "../studio/src/timeline.js"
 import { makeIndex, makeProject, ms } from "./edit/fixture.js"
 import { startFakeKriya } from "./fake-kriya.js"
+import { fakeTools, pathEnv } from "./edit/fake-tools.js"
 import { ROOT } from "./helpers.js"
 
 // TP3 (CRAFT_UPGRADE §2, TOP_TIER_PLAN §5): the live preview's arithmetic against the render's
@@ -146,24 +147,29 @@ test("the Host's preview of a plan: tiles from the draft's own plan, documents w
 async function world({ livePreview }) {
   const fake = await startFakeKriya({ models: ["budget"], features: { visuals: false, playbooks: false, mediaSearch: false, motion: false, customMotion: false, assembly: false, livePreview } })
   const home = realpathSync(mkdtempSync(join(tmpdir(), "kh-")))
-  const login = spawn(process.execPath, [join(ROOT, "bin", "kriya.js"), "login", "--url", fake.url, "--no-browser"], { env: { ...process.env, KRIYA_HOME: home }, stdio: "ignore" })
-  assert.equal(await new Promise((done) => login.on("exit", done)), 0)
-  const root = join(home, "work")
-  const bin = join(home, "bin")
-  const folder = join(root, "film")
-  mkdirSync(folder, { recursive: true })
-  mkdirSync(bin)
-  writeFileSync(join(bin, "ffmpeg"), `#!/bin/sh\ncase "$*" in\n*-filters*) echo " .S. lut3d V->V x";;\n*-encoders*) echo " V....D libx264 x";;\n*-version*) echo "ffmpeg version 9.0.2";;\n*) echo failed >&2; exit 1;;\nesac\n`)
-  writeFileSync(join(bin, "ffprobe"), `#!/bin/sh\necho '{"streams":[{"index":0,"codec_type":"audio","sample_rate":"48000","channels":2,"duration_ts":480000,"time_base":"1/48000"}],"format":{"format_name":"wav","duration":"10.0"}}'\n`)
-  for (const tool of ["ffmpeg", "ffprobe"]) chmodSync(join(bin, tool), 0o755)
-  const env = { ...process.env, KRIYA_HOME: home, KRIYA_EDIT_ROOTS: root, KRIYA_EDIT_IDLE_MS: "60000", PATH: `${bin}:${process.env.PATH}` }
-  await ensureHost({ env, home })
-  const call = (method, path, body) => hostCall(home, method, path, body)
-  const { id } = await call("POST", "/projects", { name: "Film", folder })
-  writeFileSync(join(folder, "talk.wav"), "talk")
-  const a1 = await call("POST", `/projects/${id}/assets`, { path: join(folder, "talk.wav") })
-  await call("PATCH", `/projects/${id}`, { ops: [{ op: "keep_range", asset: a1.id, from: 0, to: ms(5000) }, { op: "add_title", text: "Fifty thousand", at: ms(1000), duration: ms(2000) }] })
-  return { home, call, id, fake }
+  try {
+    const login = spawn(process.execPath, [join(ROOT, "bin", "kriya.js"), "login", "--url", fake.url, "--no-browser"], { env: { ...process.env, KRIYA_HOME: home }, stdio: "ignore" })
+    assert.equal(await new Promise((done) => login.on("exit", done)), 0)
+    const root = join(home, "work")
+    const bin = join(home, "bin")
+    const folder = join(root, "film")
+    mkdirSync(folder, { recursive: true })
+    await fakeTools(home, bin, {
+      ffprobeJson: '{"streams":[{"index":0,"codec_type":"audio","sample_rate":"48000","channels":2,"duration_ts":480000,"time_base":"1/48000"}],"format":{"format_name":"wav","duration":"10.0"}}',
+    })
+    const env = pathEnv(bin, { KRIYA_HOME: home, KRIYA_EDIT_ROOTS: root, KRIYA_EDIT_IDLE_MS: "60000" })
+    await ensureHost({ env, home })
+    const call = (method, path, body) => hostCall(home, method, path, body)
+    const { id } = await call("POST", "/projects", { name: "Film", folder })
+    writeFileSync(join(folder, "talk.wav"), "talk")
+    const a1 = await call("POST", `/projects/${id}/assets`, { path: join(folder, "talk.wav") })
+    await call("PATCH", `/projects/${id}`, { ops: [{ op: "keep_range", asset: a1.id, from: 0, to: ms(5000) }, { op: "add_title", text: "Fifty thousand", at: ms(1000), duration: ms(2000) }] })
+    return { home, call, id, fake }
+  } catch (error) {
+    await stopHost(home).catch(() => {})
+    await fake.close().catch(() => {})
+    throw error
+  }
 }
 const raw = (home, path) =>
   new Promise((done, fail) => {
