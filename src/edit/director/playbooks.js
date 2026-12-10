@@ -81,7 +81,7 @@ export const GENRES = Object.keys(PLAYBOOKS)
 export function footageFacts(project, index, take) {
   const lines = []
   const videos = project.assets.filter((a) => a.kind === "video")
-  const songs = project.assets.filter((a) => a.kind === "audio" && !/kriya-(?:music|sfx)-/.test(a.path ?? ""))
+  const songs = project.assets.filter((a) => a.kind === "audio" && !/kriya-(?:music|sfx)-/.test(a.path ?? "") && !["voiceover", "sfx", "ambience"].includes(a.role))
   const words = (index.words ?? []).filter((w) => w.asset === take?.id)
   lines.push(`${videos.length} video file${videos.length === 1 ? "" : "s"}${videos.length > 1 ? ": other clips can be B-roll, or angles if they were shot together" : ": no other footage to cut to"}.`)
   lines.push(songs.length ? `Sound files of the person's own in the bin, by id: ${songs.map((a) => a.id).join(", ")}; settings.song uses one.` : "No music of the person's own.")

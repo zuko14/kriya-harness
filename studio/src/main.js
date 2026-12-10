@@ -468,7 +468,7 @@ async function workspace(id) {
   const binSort = h("select", { id: "bin-sort", class: "field select", "aria-label": "Sort the bin", onchange: () => drawBin() }, Object.entries(SORTS).map(([value, label]) => h("option", { value }, `Sort: ${label.toLowerCase()}`)))
   const binGroup = h("select", { id: "bin-group", class: "field select", "aria-label": "Group the bin", onchange: () => drawBin() }, Object.entries(GROUPS).map(([value, label]) => h("option", { value }, label)))
   const binTools = assemblyOn ? h("div", { class: "bin-tools" }, h("label", { for: "bin-search", class: "sr-only" }, "Search the bin"), binSearch, binSort, binGroup) : null
-  const ROLES = { aroll: "Talking", broll: "B-roll", screen: "Screen recording", music: "Music", sfx: "Sound effect", logo: "Logo" }
+  const ROLES = { aroll: "Talking", broll: "B-roll", screen: "Screen recording", music: "Music", voiceover: "Voice-over", sfx: "Sound effect", ambience: "Ambience", logo: "Logo" }
   const BIN_ROW = { asset: 236, head: 36 } // row heights once the list is long enough to draw only what's in view (styles.css)
 
   /** The person's name for a clip, typed in place: Enter keeps it, Escape doesn't. An empty one takes the label away. */

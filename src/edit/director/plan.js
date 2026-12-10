@@ -385,7 +385,7 @@ export async function planCut({ ask, project, index, text, history = [], previou
   const book = genre ? PLAYBOOKS[genre] : null
   const sceneList = book && !book.scenes && !visualsIn(text) ? [] : scenes
   if (genre) {
-    const songs = project.assets.filter((a) => a.kind === "audio" && !/kriya-(?:music|sfx)-/.test(a.path ?? ""))
+    const songs = project.assets.filter((a) => a.kind === "audio" && !/kriya-(?:music|sfx)-/.test(a.path ?? "") && !["voiceover", "sfx", "ambience"].includes(a.role))
     const wanted = songs.find((a) => a.id === answer.value.settings?.song) ?? (/\b(?:my|this|the) (?:song|track|audio file)\b/i.test(text) || genre === "montage" ? songs[0] : null)
     if (wanted && person.music !== "none") {
       settings.song = wanted.id

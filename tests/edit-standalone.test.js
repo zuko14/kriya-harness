@@ -184,7 +184,7 @@ test("ES-08: features: unreachable Kriya → this computer's own (no stock searc
     const offline = await fetchFeatures({ url: down.url, token: "t" }, { onDown: () => (marked = true) })
     assert.deepEqual(offline, { ...LOCAL_FEATURES })
     assert.equal(marked, true)
-    assert.equal(offline.mediaSearch, false)
+    assert.equal(offline.mediaSearch, true, "Standalone looks up licensed pictures itself")
     assert.equal(offline.taviOrder, false)
     for (const on of ["visuals", "playbooks", "motion", "assembly", "directorLoop", "typeKit"]) assert.equal(offline[on], true, on)
     const off = await fetchFeatures({ url: refusing.url, token: "t" })

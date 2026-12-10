@@ -45,8 +45,19 @@ export const KIT2_KINDS = {
 }
 /** Four more name straps. */
 export const LOWER_STYLES_2 = ["underline", "box", "split", "tag"]
-export const ALL_GRAPHIC_KINDS = { ...GRAPHIC_KINDS, lower: { ...GRAPHIC_KINDS.lower, styles: [...GRAPHIC_KINDS.lower.styles, ...LOWER_STYLES_2] }, ...KIT2_KINDS }
-export const STYLE_LABELS_2 = { title: "Title", quote: "Quote", steps: "Numbered", bullets: "Bullets", ring: "Ring", box: "Box", arrow: "Arrow", count: "Count up", strap: "Strap", plain: "Plain", underline: "Underline", split: "Split", tag: "Tag" }
+/** Four more openings and four more end cards (owner, 2026-12-10: "intros, a new way of designing them, way more attractive"). */
+export const INTRO_STYLES_2 = ["slam", "spotlight", "type", "door"]
+export const END_STYLES_2 = ["slam", "spotlight", "type", "door"]
+export const TITLE_STYLES_2 = ["spotlight", "type", "door"]
+export const ALL_GRAPHIC_KINDS = {
+  ...GRAPHIC_KINDS,
+  title: { ...GRAPHIC_KINDS.title, styles: [...GRAPHIC_KINDS.title.styles, ...TITLE_STYLES_2] },
+  lower: { ...GRAPHIC_KINDS.lower, styles: [...GRAPHIC_KINDS.lower.styles, ...LOWER_STYLES_2] },
+  intro: { ...GRAPHIC_KINDS.intro, styles: [...GRAPHIC_KINDS.intro.styles, ...INTRO_STYLES_2], when: `${GRAPHIC_KINDS.intro.when}; pick the style that suits the film: slam for energy, spotlight for a reveal, type for a tech or news feel, door for a calm, premium open` },
+  end: { ...GRAPHIC_KINDS.end, styles: [...GRAPHIC_KINDS.end.styles, ...END_STYLES_2] },
+  ...KIT2_KINDS,
+}
+export const STYLE_LABELS_2 = { spotlight: "Spotlight", type: "Typewriter", door: "Door open", title: "Title", quote: "Quote", steps: "Numbered", bullets: "Bullets", ring: "Ring", box: "Box", arrow: "Arrow", count: "Count up", strap: "Strap", plain: "Plain", underline: "Underline", split: "Split", tag: "Tag" }
 export const STEPS_MAX = 5
 export const STEP_MAX = 32
 
@@ -98,7 +109,7 @@ export function cleanGraphic(raw, kinds = GRAPHIC_KINDS) {
   const id = typeof raw.at === "string" && /^[A-Za-z0-9:_-]{1,64}$/.test(raw.at) ? raw.at : null
   return {
     kind,
-    style: shape.styles.includes(raw.style) ? raw.style : shape.styles[0],
+    style: shape.styles.includes(raw.style) ? raw.style : shape.styles.length > 2 && (kind === "intro" || kind === "end") ? shape.styles[[...text].reduce((h, c) => (h * 31 + c.codePointAt(0)) % 9973, 7) % shape.styles.length] : shape.styles[0],
     text,
     ...(subtitle ? { subtitle } : {}),
     accent: pick(GRAPHIC_ACCENTS, raw.accent, "teal"),
@@ -197,6 +208,28 @@ export function buildGraphic({ variables, area, output, duration, type }, spring
     rule = style === "pill" ? "dot" : "side"
     animate("t", [{ transform: `translateX(-${Math.round(area.w * 0.12)}px)`, opacity: 0 }, { transform: "translateX(0)", opacity: 1 }], { duration: 480, easing: EASE })
     grow("k", style === "pill" ? "" : "Y", 180, 320)
+  } else if ((kind === "intro" || kind === "end") && style === "slam") {
+    // Lands big and settles, then the line cuts in under it
+    rule = "under"
+    spring("t", { scale: 1.7, opacity: 0 })
+    grow("k", "X", 300, 260)
+  } else if ((kind === "intro" || kind === "end" || kind === "title") && style === "spotlight") {
+    // A circle opens from the middle to show the plate
+    rule = "under"
+    animate("t", [{ clipPath: "circle(0% at 50% 50%)" }, { clipPath: "circle(75% at 50% 50%)" }], { duration: 640, easing: EASE })
+    grow("k", "X", 420, 420)
+  } else if ((kind === "intro" || kind === "end" || kind === "title") && style === "type") {
+    // Typed out letter by letter at a fixed rate, then the line draws under it
+    rule = "under"
+    const typing = Math.min(1100, Math.max(360, [...text].length * 48))
+    animate("m", [{ clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0 0 0)" }], { duration: typing, easing: `steps(${Math.max(1, [...text].length)})` })
+    grow("k", "X", typing, 300)
+  } else if ((kind === "intro" || kind === "end" || kind === "title") && style === "door") {
+    // The plate opens from its middle line like a door, then the words fade up
+    rule = "under"
+    animate("t", [{ transform: "scaleY(0)" }, { transform: "scaleY(1)" }], { duration: 440, easing: EASE })
+    animate("m", [{ opacity: 0, transform: `translateY(${Math.round(main * 0.25)}px)` }, { opacity: 1, transform: "translateY(0)" }], { duration: 360, delay: 280, easing: EASE })
+    grow("k", "X", 460, 420)
   } else if (kind === "intro" || kind === "end") {
     rule = "under"
     spring("t", { y: Math.round(main * 0.8), scale: 0.92, opacity: 0 })

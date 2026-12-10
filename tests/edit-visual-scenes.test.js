@@ -122,7 +122,7 @@ test("ET-VS-04 no box overlaps another or leaves its region, in any frame, at an
 })
 
 test("ET-VS-05 the swaps offered are the ones that can draw these items", () => {
-  assert.deepEqual(swapsFor(cleanScene({ kind: "process", items: [{ text: "a" }, { text: "b" }, { text: "c" }] })), ["process", "cycle", "hub", "flow"])
+  assert.deepEqual(swapsFor(cleanScene({ kind: "process", items: [{ text: "a" }, { text: "b" }, { text: "c" }] })), ["process", "cycle", "hub", "flow", "timeline", "checklist", "funnel"])
   assert.deepEqual(swapsFor(cleanScene(stat())), ["stat"], "a single number can only be a number")
   assert.ok(swapsFor(cleanScene({ kind: "bars", items: [{ text: "a", value: "1" }, { text: "b", value: "2" }] })).includes("compare"))
   for (const swap of swapsFor(cleanScene({ kind: "process", items: [{ text: "a" }, { text: "b" }, { text: "c" }] }))) assert.ok(cleanScene({ kind: swap, items: [{ text: "a" }, { text: "b" }, { text: "c" }] }), swap)
@@ -406,4 +406,15 @@ test("ET-VS-18 code's beats need a real movement and labels that say something; 
   assert.equal(placed.scenes.length, 2, JSON.stringify(placed.dropped))
   assert.equal(placed.dropped[0].reason, "two scenes of this kind came just before it")
   assert.equal(arrangeScenes([flows[0], flows[1], stat({ from: "a1:s5", to: "a1:s5", items: [{ text: "glucose", value: "80", unit: "%" }] })], { index: many.index, asset: "a1" }).dropped.some((d) => /kind/.test(d.reason)), false, "a different kind is fine")
+})
+
+// Owner, 2026-12-10: more kinds of explainer. A line that names two years becomes a timeline, labels without trailing small words
+test("ET-VS-19 two dated events in a line make a timeline; one year alone doesn't", async () => {
+  const { codeBeats } = await import("../src/edit/director/beats.js")
+  const said = (t) => ({ words: t.split(" ").map((w, i) => ({ id: `a:w${i}`, asset: "a", text: w, start: (i * FLICKS) / 3, end: (i * FLICKS) / 3 + FLICKS / 4 })) })
+  const [beat] = codeBeats(said("in 1921 they isolated insulin from dogs and by 1978 bacteria made human insulin for everyone"), "a")
+  assert.equal(beat.kind, "timeline")
+  assert.deepEqual(beat.items, [{ text: "isolated insulin", value: "1921" }, { text: "bacteria made human", value: "1978" }])
+  assert.ok(cleanScene(beat), "and it draws")
+  assert.deepEqual(codeBeats(said("in 1921 they isolated insulin from dogs and it changed medicine for everyone"), "a"), [])
 })

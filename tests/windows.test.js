@@ -24,7 +24,8 @@ test("WIN-01: the Editing Studio is on by default on Windows x64 (owner, 2026-12
     const unset = {}
     assert.equal(editDefault(unset, platform), platform === "win32-x64", platform)
     assert.equal(unset.KRIYA_EDIT, platform === "win32-x64" ? "on" : undefined, platform)
-    assert.equal(editSupported(platform), platform === "win32-x64", platform)
+    // Intel Macs run it with --edit (owner, 2026-12-10), still off by default above
+    assert.equal(editSupported(platform), platform === "win32-x64" || platform === "darwin-x64", platform)
   }
   // The row exists only with the switch on, and only in the Web UI
   const dump = readText(join(ROOT, "expected", "kriya.dump.yml"))

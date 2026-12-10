@@ -31,6 +31,7 @@ import { planMontage } from "../recipes/montage.js"
 import { analyseMulticam, PODCAST_MULTICAM } from "../recipes/multicam.js"
 import { planProgramme, programmeRecipe } from "../recipes/programme.js"
 import { defineTerms, fetchFeatures, LOCAL_FEATURES, searchMedia } from "../runtime/fetch.js"
+import { defineTermsLocal, searchMediaLocal } from "../runtime/media-search.js"
 import { readDevice } from "../../store.js"
 import { models, unreachable } from "../../api.js"
 import { sharedLocal } from "../director/local.js"
@@ -39,6 +40,7 @@ import { sayWatch } from "../director/watch-fix.js"
 import { planOpenings } from "../recipes/openings.js"
 import { createAsk } from "../director/ask.js"
 import { LOOKS } from "../engine/captions.js"
+import { audioRole } from "../director/audio-role.js"
 import { proofread } from "../director/proofread.js"
 import { cleanSelection, cleanWord, describe, noteWord, revise } from "../director/revise.js"
 import { clipList, decideAssembly, isAssembly } from "../director/assembly.js"
@@ -384,6 +386,9 @@ export function createProjects({ home, roots, scheduler, tools, ready = async ()
       state.index = state.indexDb.read()
       state.damaged = state.damaged.filter((part) => part !== "index")
       state.engine.load(state.log.current, state.index)
+      // A sound file says what it is, by code from what was heard, unless the person said (editing.assembly)
+      const heard = asset.kind === "audio" && !/kriya-(?:music|sfx)-/.test(asset.path) && (await this.features()).assembly === true ? audioRole(state.log.current.assets.find((a) => a.id === assetId) ?? asset, state.index) : null
+      if (heard && !state.log.current.assets.find((a) => a.id === assetId)?.role) change(state, { ops: [{ op: "describe_asset", asset: assetId, role: heard.role }], author: "code" })
       return report
     },
 
@@ -711,8 +716,11 @@ export function createProjects({ home, roots, scheduler, tools, ready = async ()
       }
       const { visuals, playbooks, mediaSearch, motion, assembly, intent, craft, typeKit } = await this.features()
       const device = mediaSearch ? readDevice() : null
+      // Standalone (signed out, or Kriya unreachable): this computer asks the same official APIs itself (runtime/media-search.js)
+      const standalone = mediaSearch && (!device || sharedLocal().isDown())
       // What was found is kept here, so an approval names an id and never carries a URL or a licence from the browser
-      const lookups = device ? { search: (queries) => searchMedia(device, queries), define: (terms) => defineTerms(device, terms), keep: (found) => this.keepFound(state, found) } : null
+      const keep = (found) => this.keepFound(state, found)
+      const lookups = standalone ? { search: (queries) => searchMediaLocal(queries), define: (terms) => defineTermsLocal(terms), keep } : device ? { search: (queries) => searchMedia(device, queries), define: (terms) => defineTerms(device, terms), keep } : null
       const plan = await planCut({ ask: this.askFor(state, job), project: state.log.current, index: state.index, text, history, previous, references, choices, motion: motion && !state.engine.motion().missing, visuals: visuals && !state.engine.motion().missing, playbooks, lookups, pointed: await this.pointed(state, mentions, text), intent, craft, ...(typeKit ? { typeKit } : {}), signal })
       // The film's order (TP2, ASSEMBLY_AND_INTENT §4, §5), only with editing.assembly on: this message's mentions and
       // words, then the storyboard, then earlier messages, then the plan being revised, then the Director, then the
@@ -1030,7 +1038,9 @@ export function createProjects({ home, roots, scheduler, tools, ready = async ()
       // Sound design Kriya writes itself (sfx.js): a cut sound and an intro sound, each knowing its peak;
       // a whoosh as a scene arrives and a pop as each of its labels lands
       const sceneSound = (request.brief?.scenes?.length || request.brief?.pictures?.length) && request.brief.sceneSound !== false
-      const wanted = { cut: request.brief?.cutSound, intro: request.brief?.introSound, scene: sceneSound ? "whoosh" : undefined, reveal: sceneSound ? "pop" : undefined }
+      // editing.craft: each project gets its own pair from the same families, so films don't all sound alike
+      const family = (kinds) => kinds[[...String(state.id)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 9973, 3) % kinds.length]
+      const wanted = { cut: request.brief?.cutSound, intro: request.brief?.introSound, scene: sceneSound ? (crafted ? family(["whoosh", "swish", "sweepDown"]) : "whoosh") : undefined, reveal: sceneSound ? (crafted ? family(["pop", "snap", "blip"]) : "pop") : undefined }
       if (!replay && (wanted.cut || wanted.intro || wanted.scene)) {
         const media = join(state.folder, "media")
         mkdirSync(media, { recursive: true })
@@ -1051,6 +1061,13 @@ export function createProjects({ home, roots, scheduler, tools, ready = async ()
             const known = state.log.current.assets.find((a) => a.kind === "audio" && a.path.endsWith(`kriya-sfx-${kind}.wav`))
             sfx.cutAlts.push((known ?? (await this.addAsset(state, file, { rights: "own", rightsNote: "Made by Kriya's sound generator: no one else's recording.", extraFacts: { peak: made.peak } }))).id)
           }
+        }
+        // The person's own sound effects (role sfx) lead the joins, Kriya's made ones after them
+        // shortcut: a person's sound has no measured peak, so it starts on the cut; measure its loudest point when one lands late
+        const theirs = state.log.current.assets.filter((a) => a.kind === "audio" && a.role === "sfx" && !/kriya-sfx-/.test(a.path) && (a.facts?.duration ?? Infinity) <= 8 * FLICKS)
+        if (sfx.cut && theirs.length) {
+          sfx.cutAlts = [...theirs.slice(1, 3).map((a) => a.id), ...(sfx.cutAlts ?? [])].slice(0, 2)
+          sfx.cut = theirs[0].id
         }
         request = { ...request, brief: { ...request.brief, sfx } }
       }

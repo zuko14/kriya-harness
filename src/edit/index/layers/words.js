@@ -41,9 +41,10 @@ export const speechArgs = (source, output) => ["-hide_banner", "-nostdin", "-log
  * Where the runtime's recogniser is, or why there isn't one.
  * @param {{ dir: string } | null} runtime from activeRuntime()
  */
-export function recogniser(runtime, platform = `${process.platform}-${process.arch}`, { system32 = join(process.env.SystemRoot ?? "C:\\Windows", "System32") } = {}) {
+export function recogniser(runtime, platform = `${process.platform}-${process.arch}`, { system32 = join(process.env.SystemRoot ?? "C:\\Windows", "System32"), path = process.env.PATH ?? "" } = {}) {
   if (!runtime) return { missing: "Speech-to-text needs the Media Runtime. Run kriya edit setup." }
   if (platform.startsWith("win32")) return windowsRecogniser(runtime, system32)
+  if (platform === "darwin-x64") return intelMacRecogniser(runtime, path)
   const python = venvPython(join(runtime.dir, "python"), platform.split("-")[0])
   // Placed by hand into models/, or installed as the speech pack (EB-11)
   const model = [join(runtime.dir, "models", MODEL), join(runtime.dir, "packs", "pack-speech", MODEL)].find((dir) => existsSync(join(dir, "weights.safetensors"))) ?? join(runtime.dir, "models", MODEL)
@@ -67,6 +68,17 @@ function windowsRecogniser(runtime, system32) {
   if (!existsSync(command)) return { missing: "This Media Runtime has no speech-to-text for Windows yet. Everything else edits as usual; a newer runtime (kriya edit setup) adds it." }
   const absent = VC_RUNTIME.filter((dll) => !existsSync(join(system32, dll)))
   if (absent.length) return { missing: `Speech-to-text on Windows needs Microsoft's Visual C++ runtime, and this PC lacks ${absent.join(", ")}. Install Microsoft's Visual C++ Redistributable (x64): ${VC_REDIST}` }
+  const model = [join(runtime.dir, "models", MODEL, GGML_MODEL), join(runtime.dir, "packs", "pack-speech", MODEL, GGML_MODEL)].find((file) => existsSync(file))
+  if (!model) return { missing: "The speech model isn't installed with this Media Runtime yet. Run kriya edit setup --pack speech." }
+  return { command, model, engine: WHISPER_CPP }
+}
+
+// An Intel Mac hears through whisper.cpp (MIT) as Windows does: MLX needs Apple silicon. Its whisper-cli is the
+// person's own, from Homebrew (EDD-06 (c), like FFmpeg), confined like FFmpeg (engine/tool.js); the model is the speech pack's
+export const INTEL_MAC_SPEECH_FIX = "brew install whisper-cpp"
+function intelMacRecogniser(runtime, path) {
+  const command = [...path.split(":").filter(Boolean), "/usr/local/bin", "/opt/homebrew/bin"].map((dir) => join(dir, "whisper-cli")).find((file) => existsSync(file))
+  if (!command) return { missing: `Speech-to-text on an Intel Mac needs whisper.cpp. Install it with: ${INTEL_MAC_SPEECH_FIX}` }
   const model = [join(runtime.dir, "models", MODEL, GGML_MODEL), join(runtime.dir, "packs", "pack-speech", MODEL, GGML_MODEL)].find((file) => existsSync(file))
   if (!model) return { missing: "The speech model isn't installed with this Media Runtime yet. Run kriya edit setup --pack speech." }
   return { command, model, engine: WHISPER_CPP }

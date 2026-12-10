@@ -7,7 +7,7 @@ import { planDiff } from "../src/edit/director/continuity.js"
 import { arrangeGraphics, brandIn, graphicsIn, planGraphics } from "../src/edit/director/graphics.js"
 import { briefOf, planCut } from "../src/edit/director/plan.js"
 import { consoleSchema, describe, expandGraphics, OPS_SCHEMA, revise } from "../src/edit/director/revise.js"
-import { cleanGraphic, GRAPHIC_ACCENTS, GRAPHIC_KINDS, GRAPHIC_TONES, graphicLength } from "../src/edit/engine/graphics.js"
+import { ALL_GRAPHIC_KINDS, cleanGraphic, END_STYLES_2, GRAPHIC_ACCENTS, GRAPHIC_KINDS, GRAPHIC_TONES, graphicLength, INTRO_STYLES_2, TITLE_STYLES_2 } from "../src/edit/engine/graphics.js"
 import { blockComposition, lintComposition } from "../src/edit/engine/motion.js"
 import { contrast, luminance } from "../src/edit/gates/text.js"
 import { isPlanGraphic } from "../src/edit/recipes/graphic-clips.js"
@@ -43,6 +43,18 @@ test("ET-MG-01: every kind and style draws a tile that passes the lint a model's
       assert.equal(html.includes("our users"), shape.subtitle, `${kind}: a second line only where the kind has one`)
     }
   }
+  // Owner, 2026-12-10: four more openings and four more end cards, each drawn and linted
+  for (const [kind, styles] of [["intro", INTRO_STYLES_2], ["end", END_STYLES_2], ["title", TITLE_STYLES_2]]) {
+    for (const style of styles) {
+      const html = blockComposition({ blockId: "graphic", version: 1, variables: { kind, style, text: "Start small ship fast", subtitle: "our users" }, duration: 3 * FLICKS }, { output: canvas, canvas })
+      assert.deepEqual(lintComposition(html), [], `${kind}/${style}`)
+      assert.match(html, /data-text/)
+      assert.equal(html.includes("our users"), kind !== "title", `${kind}/${style}`)
+    }
+  }
+  const named = new Set(["Our first film", "A new start", "Why it matters", "The drug trial race", "Ten years later", "Inside the lab"].map((text) => cleanGraphic({ kind: "intro", text }, ALL_GRAPHIC_KINDS).style))
+  assert.ok(named.size >= 3, `openings with no style named vary with their words: ${[...named]}`)
+  assert.equal(cleanGraphic({ kind: "intro", text: "Our first film" }).style, "sweep", "without the type kit: as before")
   assert.throws(() => blockComposition({ blockId: "graphic", version: 2, variables: { kind: "title", text: "Hi" }, duration: FLICKS }, { output: canvas, canvas }), /no motion block/i)
   assert.throws(() => blockComposition({ blockId: "graphic", version: 1, variables: { kind: "sparkle", text: "Hi" }, duration: FLICKS }, { output: canvas, canvas }), /don't describe a graphic/)
 })

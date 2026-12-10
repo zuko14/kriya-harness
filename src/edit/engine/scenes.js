@@ -27,6 +27,10 @@ export const SCENE_KINDS = {
   compare: { label: "Side by side", min: 2, max: 2, when: "two things against each other, with their numbers if the speaker said them" },
   stat: { label: "Big number", min: 1, max: 1, values: true, when: "one number the speaker said; the item's value is that number" },
   bars: { label: "Number bars", min: 2, max: 6, values: true, when: "several numbers the speaker said, compared" },
+  // Owner, 2026-12-10: more kinds of explainer, so a film doesn't show the same diagram every time
+  timeline: { label: "Timeline", min: 2, max: 5, when: "events in time order; an item's value is its year or date number if the speaker said one" },
+  checklist: { label: "Checklist", min: 2, max: 5, when: "points the speaker ticks off, or what something has or needs" },
+  funnel: { label: "Funnel", min: 2, max: 5, when: "a whole that narrows stage by stage to a few (a pipeline, a selection, a filter)" },
 }
 export const FLOW_MODES = ["flows", "blocked", "floods"]
 const TEXT_MAX = 32
@@ -76,7 +80,9 @@ export function swapsFor(scene) {
 
 /** Every word shown, for the copy gate and the timeline. */
 export function sceneText(variables) {
-  return [variables?.title, ...(variables?.items ?? []).flatMap((i) => [i.text, i.value !== undefined ? `${i.value}${i.unit ?? ""}` : ""])].filter(Boolean).join(" ")
+  // A timeline reads its date first, as it's drawn
+  const pair = (i) => [i.text, i.value !== undefined ? `${i.value}${i.unit ?? ""}` : ""]
+  return [variables?.title, ...(variables?.items ?? []).flatMap((i) => (variables?.kind === "timeline" ? pair(i).reverse() : pair(i)))].filter(Boolean).join(" ")
 }
 
 /* ─────────────────────────────── geometry ─────────────────────────────── */
@@ -184,6 +190,35 @@ export function layoutKind(kind, count, d, base, tall = d.h > d.w) {
     return [{ x: d.x, y: d.y, w, h: d.h }, { x: d.x + w + gap, y: d.y, w, h: d.h }]
   }
   if (kind === "stat") return [{ x: d.x, y: d.y, w: d.w, h: d.h }]
+  if (kind === "timeline") {
+    if (tall) {
+      // The line runs down the left; each event to its right
+      const h = Math.min((d.h - gap * (count - 1)) / count, base * 3.4)
+      const total = h * count + gap * (count - 1)
+      const x = d.x + Math.round(d.w * 0.18)
+      return Array.from({ length: count }, (_, i) => ({ x, y: d.y + (d.h - total) / 2 + i * (h + gap), w: d.x + d.w - x, h }))
+    }
+    // The line runs across the middle; events alternate above and below it
+    const w = (d.w - gap * (count - 1)) / count
+    const h = Math.min(d.h * 0.34, base * 4.2)
+    return Array.from({ length: count }, (_, i) => ({ x: d.x + i * (w + gap), y: i % 2 ? middle.y + gap : middle.y - gap - h, w, h }))
+  }
+  if (kind === "funnel") {
+    // Each stage a little narrower than the one above, centred
+    const rowGap = Math.round(base * 0.35)
+    const h = Math.min((d.h - rowGap * (count - 1)) / count, base * 3.4)
+    const total = h * count + rowGap * (count - 1)
+    return Array.from({ length: count }, (_, i) => {
+      const w = d.w * (1 - (0.5 * i) / Math.max(1, count - 1))
+      return { x: middle.x - w / 2, y: d.y + (d.h - total) / 2 + i * (h + rowGap), w, h }
+    })
+  }
+  if (kind === "checklist") {
+    const rowGap = Math.round(base * 0.45)
+    const h = Math.min((d.h - rowGap * (count - 1)) / count, tall ? base * 3.4 : base * 2.6)
+    const total = h * count + rowGap * (count - 1)
+    return Array.from({ length: count }, (_, i) => ({ x: d.x, y: d.y + (d.h - total) / 2 + i * (h + rowGap), w: d.w, h }))
+  }
   // bars: one row each
   const rowGap = Math.round(base * 0.45)
   const h = Math.min((d.h - rowGap * (count - 1)) / count, tall ? base * 3.6 : base * 2.6)
@@ -427,6 +462,45 @@ export function buildScene({ variables, area, output, duration }, springKeyframe
     }
     const labelY = barY + Math.round(base * 1.4)
     label(0, { x: box.x, y: labelY, w: box.w, h: Math.max(Math.round(base * 2.4), box.y + box.h - labelY) }, item.text, { size: fitFont(item.text, box.w - base, Math.max(Math.round(base * 2.4), box.y + box.h - labelY) - base * 0.4, base * 1.3, floor) })
+  } else if (kind === "timeline") {
+    // The line draws on as the events land; each has a dot on the line and a tick to its card
+    const lineAt = tall ? { x: d.x + Math.round(d.w * 0.08) } : { y: Math.round(d.y + d.h / 2) }
+    const ends = tall ? `M${lineAt.x} ${d.y}L${lineAt.x} ${d.y + d.h}` : `M${d.x} ${lineAt.y}L${d.x + d.w} ${lineAt.y}`
+    svg.push(`<path id="line" d="${ends}" fill="none" stroke="${theme.line}" stroke-width="${stroke}" stroke-linecap="round" ${dash}/>`)
+    draw("line", start - 200, Math.max(600, last - start + 400))
+    const dot = Math.round(base * 0.6)
+    items.forEach((item, i) => {
+      const box = boxes[i]
+      const on = tall ? { x: lineAt.x, y: Math.round(box.y + box.h / 2) } : { x: Math.round(box.x + box.w / 2), y: lineAt.y }
+      const near = tall ? { x: box.x, y: on.y } : { x: on.x, y: i % 2 ? box.y : box.y + box.h }
+      svg.push(`<path id="k${i}" d="M${on.x} ${on.y}L${near.x} ${near.y}" fill="none" stroke="${theme.accent}" stroke-width="${Math.max(3, stroke - 2)}" ${dash}/>`)
+      draw(`k${i}`, reveals[i] - 160, 200)
+      parts.push(`<i id="d${i}" class="p" style="left:${on.x - dot / 2}px;top:${on.y - dot / 2}px;width:${dot}px;height:${dot}px;background:${i === items.length - 1 ? theme.hot : theme.accent}"></i>`)
+      pop(`d${i}`, Math.max(0, reveals[i] - 220), { scale: 0, opacity: 0 })
+      label(i, box, item.value !== undefined ? `${item.value}${item.unit ?? ""} ${item.text}` : item.text)
+    })
+  } else if (kind === "checklist") {
+    // A box each, ticked as its point is said
+    items.forEach((item, i) => {
+      const box = boxes[i]
+      const size = Math.round(Math.min(box.h * 0.72, base * 2))
+      const bx = box.x
+      const by = Math.round(box.y + (box.h - size) / 2)
+      parts.push(`<div class="c" style="left:${bx}px;top:${by}px;width:${size}px;height:${size}px;background:${theme.plate};border:${Math.max(2, Math.round(base * 0.06))}px solid ${theme.line};box-sizing:border-box"></div>`)
+      // Its own drawing above the box, so the box can't hide it
+      parts.push(`<svg class="c" style="left:${bx}px;top:${by}px;width:${size}px;height:${size}px;overflow:visible" viewBox="0 0 ${size} ${size}"><path id="v${i}" d="M${round(size * 0.22)} ${round(size * 0.52)}L${round(size * 0.42)} ${round(size * 0.72)}L${round(size * 0.8)} ${round(size * 0.28)}" fill="none" stroke="${theme.hot}" stroke-width="${Math.max(4, Math.round(size * 0.12))}" stroke-linecap="round" stroke-linejoin="round" ${dash}/></svg>`)
+      draw(`v${i}`, reveals[i] + 120, 260)
+      const gapX = Math.round(base * 0.5)
+      label(i, { x: bx + size + gapX, y: box.y, w: box.w - size - gapX, h: box.h }, item.text, { align: "flex-start" })
+    })
+  } else if (kind === "funnel") {
+    // Stages narrow down; the last one is the hot colour, where it all ends up
+    items.forEach((item, i) => {
+      const box = boxes[i]
+      const last = i === items.length - 1
+      label(i, box, item.value !== undefined ? `${item.text} ${item.value}${item.unit ?? ""}` : item.text, last ? { plate: theme.hot, color: theme.bg } : {})
+      if (i) runner(`r${i}`, `M${Math.round(boxes[i - 1].x + boxes[i - 1].w / 2)} ${boxes[i - 1].y + boxes[i - 1].h}L${Math.round(box.x + box.w / 2)} ${box.y}`, reveals[i] + POP.ms, 900, undefined, undefined, i * 150)
+    })
   } else {
     const numbers = items.map((i) => Number(String(i.value).replace(",", ".")))
     const largest = Math.max(1e-9, ...numbers)

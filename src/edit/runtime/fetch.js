@@ -15,10 +15,10 @@ const OFF = { visuals: false, playbooks: false, mediaSearch: false, motion: fals
 
 /**
  * Standalone Mode (signed out, or Kriya unreachable): everything that runs on this computer
- * with the person's own or local model. Stock pictures and definitions (mediaSearch) and
- * phone orders (taviOrder) are Kriya's own services, so they stay off.
+ * with the person's own or local model, and licensed pictures and definitions this computer
+ * looks up itself (runtime/media-search.js). Phone orders (taviOrder) are Kriya's own, so off.
  */
-export const LOCAL_FEATURES = Object.freeze({ ...OFF, visuals: true, playbooks: true, motion: true, customMotion: true, assembly: true, livePreview: true, intent: true, craft: true, typeKit: true, referenceIntent: true, directorLoop: true })
+export const LOCAL_FEATURES = Object.freeze({ ...OFF, mediaSearch: true, visuals: true, playbooks: true, motion: true, customMotion: true, assembly: true, livePreview: true, intent: true, craft: true, typeKit: true, referenceIntent: true, directorLoop: true })
 
 // onDown: Standalone Mode's opt-in (host/projects.js askServer). Without it, any failure means off,
 // as track E rule 17 has it; with it, a Kriya that can't be asked at all gives LOCAL_FEATURES

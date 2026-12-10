@@ -72,7 +72,7 @@ export const SHAPES = {
         linked: "bool",
         rights: { enum: ["own", "licensed", "public_domain", "unknown"] },
         "rightsNote?": "str",
-        "role?": { enum: ["aroll", "broll", "screen", "music", "sfx", "logo"] },
+        "role?": { enum: ["aroll", "broll", "screen", "music", "sfx", "logo", "voiceover", "ambience"] },
         // The person's name for a clip (TP1, EDD-60). Absent until they set one; untrusted text like a file name
         "label?": "str",
         facts: {

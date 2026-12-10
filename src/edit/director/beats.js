@@ -217,6 +217,12 @@ function phrase(text, words = 4) {
   return meaningful(label) ? label : ""
 }
 /** The first words of what follows a pattern, when they say something. */
+// A label doesn't end on a small word: "isolated insulin from" is "isolated insulin"
+const untail = (words) => {
+  const kept = [...words]
+  while (kept.length > 1 && SMALL.has(kept.at(-1).toLowerCase())) kept.pop()
+  return kept.join(" ")
+}
 function head(text, words) {
   const label = String(text).trim().split(" ").slice(0, words).join(" ").slice(0, 32).trim()
   return meaningful(label) ? label : ""
@@ -225,6 +231,8 @@ const CHAIN = /\s*(?:\bwhich (?:then )?(?:leads? to|causes?|makes?)\b|\bleads? t
 // "going to" is the future, not a journey: "it's going to speed up the trials" drew "is → speed up the drug"
 const FLOW = /\b([\p{L}\p{N} '-]{3,30}?)\s+((?:flood|flow|mov|enter|travel|pass)(?:s|es|ing|ed)?\s+(?:in ?to|through|to)|(?:go|goes|going|went)\s+(?:in ?to|through))\s+(?:the\s+|your\s+|a\s+)?([\p{L}\p{N} '-]{3,30})/iu
 const VERSUS = /\b([\p{L}\p{N} '-]{3,30}?)\s+(?:versus|vs\.?|compared (?:to|with)|unlike)\s+(?:the\s+|a\s+)?([\p{L}\p{N} '-]{3,30})/iu
+// "in 1921 they isolated insulin, and by 1978 bacteria made it": a year, then what happened
+const YEARS = /\b(?:in|by|since|from|until|after|before)\s+((?:1[5-9]|20)\d\d)\b[,\s]+(?:\w+\s+){0,2}?((?:[\p{L}'-]+\s*){1,5})/giu
 const PERCENT = /\b(\d{1,3}(?:\.\d{1,2})?)\s*(?:%|percent\b|per cent\b)\s*(?:of\s+)?([\p{L}\p{N} '-]{3,40})?/iu
 
 /**
@@ -244,6 +252,10 @@ export function codeBeats(index, asset) {
     else if (versus && phrase(versus[1]) && head(versus[2], 4)) out.push({ ...base, kind: "compare", items: [{ text: phrase(versus[1]) }, { text: head(versus[2], 4) }] })
     else if (flow && phrase(flow[1]) && head(flow[3], 4)) out.push({ ...base, kind: "flow", mode: /flood/i.test(flow[2]) ? "floods" : /\b(?:can't|cannot|can not|blocked|stops?)\b/i.test(text) ? "blocked" : "flows", items: [{ text: phrase(flow[1]) }, { text: head(flow[3], 4) }] })
     else if (chain.length >= 3 && chain.length <= 5) out.push({ ...base, kind: "process", items: chain.map((text) => ({ text })) })
+    else {
+      const dated = [...text.matchAll(YEARS)].map((m) => ({ text: head(untail(m[2].replace(/^(?:they|we|he|she|i|you|people|it)\s+/i, "").split(/\s+/).slice(0, 3)), 3), value: m[1] })).filter((item) => item.text)
+      if (dated.length >= 2 && new Set(dated.map((d) => d.value)).size === dated.length) out.push({ ...base, kind: "timeline", items: dated.slice(0, 5) })
+    }
   }
   return out
 }

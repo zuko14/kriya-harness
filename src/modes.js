@@ -183,8 +183,8 @@ export const SWITCHES = [
   ["my-mcp", "KRIYA_MY_MCP", true],
 ]
 
-/** Where the Editing Studio runs (src/edit/runtime/doctor.js SUPPORTED): macOS on Apple silicon and Windows x64. */
-export const EDIT_PLATFORMS = Object.freeze(["darwin-arm64", "win32-x64"])
+/** Where the Editing Studio runs (src/edit/runtime/doctor.js SUPPORTED): macOS (Apple silicon, and Intel with KRIYA_EDIT=on until a real Intel Mac passes) and Windows x64. */
+export const EDIT_PLATFORMS = Object.freeze(["darwin-arm64", "win32-x64", "darwin-x64"])
 export const editSupported = (platform = `${process.platform}-${process.arch}`) => EDIT_PLATFORMS.includes(platform)
 /** Where it's on by default: both. Windows x64 joined after the owner's sign-off on a real PC (owner, 2026-12-09). */
 export const EDIT_DEFAULT_PLATFORMS = Object.freeze(["darwin-arm64", "win32-x64"])

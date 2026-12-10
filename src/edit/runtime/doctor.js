@@ -11,7 +11,7 @@ import { recogniser, VC_RUNTIME } from "../index/layers/words.js"
 import { activeRuntime, platformId, runChild, venvPython } from "./setup.js"
 
 // src/modes.js EDIT_PLATFORMS says the same; both are on by default (EDIT_DEFAULT_PLATFORMS; Windows x64 since owner, 2026-12-09)
-export const SUPPORTED = ["darwin-arm64", "win32-x64"]
+export const SUPPORTED = ["darwin-arm64", "win32-x64", "darwin-x64"]
 // EX-09 measured about 4.8 GB for everything on a Mac
 const MIN_FREE = 5e9
 // Used until a runtime is installed; after that its manifest decides. EDD-06 (c): the person installs FFmpeg
@@ -89,7 +89,7 @@ export async function checkRuntime({ home = kriyaHome(), platform = platformId()
     say(`${pass ? "ok  " : "FAIL"}  ${label}${pass || !fix ? "" : ` — ${fix}`}`)
   }
 
-  check(SUPPORTED.includes(platform), `computer: ${platform}`, "macOS on Apple silicon and Windows x64 come first; this one isn't supported yet")
+  check(SUPPORTED.includes(platform), `computer: ${platform}`, "macOS (Apple silicon or Intel) and Windows x64 come first; this one isn't supported yet")
   const os = platform.split("-")[0]
 
   const runtime = activeRuntime(home)

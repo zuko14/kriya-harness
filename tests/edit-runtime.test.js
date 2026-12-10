@@ -463,7 +463,7 @@ test("ET-REG-01: the switch is off in code; on by default only where the Studio 
     editDefault(e, platform)
     assert.equal(e.KRIYA_EDIT, expected, `${platform} ${given}`)
   }
-  assert.deepEqual([...EDIT_PLATFORMS], ["darwin-arm64", "win32-x64"])
+  assert.deepEqual([...EDIT_PLATFORMS], ["darwin-arm64", "win32-x64", "darwin-x64"], "Intel Macs run it with --edit, off by default until a real Intel Mac passes")
 
   const home = freshHome()
   const off = await kriya(["edit", "doctor"], { KRIYA_EDIT: "off", KRIYA_HOME: home })
@@ -553,5 +553,27 @@ test("EB-11: one setup installs the core, then the speech pack the signed manife
     assert.equal(existsSync(join(home, "media", "2026.11.9")), false)
   } finally {
     await files.close()
+  }
+})
+
+// Intel Macs (owner, 2026-12-10): MLX needs Apple silicon, so speech is the person's Homebrew whisper.cpp and the speech pack's ggml model
+test("ET-RT-INTEL-01 an Intel Mac hears through Homebrew's whisper-cli, and says how to add it when it's missing", async () => {
+  const { recogniser, WHISPER_CPP, GGML_MODEL, MODEL, INTEL_MAC_SPEECH_FIX } = await import("../src/edit/index/layers/words.js")
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const root = mkdtempSync(join(tmpdir(), "kriya-intel-"))
+  try {
+    const bin = join(root, "bin")
+    const runtime = { dir: join(root, "rt") }
+    mkdirSync(bin, { recursive: true })
+    assert.match(recogniser(runtime, "darwin-x64", { path: bin }).missing ?? "", new RegExp(INTEL_MAC_SPEECH_FIX))
+    writeFileSync(join(bin, "whisper-cli"), "")
+    assert.match(recogniser(runtime, "darwin-x64", { path: bin }).missing ?? "", /speech model/)
+    mkdirSync(join(runtime.dir, "packs", "pack-speech", MODEL), { recursive: true })
+    writeFileSync(join(runtime.dir, "packs", "pack-speech", MODEL, GGML_MODEL), "")
+    assert.deepEqual(recogniser(runtime, "darwin-x64", { path: bin }), { command: join(bin, "whisper-cli"), model: join(runtime.dir, "packs", "pack-speech", MODEL, GGML_MODEL), engine: WHISPER_CPP })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
   }
 })
