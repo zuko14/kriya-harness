@@ -32,7 +32,8 @@ const unavailable = (message) => {
 /**
  * @param {{ db: ReturnType<import("./db.js").openIndexDb>, cache: string, binDir: string, language?: string, run?: typeof runTool, runtime?: () => object | null, acquire?: (resources: string[], signal?: AbortSignal) => Promise<() => void> }} options
  */
-// platform: which face helper this system has (faces.js); a parameter so tests that fake every tool can say which system they fake
+// platform: which face helper this system has (faces.js); a parameter so tests that fake every tool can say which system they fake.
+// A full id (darwin-arm64) also fixes the arch, so a faked Mac is the same Mac on an x64 runner
 export function createIndexer({ db, cache, binDir, language = "en", run = runTool, runtime = () => activeRuntime(), acquire = async () => () => {}, platform = process.platform }) {
   const layers = {
     L0: {
@@ -59,7 +60,7 @@ export function createIndexer({ db, cache, binDir, language = "en", run = runToo
         if (!facts.hasAudio) unavailable("This file has no sound, so it has no words.")
         // recogniser reads the manifest by platform id (win32-x64, darwin-arm64), not process.platform: with
         // "win32" a Windows runtime's speech was never found, and a Mac was given faster-whisper for mlx
-        const engine = recogniser(runtime(), `${platform}-${process.arch}`)
+        const engine = recogniser(runtime(), platform.includes("-") ? platform : `${platform}-${process.arch}`)
         if (engine.missing) unavailable(engine.missing)
         const audio = join(cache, "speech", `${fingerprint}.wav`)
         mkdirSync(join(cache, "speech"), { recursive: true })
@@ -141,7 +142,7 @@ export function createIndexer({ db, cache, binDir, language = "en", run = runToo
       needs: ["L6"],
       async run({ path, facts, signal, fingerprint }) {
         if (!facts.width) unavailable("This file has no picture.")
-        const helper = await faceHelper(binDir, run, platform)
+        const helper = await faceHelper(binDir, run, platform.split("-")[0])
         if (helper.missing) unavailable(helper.missing)
         const folder = join(cache, "faces", fingerprint)
         rmSync(folder, { recursive: true, force: true })

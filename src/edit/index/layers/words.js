@@ -5,7 +5,7 @@
 
 import { existsSync } from "node:fs"
 import { availableParallelism } from "node:os"
-import { join } from "node:path"
+import { delimiter, join } from "node:path"
 
 import { venvPython } from "../../runtime/setup.js"
 import { decimalFlicks } from "./meta.js"
@@ -77,7 +77,7 @@ function windowsRecogniser(runtime, system32) {
 // person's own, from Homebrew (EDD-06 (c), like FFmpeg), confined like FFmpeg (engine/tool.js); the model is the speech pack's
 export const INTEL_MAC_SPEECH_FIX = "brew install whisper-cpp"
 function intelMacRecogniser(runtime, path) {
-  const command = [...path.split(":").filter(Boolean), "/usr/local/bin", "/opt/homebrew/bin"].map((dir) => join(dir, "whisper-cli")).find((file) => existsSync(file))
+  const command = [...path.split(delimiter).filter(Boolean), "/usr/local/bin", "/opt/homebrew/bin"].map((dir) => join(dir, "whisper-cli")).find((file) => existsSync(file))
   if (!command) return { missing: `Speech-to-text on an Intel Mac needs whisper.cpp. Install it with: ${INTEL_MAC_SPEECH_FIX}` }
   const model = [join(runtime.dir, "models", MODEL, GGML_MODEL), join(runtime.dir, "packs", "pack-speech", MODEL, GGML_MODEL)].find((file) => existsSync(file))
   if (!model) return { missing: "The speech model isn't installed with this Media Runtime yet. Run kriya edit setup --pack speech." }
