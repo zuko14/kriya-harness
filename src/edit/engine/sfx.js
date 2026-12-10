@@ -116,3 +116,19 @@ function writeMore(file, kind) {
   writeWav(file, left, right)
   return { file, peak: Math.round(measuredPeak(left, right) * FLICKS) }
 }
+
+// Cut sounds that belong together: air (whoosh), a light tap, a click, a zap. A join's sound alternates
+// with its family's (editing.craft), so a film keeps one character and no two joins in a row match
+const CUT_FAMILIES = [
+  ["whoosh", "swish", "sweepDown"],
+  ["pop", "snap", "click"],
+  ["tick", "blip", "click"],
+  ["zap", "blip", "snap"],
+  ["click", "tick", "snap"],
+  ["snap", "pop", "click"],
+  ["blip", "tick", "zap"],
+  ["swish", "whoosh", "sweepDown"],
+  ["sweepDown", "whoosh", "swish"],
+]
+/** The two sounds that go with this cut sound; none for a sound that isn't a cut sound. */
+export const cutCompanions = (kind) => CUT_FAMILIES.find((family) => family[0] === kind)?.slice(1) ?? []

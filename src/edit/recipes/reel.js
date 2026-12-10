@@ -342,7 +342,9 @@ export async function planReel({ project, index: fullIndex, asset, ask, brief = 
   const storyClips = clips.filter((c) => !c.echo)
   // A playbook's restraint: a sound on every nth cut, not on all of them
   const every = Number.isInteger(brief.soundEvery) && brief.soundEvery > 1 ? brief.soundEvery : 1
-  const cutSounds = brief.sfx?.cut ? storyClips.slice(1).filter((_, i) => i % every === 0).map((c) => ({ op: "add_sfx", asset: brief.sfx.cut, peak_at: { clip: c.id, edge: "start" } })) : []
+  // The chosen sound leads; with editing.craft's companions it alternates A B A C, so no two joins in a row match
+  const cutRotation = brief.sfx?.cut ? [brief.sfx.cut, ...(brief.sfx.cutAlts ?? [])].flatMap((id, i, all) => (i === 0 ? [] : [all[0], id])) : []
+  const cutSounds = brief.sfx?.cut ? storyClips.slice(1).filter((_, i) => i % every === 0).map((c, i) => ({ op: "add_sfx", asset: cutRotation.length ? cutRotation[i % cutRotation.length] : brief.sfx.cut, peak_at: { clip: c.id, edge: "start" } })) : []
   const introSound = brief.sfx?.intro && cold && storyClips[0] ? [{ op: "add_sfx", asset: brief.sfx.intro, peak_at: { clip: storyClips[0].id, edge: "start" } }] : []
   const sounds = [...cutSounds, ...introSound]
 

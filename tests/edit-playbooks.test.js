@@ -125,6 +125,20 @@ test("ET-DP-07 soundEvery puts a sound on every nth cut only", async () => {
   assert.equal(some, Math.ceil(all / 4))
 })
 
+// Owner, 2026-12-10: the same sound on every join. With editing.craft's companions the joins alternate A B A C
+test("ET-DP-07b a cut sound's companions alternate with it; without them every join is the one sound", async () => {
+  const { index, project } = take([...SPEECH, ...SPEECH, ...SPEECH])
+  const sound = (id) => ({ op: "add_asset", id, kind: "audio", fingerprint: id, path: `${id}.wav`, linked: true, rights: "own", facts: { duration: FLICKS, hasAudio: true, peak: 0 } })
+  const withSound = apply(project, [sound("sw"), sound("s2"), sound("s3")], { author: "code" }).project
+  const ask = async (slot) => ({ value: slot.fallback(), source: "default", calls: 0 })
+  const sounds = async (sfx) => (await planReel({ project: withSound, index, asset: "a1", ask, brief: { format: "9:16", sfx } })).ops.filter((o) => o.op === "add_sfx").map((o) => o.asset)
+  const varied = await sounds({ cut: "sw", cutAlts: ["s2", "s3"] })
+  assert.ok(varied.length >= 8, `${varied.length}`)
+  assert.deepEqual(varied.slice(0, 4), ["sw", "s2", "sw", "s3"])
+  assert.ok(varied.every((id, i) => i === 0 || id !== varied[i - 1]), "no two joins in a row match")
+  assert.ok(new Set(await sounds({ cut: "sw" })).size === 1, "no companions: as before")
+})
+
 test("ET-DP-REG-01 off: the same schema object, the same prompt, the same settings", async () => {
   const { index, project } = take(SPEECH)
   const off = scripted(plain({ settings: { captions: "clean" } }))

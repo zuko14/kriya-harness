@@ -39,6 +39,7 @@ import { sayWatch } from "../director/watch-fix.js"
 import { planOpenings } from "../recipes/openings.js"
 import { createAsk } from "../director/ask.js"
 import { LOOKS } from "../engine/captions.js"
+import { proofread } from "../director/proofread.js"
 import { cleanSelection, cleanWord, describe, noteWord, revise } from "../director/revise.js"
 import { clipList, decideAssembly, isAssembly } from "../director/assembly.js"
 import { cleanMentions, mentionsView } from "../director/mentions.js"
@@ -64,7 +65,7 @@ import { briefOf, planCut } from "../director/plan.js"
 import { editsSince, planDiff, storyFor } from "../director/continuity.js"
 import { ALL_GRAPHIC_KINDS, cleanGraphic, GRAPHIC_ACCENTS, GRAPHIC_BLOCK, GRAPHIC_FONTS, GRAPHIC_KINDS, GRAPHIC_TONES, GRAPHIC_VERSION, graphicLength, REGIONS, STYLE_LABELS, STYLE_LABELS_2 } from "../engine/graphics.js"
 import { ALL_MOODS, MOODS, writeAccent, writeMusicBed } from "../engine/music-bed.js"
-import { SFX, SOUNDS, writeSfx } from "../engine/sfx.js"
+import { cutCompanions, SFX, SOUNDS, writeSfx } from "../engine/sfx.js"
 
 // "start over", "from scratch": the one way a request after a make isn't a change to that cut
 // "callout this", "circle it", "put an arrow on this": a drawn box asked to be marked (TP9)
@@ -869,6 +870,20 @@ export function createProjects({ home, roots, scheduler, tools, ready = async ()
       // References, classified (reference.js), numbers only and never placed on a track
       // (EDD-23): a video's pace and captions, an image's or video's colour, music's tempo and mood
       const styled = []
+      // The Director proofreads what the captions will say (editing.directorLoop): sound-alike fixes only, each
+      // noted and stored with the word it replaced. A failure leaves the transcript as the recogniser heard it
+      if (!replay && governor && (await this.features()).directorLoop === true) {
+        const fixed = []
+        try {
+          for (const fix of await proofread({ ask: this.askFor(state, job), index: state.index, asset, signal })) {
+            this.correctWord(state, fix.word, fix.text)
+            fixed.push(`"${fix.was}" to "${fix.text}"`)
+          }
+        } catch (error) {
+          if (signal?.aborted) throw error
+        }
+        if (fixed.length) styled.push(`Fixed ${fixed.length === 1 ? "a misheard word" : `${fixed.length} misheard words`} in the captions: ${fixed.join(", ")}.`)
+      }
       // TP7: the type kit this make's own brief carries (the person's, or an approved plan's), stored as theirs;
       // a brief without one leaves the project's look alone (EH-69, audit §6 rule 4)
       const kit = request.brief?.typeKit
@@ -1026,6 +1041,16 @@ export function createProjects({ home, roots, scheduler, tools, ready = async ()
           const made = writeSfx(file, kind)
           const known = state.log.current.assets.find((a) => a.kind === "audio" && a.path.endsWith(`kriya-sfx-${kind}.wav`))
           sfx[slot] = (known ?? (await this.addAsset(state, file, { rights: "own", rightsNote: "Made by Kriya's sound generator: no one else's recording.", extraFacts: { peak: made.peak } }))).id
+        }
+        // editing.craft: two more cut sounds of its family (sfx.js), so every join doesn't sound the same; the chosen one leads
+        if (crafted && sfx.cut && cutCompanions(wanted.cut).length) {
+          sfx.cutAlts = []
+          for (const kind of cutCompanions(wanted.cut)) {
+            const file = join(media, `kriya-sfx-${kind}.wav`)
+            const made = writeSfx(file, kind)
+            const known = state.log.current.assets.find((a) => a.kind === "audio" && a.path.endsWith(`kriya-sfx-${kind}.wav`))
+            sfx.cutAlts.push((known ?? (await this.addAsset(state, file, { rights: "own", rightsNote: "Made by Kriya's sound generator: no one else's recording.", extraFacts: { peak: made.peak } }))).id)
+          }
         }
         request = { ...request, brief: { ...request.brief, sfx } }
       }
