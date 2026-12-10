@@ -43,6 +43,17 @@ test("a progress line keeps a slow tool from counting as hung; a cancel kills it
   await assert.rejects(running, /cancelled/)
 })
 
+// CI 48361111972: a child the tool started kept its pipes open, so a cancel waited out its run
+test("ET-ENG-CANCEL: a cancel ends the tool at once, even while a child of it holds the pipes", { skip: process.platform === "win32" && "the Windows fake tool starts no child" }, async () => {
+  const stop = new AbortController()
+  const running = runTool(await tool("sleep 30; exit 1"), [], { signal: stop.signal })
+  await new Promise((done) => setTimeout(done, 200))
+  const at = Date.now()
+  stop.abort(new Error("cancelled"))
+  await assert.rejects(running, /cancelled/)
+  assert.ok(Date.now() - at < 2000, `the cancel took ${Date.now() - at} ms`)
+})
+
 test("ES-23: a tool never sees the device token, whatever the parent has", async () => {
   process.env.KRIYA_DEVICE_TOKEN = "secret-token"
   try {

@@ -98,7 +98,14 @@ export function runTool(command, args, { timeoutMs = 0, stallMs = 0, signal, onS
     if (signal?.aborted) return fail(signal.reason)
     const script = graphScript(command, args)
     if (script) args = script.args
-    const [file, argv] = confined(command, args)
+    let file, argv
+    try {
+      ;[file, argv] = confined(command, args)
+    } catch (error) {
+      // no_confinement: the graph file isn't left behind in the temporary folder
+      if (script) rmSync(script.dir, { recursive: true, force: true })
+      throw error
+    }
     const child = spawn(file, argv, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...(cwd ? { cwd } : {}) })
     let out = ""
     let tail = ""
@@ -134,6 +141,13 @@ export function runTool(command, args, { timeoutMs = 0, stallMs = 0, signal, onS
     child.on("error", (error) => {
       finish()
       fail(error.code === "ENOENT" ? new EngineFailure("environment", "missing_tool", `${command} isn't installed.`) : error)
+    })
+    // A stopped tool is done when it exits: a child it started may still hold its pipes
+    // open, and "close" would wait for that child (a cancel took the whole rest of its run)
+    child.on("exit", () => {
+      if (!stopped) return
+      child.stdout.destroy()
+      child.stderr.destroy()
     })
     child.on("close", (code, killed) => {
       finish()

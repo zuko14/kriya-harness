@@ -885,15 +885,17 @@ async function main(argv) {
 }
 
 // Windows: when the work ends, handles (the agent's pipes, a server just closed)
-// may still be closing; exiting at once then trips libuv's
+// may still be closing; exiting while one is trips libuv's
 // "!(handle->flags & UV_HANDLE_CLOSING)" assertion (src\\win\\async.c) and the
-// process dies with 0xC0000409 instead of its code. A short beat lets them close
-// first. Other systems exit exactly as before.
-const EXIT_GRACE_MS = 100
+// process dies with 0xC0000409 instead of its code. A fixed 100 ms beat still lost
+// that race on a loaded CI runner, so Windows lets the event loop drain and exits
+// on its own with exitCode; the unref'd timer only ends a process something keeps
+// alive. Other systems exit exactly as before.
+const EXIT_GRACE_MS = 3000
 function finish(code) {
   process.exitCode = code
   if (process.platform !== "win32") return process.exit(code)
-  setTimeout(() => process.exit(code), EXIT_GRACE_MS)
+  setTimeout(() => process.exit(code), EXIT_GRACE_MS).unref()
 }
 
 main(process.argv.slice(2)).then(

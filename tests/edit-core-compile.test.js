@@ -76,6 +76,25 @@ test("a draft is 720p from proxies; a master is the deliverable from sources", (
   assert.throws(() => compile(project, index, { runtimeVersion: "x" }), /engineVersion/)
 })
 
+// Owner, 2026-12-10: a 4K take came back as a 1080p film
+test("a master keeps the footage's resolution, in the deliverable's shape, up to 4K; stills don't raise it", () => {
+  const sized = (w, h, kind = "video") => {
+    const project = done(reel(), [{ op: "add_deliverable", preset: "reel", size: { width: 1080, height: 1920 }, fps: { n: 30, d: 1 }, codec: "h264", audio: "aac", loudness: { lufs: -14, tp: -1 }, burnCaptions: true }])
+    Object.assign(project.assets[0], { kind })
+    Object.assign(project.assets[0].facts, { width: w, height: h })
+    const master = compile(project, index, { ...VERSIONS, quality: "master", deliverable: project.deliverables[0].id })
+    return [master.output.width, master.output.height]
+  }
+  assert.deepEqual(sized(2160, 3840), [2160, 3840], "4K portrait stays 4K")
+  assert.deepEqual(sized(3840, 2160), [2160, 3840], "4K landscape gives a 4K-sharp 9:16")
+  assert.deepEqual(sized(1440, 2560), [1440, 2560])
+  assert.deepEqual(sized(4320, 7680), [2160, 3840], "8K is capped at 4K")
+  assert.deepEqual(sized(720, 1280), [1080, 1920], "the deliverable's size is the floor")
+  assert.deepEqual(sized(3000, 4000, "image"), [1080, 1920], "a big photo isn't a reason for 4K")
+  const draft = compile(done(reel(), []), index, VERSIONS)
+  assert.deepEqual([draft.output.width, draft.output.height], [720, 1280], "drafts stay 720p")
+})
+
 test("reframe: a subject track becomes a crop path in the plan; no track is reported", () => {
   const wide = structuredClone(
     done(makeProject(), [

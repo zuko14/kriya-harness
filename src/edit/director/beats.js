@@ -170,6 +170,8 @@ export function arrangeScenes(raw, { index, asset, cuts = [], limit = MAX_SCENES
     else if (placed.length && start - placed.at(-1).end < MIN_GAP) drop("it comes too soon after the last scene")
     else if (placed.length >= limit) drop("there are already enough scenes")
     else if (total && used + span > total * MAX_SHARE) drop("the speaker would hardly be seen")
+    // The same card three times running reads as a template, not a choice
+    else if (placed.length >= 2 && placed.at(-1).scene.kind === scene.kind && placed.at(-2).scene.kind === scene.kind) drop("two scenes of this kind came just before it")
     else {
       const near = words.filter((w) => w.end >= start - NEAR && w.start <= end + NEAR).map((w) => w.text).join(" ")
       const wrong = groundProblems(scene, { all, near })
@@ -207,12 +209,21 @@ export function revealWords(scene, spoken) {
 
 const LEAD = /^(?:(?:so|and|but|then|now|that|this|the|a|an|your|our|it|when|because|which|without)\s+)+/i
 const HELPERS = /\s+(?:starts?|begins?|keeps?|tends?|continues?|is|are|was|were|will)(?:\s+to)?$/i
+// A label says something: "is" or "it" alone on a plate is a broken scene (owner, 2026-12-10)
+const meaningful = (label) => tokens(label).some((token) => !SMALL.has(token))
 function phrase(text, words = 4) {
   const cleaned = String(text).replace(/[^\p{L}\p{N}%' -]+/gu, " ").replace(/\s+/g, " ").trim().replace(LEAD, "").replace(HELPERS, "")
-  return cleaned.split(" ").slice(-words).join(" ").slice(0, 32).trim()
+  const label = cleaned.split(" ").slice(-words).join(" ").slice(0, 32).trim()
+  return meaningful(label) ? label : ""
+}
+/** The first words of what follows a pattern, when they say something. */
+function head(text, words) {
+  const label = String(text).trim().split(" ").slice(0, words).join(" ").slice(0, 32).trim()
+  return meaningful(label) ? label : ""
 }
 const CHAIN = /\s*(?:\bwhich (?:then )?(?:leads? to|causes?|makes?)\b|\bleads? to\b|\bcauses?\b|\bturns? into\b|\bresults? in\b|\band then\b|\bthen\b|→)\s*/i
-const FLOW = /\b([\p{L}\p{N} '-]{3,30}?)\s+(flood|flow|mov|enter|travel|pass|go)(?:s|es|ing|ed)?\s+(?:in ?to|through|to)\s+(?:the\s+|your\s+|a\s+)?([\p{L}\p{N} '-]{3,30})/iu
+// "going to" is the future, not a journey: "it's going to speed up the trials" drew "is → speed up the drug"
+const FLOW = /\b([\p{L}\p{N} '-]{3,30}?)\s+((?:flood|flow|mov|enter|travel|pass)(?:s|es|ing|ed)?\s+(?:in ?to|through|to)|(?:go|goes|going|went)\s+(?:in ?to|through))\s+(?:the\s+|your\s+|a\s+)?([\p{L}\p{N} '-]{3,30})/iu
 const VERSUS = /\b([\p{L}\p{N} '-]{3,30}?)\s+(?:versus|vs\.?|compared (?:to|with)|unlike)\s+(?:the\s+|a\s+)?([\p{L}\p{N} '-]{3,30})/iu
 const PERCENT = /\b(\d{1,3}(?:\.\d{1,2})?)\s*(?:%|percent\b|per cent\b)\s*(?:of\s+)?([\p{L}\p{N} '-]{3,40})?/iu
 
@@ -229,9 +240,9 @@ export function codeBeats(index, asset) {
     const flow = FLOW.exec(text)
     const versus = VERSUS.exec(text)
     const chain = text.split(CHAIN).map((part) => phrase(part)).filter(Boolean)
-    if (percent && phrase(percent[2] ?? "")) out.push({ ...base, kind: "stat", items: [{ text: String(percent[2]).trim().split(" ").slice(0, 5).join(" ").slice(0, 32).trim(), value: percent[1], unit: "%" }] })
-    else if (versus && phrase(versus[1]) && phrase(versus[2])) out.push({ ...base, kind: "compare", items: [{ text: phrase(versus[1]) }, { text: String(versus[2]).trim().split(" ").slice(0, 4).join(" ").slice(0, 32).trim() }] })
-    else if (flow && phrase(flow[1]) && phrase(flow[3])) out.push({ ...base, kind: "flow", mode: /flood/i.test(flow[2]) ? "floods" : /\b(?:can't|cannot|can not|blocked|stops?)\b/i.test(text) ? "blocked" : "flows", items: [{ text: phrase(flow[1]) }, { text: String(flow[3]).trim().split(" ").slice(0, 4).join(" ").slice(0, 32).trim() }] })
+    if (percent && head(percent[2] ?? "", 5)) out.push({ ...base, kind: "stat", items: [{ text: head(percent[2], 5), value: percent[1], unit: "%" }] })
+    else if (versus && phrase(versus[1]) && head(versus[2], 4)) out.push({ ...base, kind: "compare", items: [{ text: phrase(versus[1]) }, { text: head(versus[2], 4) }] })
+    else if (flow && phrase(flow[1]) && head(flow[3], 4)) out.push({ ...base, kind: "flow", mode: /flood/i.test(flow[2]) ? "floods" : /\b(?:can't|cannot|can not|blocked|stops?)\b/i.test(text) ? "blocked" : "flows", items: [{ text: phrase(flow[1]) }, { text: head(flow[3], 4) }] })
     else if (chain.length >= 3 && chain.length <= 5) out.push({ ...base, kind: "process", items: chain.map((text) => ({ text })) })
   }
   return out
@@ -328,6 +339,9 @@ export async function planScenes({ ask, index, asset, text, history = [], previo
   // Refused before it answered (a plan without that tier): the budget model can still do this
   if (answer.source === "default" && answer.calls === 1) answer = await slot("budget")
   const { value } = answer
+  // No model answer: code's own beats only when there's a pattern of them (two or more) or the
+  // person asked for visuals; one pattern hit in a vlog is no reason for a diagram
+  if (answer.source === "default" && verdict !== "on" && hints.length < 2) return { scenes: [], contentType: null, source: answer.source, dropped: [] }
   if (answer.source !== "default" && verdict !== "on" && !EXPLAINS.has(value.contentType)) return { scenes: [], contentType: value.contentType, source: answer.source, dropped: [] }
   const themed = restyle((value.scenes ?? []).map((scene) => ({ ...scene, theme: value.theme })))
   const { scenes, dropped } = arrangeScenes(themed, { index, asset, cuts, limit })

@@ -385,3 +385,25 @@ test("ET-VS-16 a client asks the server, and any failure means off", async () =>
 test("ET-VS-17 buildScene refuses what isn't a scene, plainly", () => {
   assert.throws(() => buildScene({ variables: { kind: "nope" }, area: { x: 0, y: 0, w: 10, h: 10 }, output: { width: 10, height: 10 }, duration: FLICKS }, () => []), /don't describe a scene/)
 })
+
+// Owner, 2026-12-10: a real edit drew "is → speed up the drug" from "it is going to speed up the drug trials"
+test("ET-VS-18 code's beats need a real movement and labels that say something; no model and one hit is no scene; no card three times running", async () => {
+  const future = take(["Hello everyone and welcome back to the channel.", "This new approach is going to speed up the drug trials a lot."])
+  assert.deepEqual(codeBeats(future.index, "a1"), [], "\"going to\" is the future, not a journey")
+  assert.deepEqual(codeBeats(take(["Hello everyone and welcome back to the channel.", "And then it flows into the and out again."]).index, "a1"), [], "a label of small words alone isn't drawn")
+  const moved = codeBeats(take(["Hello everyone and welcome back to the channel.", "The sugar goes into your bloodstream within minutes."]).index, "a1")
+  assert.deepEqual(moved.map((b) => [b.kind, b.items.map((i) => i.text)]), [["flow", ["sugar", "bloodstream within minutes"]]])
+
+  const one = take(["Hello everyone and welcome back to the channel.", "The sugar goes into your bloodstream within minutes.", "I had a lovely time at the beach with my family."])
+  const signedOut = async (slot) => ({ value: slot.fallback(), source: "default", reason: "signed out", calls: 0 })
+  assert.deepEqual((await planScenes({ ask: signedOut, index: one.index, asset: "a1", text: "edit this" })).scenes, [], "one pattern hit in a vlog: no diagram")
+  assert.equal((await planScenes({ ask: signedOut, index: one.index, asset: "a1", text: "add animations" })).scenes.length, 1, "asked for visuals: code's beat is used")
+
+  const line = "Without insulin the glucose floods into the bloodstream and stays there for hours."
+  const many = take(["Hello everyone and welcome back to the channel.", line, "That is the part most people never hear about.", line, "That is the part most people never hear about.", line, "So please follow the channel for more."])
+  const flows = ["a1:s1", "a1:s3", "a1:s5"].map((s) => flood({ from: s, to: s }))
+  const placed = arrangeScenes(flows, { index: many.index, asset: "a1" })
+  assert.equal(placed.scenes.length, 2, JSON.stringify(placed.dropped))
+  assert.equal(placed.dropped[0].reason, "two scenes of this kind came just before it")
+  assert.equal(arrangeScenes([flows[0], flows[1], stat({ from: "a1:s5", to: "a1:s5", items: [{ text: "glucose", value: "80", unit: "%" }] })], { index: many.index, asset: "a1" }).dropped.some((d) => /kind/.test(d.reason)), false, "a different kind is fine")
+})

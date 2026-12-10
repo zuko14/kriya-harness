@@ -45,11 +45,14 @@ export function createGovernor({ send, live = () => false, rpm = LIMITS.rpm, win
       }
       queue.sort((a, b) => a.priority - b.priority || a.order - b.order)
       const next = queue.shift()
-      starts.push(t)
       open++
       stats.calls++
       stats.maxOpen = Math.max(stats.maxOpen, open)
-      next.run().finally(() => {
+      const running = next.run()
+      // When the call left, not when it was allowed: the gateway counts from there, and a
+      // first, cold send landed 1 ms after `t`, a 21st call in the gateway's window (ET-GOV-01)
+      starts.push(now())
+      running.finally(() => {
         open--
         pump()
       })

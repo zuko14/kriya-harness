@@ -13,6 +13,7 @@ import { flicksToFrames, FLICKS, frameFlicks, framesToFlicks, scaleFlicks, snapT
 
 const MAX_SEGMENT = 6 * FLICKS
 const DRAFT_SHORT_SIDE = 720
+const MASTER_SHORT_SIDE = 2160
 // A transition isn't an effect on the piece's own frames: it becomes the piece's `enter` below
 const PICTURE_EFFECTS = new Set(["reframe", "grade", "lut", "stabilize", "fade", "frame", "fx"])
 const AUDIO_EFFECTS = new Set(["level", "eq", "duck", "fade", "fit"])
@@ -26,10 +27,26 @@ function outputOf(project, quality, id) {
     const scale = DRAFT_SHORT_SIDE / Math.min(width, height)
     return { width: even(width * scale), height: even(height * scale), fps, codec: "h264" }
   }
-  if (id === undefined) return { width, height, fps, codec: "h264" }
+  if (id === undefined) return { ...sharpest(project, width, height), fps, codec: "h264" }
   const deliverable = project.deliverables.find((d) => d.id === id)
   if (!deliverable) throw new RangeError(`no deliverable "${id}"`)
-  return { width: deliverable.size.width, height: deliverable.size.height, fps: deliverable.fps, codec: deliverable.codec }
+  return { ...sharpest(project, deliverable.size.width, deliverable.size.height), fps: deliverable.fps, codec: deliverable.codec }
+}
+
+// A master is as sharp as its footage: a recipe's 1080-class size is the floor, and 4K (or
+// 1440p) video keeps its resolution up to MASTER_SHORT_SIDE, in the deliverable's shape. A
+// 4K take came back as 1080p before (owner, 2026-12-10). Stills don't raise it: a 4000 px
+// photo isn't a reason for a 4K film.
+function sharpest(project, width, height) {
+  const short = Math.min(width, height)
+  let source = 0
+  for (const asset of project.assets) {
+    if (asset.kind !== "video" || !asset.facts?.width || !asset.facts?.height) continue
+    source = Math.max(source, Math.min(asset.facts.width, asset.facts.height))
+  }
+  const target = Math.min(source, MASTER_SHORT_SIDE)
+  if (target <= short) return { width, height }
+  return { width: even((width * target) / short), height: even((height * target) / short) }
 }
 
 function cropPaths(project, rawIndex, timeline, issues) {
