@@ -10,6 +10,15 @@ import { AGENT_CAP_PER_MINUTE, EFFECTS as FX, keysProblem, MOVES, regionOf, valu
 import { STYLE_PACKS } from "./style-packs.js"
 import { cleanTypeKit } from "./type-kit.js"
 
+// A sound's mix in the storyboard and the music's level: what the Studio offers, and nothing a render can't take
+export const MIX_LIMITS = Object.freeze({ level: [-30, 6], fade: 10 * 705_600_000, duck: [-24, 0] })
+function checkMix(mix, what) {
+  const [low, high] = MIX_LIMITS.level
+  if (mix.level !== undefined && !(mix.level >= low && mix.level <= high)) refuse("bad_mix", `${what}: a level is ${low} to +${high} dB`)
+  for (const edge of ["fadeIn", "fadeOut"]) if (mix[edge] !== undefined && mix[edge] > MIX_LIMITS.fade) refuse("bad_mix", `${what}: a fade is at most 10 seconds`)
+  if (mix.duck !== undefined && !(mix.duck >= MIX_LIMITS.duck[0] && mix.duck <= MIX_LIMITS.duck[1])) refuse("bad_mix", `${what}: the music dips 0 to 24 dB under speech`)
+}
+
 class Refused extends Error {
   constructor(code, message) {
     super(message)
@@ -494,10 +503,13 @@ const OPS = {
     },
   },
   music_shape: {
-    fields: { "fadeIn?": "flicks", "fadeOut?": "flicks", "fit?": "bool" },
+    fields: { "fadeIn?": "flicks", "fadeOut?": "flicks", "fit?": "bool", "level?": "num" },
     run(op, s) {
-      if (op.fadeIn === undefined && op.fadeOut === undefined && op.fit === undefined) refuse("needs_a_value", "give fadeIn, fadeOut or fit")
+      if (op.fadeIn === undefined && op.fadeOut === undefined && op.fit === undefined && op.level === undefined) refuse("needs_a_value", "give fadeIn, fadeOut, fit or level")
+      // Only the new level is held to the Studio's range; fades keep the limits they always had
+      checkMix({ level: op.level }, "the music")
       const clip = musicClip(s)
+      if (op.level !== undefined) setEffect(clip, { type: "level", db: op.level })
       if (op.fadeIn !== undefined || op.fadeOut !== undefined) setEffect(clip, { type: "fade", ...(op.fadeIn === undefined ? {} : { in: op.fadeIn }), ...(op.fadeOut === undefined ? {} : { out: op.fadeOut }) })
       // fit: the song is edited on its downbeats to the timeline's length (ED9)
       if (op.fit === true) setEffect(clip, { type: "fit" })
@@ -683,6 +695,10 @@ const ASSEMBLY_OPS = {
         ids.add(part.id)
         // A reference's kind is "reference", so it's refused here: measured, never placed (EDD-23)
         const asset = assetOf(s, part.asset, SEQUENCED)
+        if (part.mix !== undefined) {
+          if (part.use !== "sound") refuse("bad_mix", `part "${part.id}" isn't a sound under the film, so it has no mix`)
+          checkMix(part.mix, `part "${part.id}"`)
+        }
         if (part.from === undefined && part.to === undefined) continue
         const to = part.to === undefined ? asset.facts.duration : sourceEdge(s, part.to, asset.id, "end")
         if (to === undefined) refuse("not_probed", `asset "${asset.id}" has no length, so a part of it can't be taken`)

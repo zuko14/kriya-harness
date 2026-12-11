@@ -263,7 +263,10 @@ export async function planAssembly({ project, index: fullIndex, brief = {}, ask,
   const music = []
   const bed = song ? song.asset : brief.music && project.assets.some((a) => a.id === brief.music && a.kind === "audio") ? brief.music : null
   if (brief.music && !bed) notes.push(`There is no sound "${brief.music}" in this project, so the film has no music.`)
-  if (bed) music.push({ op: "set_music", asset: bed }, { op: "music_shape", fit: true, fadeIn: Math.round(FLICKS * 0.3) }, { op: "duck" })
+  // The person's mix for the song, when they set one in Media: its stretch, level, fades and how far it dips under speech
+  const mix = song?.mix ?? {}
+  const trim = song ? { ...(typeof song.from === "number" ? { in: song.from } : {}), ...(typeof song.to === "number" ? { out: song.to } : {}) } : {}
+  if (bed) music.push({ op: "set_music", asset: bed, ...trim }, { op: "music_shape", fit: true, fadeIn: mix.fadeIn ?? Math.round(FLICKS * 0.3), ...(mix.fadeOut !== undefined ? { fadeOut: mix.fadeOut } : {}), ...(mix.level !== undefined ? { level: mix.level } : {}) }, ...(mix.duck === 0 ? [] : [{ op: "duck", ...(mix.duck !== undefined ? { depth: mix.duck } : {}) }]))
   const narration = voice ? [{ op: "add_sfx", asset: voice.asset, peak_at: 0 }] : []
 
   // 6. The dressing: look, voice cleanup, captions, transitions at the joins when asked
@@ -289,7 +292,7 @@ export async function planAssembly({ project, index: fullIndex, brief = {}, ask,
   // The voice-over plays at its own level, not as an effect under a voice
   if (voice) {
     const heard = placedNow.find((c) => c.source?.asset === voice.asset && !baseTracks.has(c.track))
-    if (heard) allOps.push({ op: "set_level", clip: heard.id, db: 0 })
+    if (heard) allOps.push({ op: "set_level", clip: heard.id, db: voice.mix?.level ?? 0 })
   }
   // A cutaway of another shape sits in the frame by the same rule as a part of the order
   for (const clip of placedNow.filter((c) => c.plan === true)) {

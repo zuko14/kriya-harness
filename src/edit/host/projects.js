@@ -21,7 +21,7 @@ import { probe } from "../engine/probe.js"
 import { EngineFailure, runTool } from "../engine/tool.js"
 import { openJournal } from "../graph/journal.js"
 import { DEFAULT_RULES, markPixels, solve } from "../core/solver.js"
-import { safeZoneFor, sceneFrame } from "../core/layout.js"
+import { regionSize, safeZoneFor, sceneFrame } from "../core/layout.js"
 import { revealWords } from "../director/beats.js"
 import { termId } from "../director/lookups.js"
 import { allowedMediaUrl, downloadMedia, MEDIA_TYPES, stillClipArgs } from "../engine/found-media.js"
@@ -55,6 +55,8 @@ import { verifiedRecogniser, writeDelivery, writeHandoff } from "./deliver.js"
 import { createIndexer, layersFor } from "../index/index.js"
 import { activeRuntime, childEnv } from "../runtime/setup.js"
 import { readWords, recogniser, speechArgs, transcribeArgs } from "../index/layers/words.js"
+import { stillArgs } from "../core/ffmpeg.js"
+import { scaleFlicks } from "../core/time.js"
 import { editHome } from "./paths.js"
 import { createTaste } from "./taste.js"
 import { ASPECTS, analyseReference, cleanRefs, takeFrom } from "../engine/reference.js"
@@ -65,7 +67,7 @@ import { SAFE_ZONES } from "../core/layout.js"
 import { ALL_LOOKS } from "../engine/captions.js"
 import { briefOf, planCut } from "../director/plan.js"
 import { editsSince, planDiff, storyFor } from "../director/continuity.js"
-import { ALL_GRAPHIC_KINDS, cleanGraphic, GRAPHIC_ACCENTS, GRAPHIC_BLOCK, GRAPHIC_FONTS, GRAPHIC_KINDS, GRAPHIC_TONES, GRAPHIC_VERSION, graphicLength, REGIONS, STYLE_LABELS, STYLE_LABELS_2 } from "../engine/graphics.js"
+import { ALL_GRAPHIC_KINDS, cleanGraphic, DATA_KINDS, DRAWN_KINDS, GRAPHIC_ACCENTS, GRAPHIC_BLOCK, GRAPHIC_FONTS, GRAPHIC_KINDS, GRAPHIC_TONES, GRAPHIC_VERSION, graphicLength, REGIONS, STYLE_LABELS, STYLE_LABELS_2 } from "../engine/graphics.js"
 import { ALL_MOODS, MOODS, writeAccent, writeMusicBed } from "../engine/music-bed.js"
 import { cutCompanions, SFX, SOUNDS, writeSfx } from "../engine/sfx.js"
 
@@ -110,11 +112,36 @@ const readIndex = (file) => {
 }
 
 const kindOf = ({ width, hasAudio }) => (width ? "video" : hasAudio ? "audio" : "data")
+// A photo: kindOf stores one as a video with a picture and no length, or one frame's (a JPEG probes as 0.04 s);
+// studio/src/media.js isStill matches. Nothing a tenth of a second long is footage anyone placed
+const isStill = (asset) => asset?.kind === "image" || (asset?.kind === "video" && !!asset.facts?.width && !(asset.facts?.duration > FLICKS / 10))
 
 /**
  * @param {{ home: string, roots: string[], scheduler: object, tools: () => Promise<{ capabilities: object, version: string }> }} options
  */
 const FLICKS = 705_600_000
+
+/** A PNG's or baseline/progressive JPEG's type and size from its own header; null for anything else. */
+export function pictureOf(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 24) return null
+  if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) && bytes.toString("latin1", 12, 16) === "IHDR") return { type: "png", width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return null
+  for (let i = 2; i + 9 < bytes.length; ) {
+    if (bytes[i] !== 0xff) return null
+    const marker = bytes[i + 1]
+    if (marker === 0xff) {
+      i++
+      continue
+    }
+    const length = bytes.readUInt16BE(i + 2)
+    // SOF0–SOF15 carry the size; C4, C8 and CC are tables
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) return { type: "jpg", width: bytes.readUInt16BE(i + 7), height: bytes.readUInt16BE(i + 5) }
+    i += 2 + length
+  }
+  return null
+}
+// A photo placed over a part with no length asked for plays this long
+const STILL_SECONDS = 4
 // Director model calls a job may make (DIRECTOR_AND_AGENT §13, short form)
 const JOB_CALLS = 40
 
@@ -153,6 +180,13 @@ function regionPlacement(graphic, { width, height }) {
   if (!region) return null
   if (region.region === "full" || region.region === "frame") return { x: 0, y: 0, w: width, h: height }
   const margin = Math.round(Math.min(width, height) * 0.05)
+  // A data card where the make puts it when no face is in the way: the right of a wide frame, high on a tall one
+  if (region.region === "side") {
+    const size = regionSize(region, { width, height })
+    const w = Math.floor((width - 2 * margin) * size.w)
+    const h = Math.floor(height * size.h)
+    return width > height ? { x: graphic.side === "left" ? margin : width - w - margin, y: Math.round((height - h) / 2), w, h } : { x: Math.round((width - w) / 2), y: Math.round(height * 0.08), w, h }
+  }
   const w = Math.floor((region.region === "corner" ? width : width - 2 * margin) * region.w)
   const h = Math.floor(height * region.h)
   if (region.region === "third") return { x: Math.round((width - w) / 2), y: height - h - Math.round(height * 0.12), w, h }
@@ -505,9 +539,28 @@ export function createProjects({ home, roots, scheduler, tools, ready = async ()
       }
     },
 
-    /** A proposal's custom animation as the render will draw it, for its sandboxed preview. @returns {string} a document */
-    customPreview(state, proposalId, n) {
-      const op = state.proposals.get(proposalId)?.ops?.[n]
+    /**
+     * The Motion window (owner's brief 2026-12-11): one custom animation the person described, at the word they picked,
+     * by the same writer and the same checks as the chat's (customMotionOp), proposed for them to approve. `reuse`
+     * places a saved one again with no model call.
+     */
+    async motionProposal(state, { text, at, seconds, reuse }) {
+      const made = await this.customMotionOp(state, { text, at, ...(seconds ? { duration: Math.round(seconds * FLICKS) } : {}), ...(reuse !== undefined ? { reuse } : {}) }, { text: text ?? "" })
+      if (!made.op) return { proposal: null, say: made.say }
+      const tried = apply(state.log.current, [made.op], { index: state.index, author: "agent" })
+      if (!tried.applied) return { proposal: null, say: `The animation couldn't go there: ${tried.diagnostics[0].message}.` }
+      const id = randomBytes(6).toString("hex")
+      state.proposals.set(id, { ops: [made.op], corrections: [], head: state.log.head })
+      return { proposal: { id, ops: [made.op], changes: [describe(made.op, state.index)], motion: { op: 0, ...(made.gates ? { gates: made.gates } : {}) } }, say: null }
+    },
+
+    /** The custom animations already in the cut, to preview, place again or remove. */
+    savedMotions: (state) => customBlocksOf(state.log.current).map(({ clip, name }) => ({ clip, ...(name ? { name } : {}) })),
+
+    /** A proposal's custom animation (or, with `clip`, a saved one) as the render will draw it, for its sandboxed preview. @returns {string} a document */
+    customPreview(state, proposalId, n, clip = null) {
+      const saved = clip === null ? null : customBlocksOf(state.log.current).find((b) => b.clip === clip)
+      const op = saved ? { op: "add_motion", block: CUSTOM_BLOCK, variables: saved.variables, duration: motionLength(undefined) } : state.proposals.get(proposalId)?.ops?.[n]
       if (!op || op.op !== "add_motion" || op.block !== CUSTOM_BLOCK) throw new EngineFailure("input", "no_preview", "That proposal has no custom animation to show.")
       const canvas = { width: state.log.current.canvas.width, height: state.log.current.canvas.height }
       const html = customDocument({ blockId: CUSTOM_BLOCK, version: CUSTOM_VERSION, variables: op.variables, duration: op.duration }, { output: canvas, canvas }, { allowed: true, which: confinement() })
@@ -562,9 +615,10 @@ export function createProjects({ home, roots, scheduler, tools, ready = async ()
     },
 
     /** One motion graphic as the render will draw it, for the Plan Card. @returns {string} a complete document */
-    graphicPreview(state, raw, format, { typeKit = false, drawn = false } = {}) {
-      // EH-92: motion kit 2 with editing.typeKit on; TP9: a callout round a drawn box with editing.customMotion on. Else MG1's kinds
-      const graphic = cleanGraphic(raw, typeKit || (drawn && raw?.kind === "callout" && raw?.mark) ? ALL_GRAPHIC_KINDS : undefined)
+    graphicPreview(state, raw, format, { typeKit = false, drawn = false, data = false } = {}) {
+      // EH-92: motion kit 2 with editing.typeKit on; TP9: a callout round a drawn box with editing.customMotion on;
+      // the person's data cards with editing.assembly on. Else MG1's kinds
+      const graphic = cleanGraphic(raw, data && Object.hasOwn(DATA_KINDS, raw?.kind ?? "") ? DRAWN_KINDS : typeKit || (drawn && raw?.kind === "callout" && raw?.mark) ? ALL_GRAPHIC_KINDS : undefined)
       if (!graphic) throw new EngineFailure("input", "bad_graphic", "That isn't a graphic from this project's plan.")
       const shape = FORMATS[format] ?? FORMATS["9:16"]
       const canvas = { width: shape.width, height: shape.height }
@@ -611,6 +665,35 @@ export function createProjects({ home, roots, scheduler, tools, ready = async ()
       atomicWrite(join(dir, "found.json"), JSON.stringify(next))
     },
 
+    /**
+     * Media's search box (owner's brief 2026-12-11; behind editing.assembly and editing.mediaSearch): the person's own
+     * words to the same licensed sources a plan uses, through Kriya or, standalone, this computer. What comes back is
+     * kept here by id, so adding one names an id and never carries an address or a licence from the browser.
+     */
+    async searchWeb(state, query) {
+      const words = typeof query === "string" ? query.replace(/[\u0000-\u001f\u007f<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) : ""
+      if (words.length < 2) throw new EngineFailure("input", "bad_query", "Type at least two letters to search.")
+      const device = readDevice()
+      const [found] = !device || sharedLocal().isDown() ? await searchMediaLocal([words]) : await searchMedia(device, [words])
+      const items = (found?.items ?? []).filter((item) => typeof item?.id === "string" && allowedMediaUrl(item.url) && allowedMediaUrl(item.thumb)).slice(0, 24)
+      this.keepFound(state, { items })
+      return items.map(({ id, kind, title, creator, licence, page }) => ({ id, kind, title, creator, licence, page }))
+    },
+
+    /** One search result into the project's media folder, credited, once. Only ids this project's search or plan found. */
+    async addFound(state, id, { signal } = {}) {
+      const item = this.foundOf(state).items[id]
+      if (!item || !allowedMediaUrl(item.url)) throw new EngineFailure("input", "unknown_media", "That picture isn't from this project's search.")
+      // Its own name, apart from a plan's found-… files: a plan makes a moving clip from its picture, this keeps the picture
+      const tag = `web-${sha256(id).slice(0, 16)}`
+      const known = state.log.current.assets.find((a) => a.path.includes(`${tag}.`))
+      if (known) return known
+      const media = join(state.folder, "media")
+      mkdirSync(media, { recursive: true })
+      const { file } = await downloadMedia(item.url, join(media, tag), { signal })
+      return this.addAsset(state, file, { rights: item.rights, rightsNote: `${item.title} by ${item.creator}, ${item.licence}, ${item.page}` })
+    },
+
     /** A found picture's small version for the Plan Card, fetched once. Only ids this project's plan found. */
     async foundThumb(state, id, { signal } = {}) {
       const item = this.foundOf(state).items[id]
@@ -620,6 +703,37 @@ export function createProjects({ home, roots, scheduler, tools, ready = async ()
       const base = join(dir, sha256(id).slice(0, 24))
       for (const [type, extension] of Object.entries(MEDIA_TYPES)) if (existsSync(`${base}${extension}`)) return { file: `${base}${extension}`, type }
       return downloadMedia(item.thumb, base, { signal, maxBytes: 12 * 1024 * 1024 })
+    },
+
+    /**
+     * A person's own photo placed over a part: a still has no length (EH-78), so it becomes a short clip with a slow
+     * move first, the way a found picture does. Kept by the photo's fingerprint, the frame and the seconds, so a remake
+     * reuses it; the part then plays that clip whole. A replay never writes one: without it the part is left out, as before.
+     */
+    async stillParts(state, order, format, { signal, replay = false } = {}) {
+      const { width, height } = FORMATS[format] ?? FORMATS["9:16"]
+      const parts = []
+      for (const part of order.parts) {
+        const photo = state.log.current.assets.find((a) => a.id === part.asset)
+        if (part.use !== "over" || !isStill(photo)) {
+          parts.push(part)
+          continue
+        }
+        const asked = typeof part.to === "number" ? part.to - (typeof part.from === "number" ? part.from : 0) : STILL_SECONDS * FLICKS
+        const seconds = Math.min(16, Math.max(1, Math.round(asked / FLICKS)))
+        const name = `kriya-still-${String(photo.fingerprint ?? sha256(photo.id)).replace(/[^0-9a-f]/gi, "").slice(0, 16)}-${width}x${height}-${seconds}s.mp4`
+        let clip = state.log.current.assets.find((a) => a.path.endsWith(name))
+        if (!clip && !replay) {
+          const media = join(state.folder, "media")
+          mkdirSync(media, { recursive: true })
+          const path = join(media, name)
+          if (!existsSync(path)) await runTool("ffmpeg", stillClipArgs({ image: sourcesOf(state)(photo.id), output: path, width, height, seconds, inward: parts.length % 2 === 0 }), { signal, timeoutMs: 180_000 })
+          clip = await this.addAsset(state, path, { rights: photo.rights ?? "unknown", ...(photo.rightsNote ? { rightsNote: photo.rightsNote } : {}) })
+        }
+        const { from: _from, to: _to, ...rest } = part
+        parts.push(clip ? { ...rest, asset: clip.id } : part)
+      }
+      return { ...order, parts }
     },
 
     /**
@@ -855,7 +969,7 @@ export function createProjects({ home, roots, scheduler, tools, ready = async ()
     async make(state, request, { job = 0, signal, onStep = () => {}, replay, beforeStory, onLive } = {}) {
       const video = state.log.current.assets.filter((a) => a.kind === "video")
       // The film's order, only from this make's own brief (EH-63): never the storyboard stored on the project
-      const order = isAssembly(request.brief?.assembly?.parts) ? request.brief.assembly : null
+      let order = isAssembly(request.brief?.assembly?.parts) ? request.brief.assembly : null
       const asset = request.asset ?? order?.parts.find((p) => ["story", "whole"].includes(p.use) && video.some((a) => a.id === p.asset))?.asset ?? video[0]?.id
       if (!asset || !video.some((a) => a.id === asset)) throw new EngineFailure("input", "no_take", "Add a video first.")
       if (!state.index.words.some((w) => w.asset === asset)) await this.indexAsset(state, asset, { signal })
@@ -873,8 +987,9 @@ export function createProjects({ home, roots, scheduler, tools, ready = async ()
         const asked = order.parts.filter((p) => offline.includes(p.asset) && (p.why === "person" || p.why === "storyboard"))
         if (asked.length) return { verdict: "needs_you", notes: [`${[...new Set(asked.map((p) => `Clip ${numbers.find((c) => c.asset === p.asset)?.n ?? "?"}`))].join(" and ")} ${asked.length === 1 ? "is" : "are"} in the order you gave, and ${asked.length === 1 ? "its file isn't" : "their files aren't"} where ${asked.length === 1 ? "it was" : "they were"}. Put ${asked.length === 1 ? "it" : "them"} back, or take ${asked.length === 1 ? "it" : "them"} out of the storyboard, and make it again.`], calls: 0, stop: "needs_you", changes: [], dropped: [], attempts: [], gates: [] }
         // Each part's file is read once, so its words and shots are there to cut by
-        for (const id of new Set(order.parts.map((p) => p.asset))) if (!offline.includes(id) && !state.index.words.some((w) => w.asset === id) && !state.index.shots.some((s) => s.asset === id)) await this.indexAsset(state, id, { signal })
+        for (const id of new Set(order.parts.map((p) => p.asset))) if (!offline.includes(id) && !state.index.words.some((w) => w.asset === id) && !state.index.shots.some((s) => s.asset === id) && !isStill(state.log.current.assets.find((a) => a.id === id))) await this.indexAsset(state, id, { signal })
       }
+      if (order && order.parts.some((p) => p.use === "over" && !offline.includes(p.asset) && isStill(state.log.current.assets.find((a) => a.id === p.asset)))) order = await this.stillParts(state, order, request.brief?.format, { signal, replay: !!replay })
       // References, classified (reference.js), numbers only and never placed on a track
       // (EDD-23): a video's pace and captions, an image's or video's colour, music's tempo and mood
       const styled = []
@@ -1100,7 +1215,7 @@ export function createProjects({ home, roots, scheduler, tools, ready = async ()
       // Cameras that won't sync fall back to the reel, and it says so
       let planner = null
       let plannerRecipe = null
-      const direct = { ...extra, ...request.brief }
+      const direct = { ...extra, ...request.brief, ...(order ? { assembly: order } : {}) }
       if (!replay && direct.multicam) {
         const { master, angles } = direct.multicam
         const facts = (id) => state.log.current.assets.find((a) => a.id === id)?.facts
@@ -1309,6 +1424,42 @@ export function createProjects({ home, roots, scheduler, tools, ready = async ()
     },
 
     /** The current cut as a handoff package (OTIO, FCPXML, EDL, SRT) in the project's exports folder (EDIT_ENGINE §11). */
+    /** A full-size frame of the cut at `t` (flicks) for the thumbnail editor: read from the source, never written. */
+    async stillOf(state, t) {
+      const { picture } = solve(state.log.current, state.index)
+      const item = picture.find((p) => p.at <= t && t < p.end) ?? (picture.length && t >= picture.at(-1).end ? picture.at(-1) : null)
+      if (!item) throw new EngineFailure("input", "no_picture", "There's no picture at that time in the cut.")
+      const asset = state.log.current.assets.find((a) => a.id === item.asset)
+      const into = item.hold ? 0 : scaleFlicks(Math.max(0, Math.min(t, item.end - 1) - item.at), item.speed ?? { n: 1, d: 1 })
+      const seconds = asset?.facts?.duration ? Math.max(item.in, Math.min(item.out - 1, item.in + into)) / FLICKS : 0
+      const dir = join(dirOf(state.id), "cache", "stills")
+      mkdirSync(dir, { recursive: true })
+      // shortcut: stills aren't pruned; each is a few hundred KB and only made when the person picks a frame
+      const file = join(dir, `still-${sha256(`${item.asset}:${seconds.toFixed(3)}`).slice(0, 16)}.jpg`)
+      if (!existsSync(file)) {
+        await ready()
+        await runTool("ffmpeg", stillArgs({ source: sourcesOf(state)(item.asset), output: file, seconds }), { timeoutMs: 60_000 })
+      }
+      return file
+    },
+
+    /** Saves a thumbnail the person made into the project's exports folder. Only a PNG or JPEG of a sensible size. */
+    saveThumbnail(state, bytes) {
+      const picture = pictureOf(bytes)
+      if (!picture) throw new EngineFailure("input", "bad_picture", "That isn't a PNG or JPEG picture.")
+      if (picture.width < 320 || picture.height < 320 || picture.width > 4096 || picture.height > 4096) throw new EngineFailure("input", "bad_picture", "A thumbnail is between 320 and 4096 pixels on each side.")
+      const dir = join(state.folder, "exports")
+      mkdirSync(dir, { recursive: true })
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-")
+      for (let n = 1; n < 100; n++) {
+        const file = join(dir, `thumbnail-${stamp}${n === 1 ? "" : `-${n}`}.${picture.type}`)
+        if (existsSync(file)) continue
+        writeFileSync(file, bytes, { flag: "wx" })
+        return { file: relative(state.folder, file), width: picture.width, height: picture.height, bytes: bytes.length }
+      }
+      throw new EngineFailure("input", "busy", "Too many thumbnails this second. Try again.")
+    },
+
     handoff(state) {
       const done = writeHandoff({ project: state.log.current, index: state.index, exportsDir: join(state.folder, "exports"), sourcePath: sourcesOf(state) })
       return { ...done, folder: relative(state.folder, done.folder) }

@@ -299,6 +299,15 @@ export function planProblems(settings, index) {
  *   checked by code; off, the schema, the prompt and the plan are the objects they were (ET-NL-REG-01)
  * @returns {Promise<{ say: string, steps: string[], settings: object, source: string, reason?: string }>}
  */
+/** A Style's setting the plan can take: a known field, with a value its schema allows. Never the genre or format here. */
+export function heldOk(fields, key, value) {
+  if (key === "genre" || key === "format" || !Object.hasOwn(fields, key)) return false
+  if (key === "seconds") return Number.isInteger(value) && value >= 5 && value <= 600
+  if (key === "cleanVoice") return typeof value === "boolean"
+  const allowed = fields[key]?.enum
+  return Array.isArray(allowed) ? allowed.includes(value) : false
+}
+
 export async function planCut({ ask, project, index, text, history = [], previous = null, references = [], choices = {}, visuals = false, playbooks = false, motion = false, lookups = null, pointed = "", intent = false, craft = false, typeKit = false, signal }) {
   const assets = project.assets.filter((a) => a.kind === "video" || a.kind === "audio").map((a) => a.id)
   const refs = references.length ? `References the person added, measured by code:\n${references.map((r) => `- ${r.name}: ${r.lines.join("; ")}`).join("\n")}` : "No references added."
@@ -354,9 +363,14 @@ export async function planCut({ ask, project, index, text, history = [], previou
   const clean = (value) => String(value ?? "").replace(/[\u0000-\u001f<>]/g, " ").trim()
   // The frame is always set, and set by what the person said, never left to a default
   // The fallback plan keeps the person's choices: no model read the speech, so no genre was found
-  const genre = playbooks && answer.source !== "default" && Object.hasOwn(PLAYBOOKS, answer.value.genre ?? "") ? answer.value.genre : null
+  // A Style the person applied (editing.assembly, sent only then): its genre and settings hold over the model's; with
+  // none, this is the plan it always was. What this message says still wins, below
+  const held = choices.style && typeof choices.style === "object" && !Array.isArray(choices.style) ? choices.style : null
+  const heldGenre = playbooks && held && Object.hasOwn(PLAYBOOKS, held.genre ?? "") ? held.genre : null
+  const genre = heldGenre ?? (playbooks && answer.source !== "default" && Object.hasOwn(PLAYBOOKS, answer.value.genre ?? "") ? answer.value.genre : null)
   const settings = genre ? applyPlaybook(answer.value.settings ?? {}, genre, length / FLICKS) : { ...(answer.value.settings ?? {}) }
   if (genre) settings.genre = genre
+  if (held) for (const [key, value] of Object.entries(held)) if (heldOk(typed.properties.settings.properties, key, value)) settings[key] = value
   settings.format = asked ?? (Object.hasOwn(FORMATS, settings.format ?? "") ? settings.format : Object.hasOwn(FORMATS, choices.format ?? "") ? choices.format : "9:16")
   // What the pitch promised and the settings left out, code fills; what the person said, code
   // sets. So the approved brief makes what the card says, not just the format

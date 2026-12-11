@@ -16,7 +16,7 @@ import { ENGINE_VERSION, guardPath } from "../engine/index.js"
 import { cleanRefs } from "../engine/reference.js"
 import { cleanOff } from "../core/style-brief.js"
 import { cleanScene } from "../engine/scenes.js"
-import { ALL_GRAPHIC_KINDS, cleanGraphic, GRAPHIC_BLOCK, GRAPHIC_KINDS } from "../engine/graphics.js"
+import { ALL_GRAPHIC_KINDS, cleanGraphic, DATA_KINDS, DRAWN_KINDS, GRAPHIC_BLOCK, GRAPHIC_KINDS } from "../engine/graphics.js"
 import { TRANSITIONS } from "../core/transitions.js"
 import { regionOf } from "../core/effects.js"
 import { EngineFailure } from "../engine/tool.js"
@@ -28,6 +28,7 @@ import { recogniser } from "../index/layers/words.js"
 import { assemblyProblems, isAssembly } from "../director/assembly.js"
 import { FORMATS, GRADES } from "../recipes/reel.js"
 import { previewOf, tileDocument } from "./preview.js"
+import { createStyles } from "./styles.js"
 import { lastMadeEntry, layersOf, viewOf } from "./layers.js"
 import { projectAt } from "../core/history.js"
 import { TOKEN_HEADER } from "./paths.js"
@@ -126,13 +127,13 @@ const refuse = (res, status, message) => json(res, status, { error: status, mess
 const cleanAnswers = (answers) => (answers && typeof answers === "object" && !Array.isArray(answers) ? Object.fromEntries(Object.entries(answers).filter(([key, value]) => /^[A-Za-z]{1,32}$/.test(key) && ["string", "number", "boolean"].includes(typeof value) && String(value).length <= 64).slice(0, 8)) : null)
 const cleanPlan = (plan) => (plan && typeof plan === "object" ? { say: String(plan.say ?? "").slice(0, 900), steps: Array.isArray(plan.steps) ? plan.steps.slice(0, 10).map((s) => String(s).slice(0, 240)) : [], settings: plan.settings && typeof plan.settings === "object" && !Array.isArray(plan.settings) && JSON.stringify(plan.settings).length <= 20_000 ? plan.settings : {}, ...(cleanAnswers(plan.intent?.answers) ? { intent: { answers: cleanAnswers(plan.intent.answers) } } : {}) } : null)
 
-/** A request's raw bytes, up to MAX_BODY. */
-async function readBody(req) {
+/** A request's raw bytes, up to `limit` (MAX_BODY). */
+async function readBody(req, limit = MAX_BODY) {
   const chunks = []
   let size = 0
   for await (const chunk of req) {
     size += chunk.length
-    if (size > MAX_BODY) throw new EngineFailure("input", "too_large", "That request is too large.")
+    if (size > limit) throw new EngineFailure("input", "too_large", "That request is too large.")
     chunks.push(chunk)
   }
   return Buffer.concat(chunks)
@@ -208,13 +209,14 @@ export function createHandler({ home, ipcToken = null, roots, projects, jobs, ta
     return { ...view, number: numbers.get(asset.id), ...(recorded ? { recorded } : {}) }
   }
   const assemblyOn = async () => (await projects.features()).assembly === true
+  const styles = createStyles({ home })
   const livePreviewOn = async () => (await projects.features()).livePreview === true
   // Hold to talk (TP4): editing.intent on and the local recogniser's weights installed; otherwise no button and no route
   const dictationOn = async () => (await projects.features()).intent === true && projects.canDictate()
   const NOTICES = { index: "This project's index was damaged and set aside. Index the footage again.", journal: "This project's job record was damaged and set aside. Finished renders will be made again." }
   // TP7: the type kit's choices, only with editing.typeKit on (labels only: fonts and colours stay in code), and whether this computer has the fonts
   const typeKitView = async (state) => ((await projects.features()).typeKit === true ? { typeKit: { packs: Object.fromEntries(Object.entries(STYLE_PACKS).map(([id, pack]) => [id, { label: pack.label, does: pack.does }])), pairs: Object.fromEntries(Object.entries(PAIRS).map(([id, pair]) => [id, pair.label])), looks: Object.keys(MORE_CAPTION_LOOKS), shipped: (state.engine.motion().fonts?.size ?? 0) > 0, chosen: state.log.current.look.brand?.type ?? null } } : {})
-  const projectView = async (state) => ({ project: state.log.current, head: state.log.head, ...(await typeKitView(state)), ...((await livePreviewOn()) ? { livePreview: true } : {}), ...((await projects.features()).referenceIntent === true ? { referenceIntent: true } : {}), ...((await projects.features()).directorLoop === true ? { directorLoop: true } : {}), ...((await projects.features()).customMotion === true ? { customMotion: true } : {}), ...((await projects.features()).intent === true ? { intent: true, ...(projects.canDictate() ? { dictation: true } : {}) } : {}), ...((await assemblyOn()) ? { assembly: true, assets: state.log.current.assets.map(withHandle(state, clipNumbers(state.log.current))) } : { assets: state.log.current.assets.map((asset) => withMedia(state, asset)) }), ...(state.damaged?.length ? { notices: state.damaged.map((part) => ({ kind: part === "index" ? "reindex" : "rerender", message: NOTICES[part] })) } : {}) })
+  const projectView = async (state) => ({ project: state.log.current, head: state.log.head, ...(await typeKitView(state)), ...((await livePreviewOn()) ? { livePreview: true } : {}), ...((await projects.features()).referenceIntent === true ? { referenceIntent: true } : {}), ...((await projects.features()).directorLoop === true ? { directorLoop: true } : {}), ...((await projects.features()).customMotion === true ? { customMotion: true } : {}), ...((await projects.features()).intent === true ? { intent: true, ...(projects.canDictate() ? { dictation: true } : {}) } : {}), ...((await assemblyOn()) && (await projects.features()).mediaSearch === true ? { webSearch: true } : {}), ...((await assemblyOn()) && (await projects.features()).motion === true ? { cards: true } : {}), ...((await assemblyOn()) ? { assembly: true, assets: state.log.current.assets.map(withHandle(state, clipNumbers(state.log.current))) } : { assets: state.log.current.assets.map((asset) => withMedia(state, asset)) }), ...(state.damaged?.length ? { notices: state.damaged.map((part) => ({ kind: part === "index" ? "reindex" : "rerender", message: NOTICES[part] })) } : {}) })
 
   // The Media Runtime, installed from the Studio with its progress shown (the same signed
   // manifest and checks as `kriya edit setup`): a first Index no longer looks like nothing happening
@@ -401,6 +403,21 @@ export function createHandler({ home, ipcToken = null, roots, projects, jobs, ta
       if (!act || !act(key)) return refuse(res, 404, "That rule isn't there.")
       return say(200, projects.taste.list())
     }
+    // Styles (editing.assembly): the person's saved setups, on this computer; off, there are none
+    if (parts[0] === "styles") {
+      if (!(await assemblyOn())) return refuse(res, 404, "Not found.")
+      if (parts.length === 1 && method === "GET") return say(200, styles.list())
+      if (parts.length === 1 && method === "POST") {
+        const body = await readJson(req)
+        const done = styles.save(body && typeof body === "object" ? body : {})
+        return done.error ? refuse(res, 400, done.error) : say(200, done)
+      }
+      if (parts.length === 2 && method === "DELETE") {
+        const left = styles.remove(decodeURIComponent(parts[1]))
+        return left ? say(200, left) : refuse(res, 404, "That Style isn't there.")
+      }
+      return refuse(res, 404, "Not found.")
+    }
     if (parts[0] === "media" && parts.length === 2 && method === "GET") {
       const found = media.get(parts[1])
       if (!found) return refuse(res, 404, "Not found.")
@@ -435,13 +452,29 @@ export function createHandler({ home, ipcToken = null, roots, projects, jobs, ta
         // Effects from the registry are behind editing.craft (TP5): off, the Host takes none
         if (Array.isArray(ops) && ops.some((op) => CRAFT_OP_NAMES.includes(op?.op)) && (await projects.features()).craft !== true) return say(422, { ...(await projectView(state)), diagnostics: [{ code: "switched_off", message: "Effects aren't switched on.", op: 0 }] })
         if (Array.isArray(ops) && ops.some((op) => ["describe_asset", "set_assembly", "place_over", "set_frame"].includes(op?.op)) && !(await assemblyOn())) return say(422, { ...(await projectView(state)), diagnostics: [{ code: "switched_off", message: "Clip labels and the storyboard aren't switched on.", op: 0 }] })
+        // The person's data cards (number, fact, bar chart) are behind editing.assembly, and each must be complete
+        const dataCard = (op) => op?.op === "add_motion" && op.block === GRAPHIC_BLOCK && Object.hasOwn(DATA_KINDS, op.variables?.kind ?? "")
+        if (Array.isArray(ops) && ops.some(dataCard)) {
+          if (!(await assemblyOn())) return say(422, { ...(await projectView(state)), diagnostics: [{ code: "switched_off", message: "Number, fact and chart cards aren't switched on.", op: ops.findIndex(dataCard) }] })
+          const broken = ops.findIndex((op) => dataCard(op) && !cleanGraphic(op.variables, DRAWN_KINDS))
+          if (broken >= 0) return say(422, { ...(await projectView(state)), diagnostics: [{ code: "bad_graphic", message: "That card isn't complete: a number card needs a number, a chart two or more figures.", op: broken }] })
+        }
         // The type kit, more caption looks and motion kit 2 are behind editing.typeKit (TP7): off, the Host takes none of them
         if (Array.isArray(ops) && (await projects.features()).typeKit !== true) {
-          const typed = ops.findIndex((op) => TYPE_OP_NAMES.includes(op?.op) || (op?.op === "caption_style" && !Object.hasOwn(LOOKS, op.look ?? "") && Object.hasOwn(ALL_LOOKS, op.look ?? "")) || (op?.op === "add_motion" && op.block === GRAPHIC_BLOCK && (!Object.hasOwn(GRAPHIC_KINDS, op.variables?.kind ?? "") || !GRAPHIC_KINDS[op.variables.kind].styles.includes(op.variables?.style ?? GRAPHIC_KINDS[op.variables.kind].styles[0]))))
+          const typed = ops.findIndex((op) => TYPE_OP_NAMES.includes(op?.op) || (op?.op === "caption_style" && !Object.hasOwn(LOOKS, op.look ?? "") && Object.hasOwn(ALL_LOOKS, op.look ?? "")) || (op?.op === "add_motion" && op.block === GRAPHIC_BLOCK && !dataCard(op) && (!Object.hasOwn(GRAPHIC_KINDS, op.variables?.kind ?? "") || !GRAPHIC_KINDS[op.variables.kind].styles.includes(op.variables?.style ?? GRAPHIC_KINDS[op.variables.kind].styles[0]))))
           if (typed >= 0) return say(422, { ...(await projectView(state)), diagnostics: [{ code: "switched_off", message: "The type kit, the new caption looks and motion kit 2 aren't switched on.", op: typed }] })
         }
         const result = projects.change(state, { ops, author: "person" })
         return say(result.ok ? 200 : 422, { ...(await projectView(state)), diagnostics: result.diagnostics })
+      }
+      // Media's search box and adding what it found (behind editing.assembly and editing.mediaSearch): words go to
+      // licensed sources only; an add names a result's id, and the Host fetches what it kept for that id
+      if ((parts[2] === "search" || parts[2] === "found") && parts.length === 3 && method === "POST") {
+        if (!(await assemblyOn()) || (await projects.features()).mediaSearch !== true) return refuse(res, 404, "Searching the web isn't switched on.")
+        const body = await readJson(req)
+        if (parts[2] === "search") return say(200, { results: await projects.searchWeb(state, body.query) })
+        if (typeof body.id !== "string") return refuse(res, 400, "Name a result to add.")
+        return say(200, withMedia(state, await projects.addFound(state, body.id)))
       }
       if (parts[2] === "assets" && method === "POST") {
         const { path } = await readJson(req)
@@ -524,17 +557,31 @@ export function createHandler({ home, ipcToken = null, roots, projects, jobs, ta
       // TP9 (editing.customMotion): a proposal's custom animation, as the render draws it: its own sandboxed document, no network
       if (parts[2] === "custom-preview" && parts.length === 3 && method === "GET") {
         if ((await projects.features()).customMotion !== true) return refuse(res, 404, "Custom motion isn't on.")
-        const n = Number(url.searchParams.get("op"))
+        const n = Number(url.searchParams.get("op") ?? 0)
         if (!Number.isInteger(n) || n < 0) return refuse(res, 404, "That proposal has no custom animation to show.")
         let html
         try {
-          html = projects.customPreview(state, url.searchParams.get("proposal") ?? "", n)
+          html = projects.customPreview(state, url.searchParams.get("proposal") ?? "", n, url.searchParams.get("clip"))
         } catch (error) {
           if (error instanceof EngineFailure && error.reason === "no_preview") return refuse(res, 404, error.message)
           throw error
         }
         res.writeHead(200, { ...HEADERS, "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'self'; sandbox allow-scripts" })
         return res.end(html)
+      }
+      // The Motion window (owner's brief 2026-12-11; editing.assembly and editing.customMotion): the person describes one
+      // custom animation and picks its word; the chat's own writer and checks make it, as a proposal to approve
+      if ((parts[2] === "motion" || parts[2] === "motions") && parts.length === 3) {
+        if (!(await assemblyOn()) || (await projects.features()).customMotion !== true) return refuse(res, 404, "The Motion window isn't switched on.")
+        if (parts[2] === "motions" && method === "GET") return say(200, { saved: projects.savedMotions(state) })
+        if (parts[2] !== "motion" || method !== "POST") return refuse(res, 405, "Not that way.")
+        const { text, at, seconds, reuse } = await readJson(req)
+        const anchor = at && typeof at === "object" && typeof at.word === "string" && /^[\w:.-]{1,80}$/.test(at.word) ? { word: at.word, edge: at.edge === "end" ? "end" : "start" } : null
+        if (!anchor) return refuse(res, 400, "Pick the word the animation appears on.")
+        if (reuse !== undefined && (typeof reuse !== "string" || !/^[\w:.-]{1,80}$/.test(reuse))) return refuse(res, 400, "That isn't a saved animation.")
+        if (reuse === undefined && (typeof text !== "string" || text.trim().length < 3 || text.length > 600)) return refuse(res, 400, "Describe the animation in 3 to 600 characters.")
+        if (seconds !== undefined && !(Number.isFinite(seconds) && seconds >= 1 && seconds <= 8)) return refuse(res, 400, "An animation lasts 1 to 8 seconds.")
+        return say(200, await projects.motionProposal(state, { text: reuse === undefined ? text.trim() : undefined, at: anchor, seconds, reuse }))
       }
       if (parts[2] === "proposals" && parts.length === 4 && method === "POST") {
         const { accept, only } = await readJson(req)
@@ -665,6 +712,21 @@ export function createHandler({ home, ipcToken = null, roots, projects, jobs, ta
         if (typeof text !== "string" || text.length > 60 || /[\n\r<>]/.test(text)) return refuse(res, 400, "Give the word as it should read, in up to 60 characters.")
         return say(200, { word: projects.correctWord(state, decodeURIComponent(parts[3]), text) })
       }
+      // The thumbnail editor (owner's brief 2026-12-11, editing.assembly): a full-size frame of the cut, and saving the
+      // person's thumbnail into the exports folder. Off, neither route exists
+      if (parts[2] === "still" && parts.length === 3 && method === "GET") {
+        if (!(await assemblyOn())) return refuse(res, 404, "The thumbnail editor isn't switched on.")
+        const t = url.searchParams.get("t") ?? ""
+        if (!/^\d{1,15}$/.test(t)) return refuse(res, 400, "That isn't a time in the cut.")
+        const file = await projects.stillOf(state, Number(t))
+        res.writeHead(200, { ...HEADERS, "content-type": "image/jpeg", "cross-origin-resource-policy": "same-origin" })
+        return createReadStream(file).pipe(res)
+      }
+      if (parts[2] === "thumbnail" && parts.length === 3 && method === "POST") {
+        if (!(await assemblyOn())) return refuse(res, 404, "The thumbnail editor isn't switched on.")
+        if (!/^image\/(?:png|jpeg)\b/.test(req.headers["content-type"] ?? "")) return refuse(res, 415, "Send the thumbnail as a PNG or JPEG.")
+        return say(200, projects.saveThumbnail(state, await readBody(req, 12 * 1024 * 1024)))
+      }
       // A found picture's small version for the Plan Card
       if (parts[2] === "found-thumb" && parts.length === 3 && method === "GET") {
         const { file, type } = await projects.foundThumb(state, url.searchParams.get("id") ?? "")
@@ -693,7 +755,7 @@ export function createHandler({ home, ipcToken = null, roots, projects, jobs, ta
         } catch {
           return refuse(res, 400, "That isn't a graphic.")
         }
-        const html = projects.graphicPreview(state, graphic, url.searchParams.get("format"), { typeKit: (await projects.features()).typeKit === true, drawn: (await projects.features()).customMotion === true })
+        const html = projects.graphicPreview(state, graphic, url.searchParams.get("format"), { typeKit: (await projects.features()).typeKit === true, drawn: (await projects.features()).customMotion === true, data: await assemblyOn() })
         res.writeHead(200, { ...HEADERS, "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'self'; sandbox allow-scripts" })
         return res.end(html)
       }
@@ -803,7 +865,9 @@ export function createHandler({ home, ipcToken = null, roots, projects, jobs, ta
           return onStop()
         }
         if (url.pathname.startsWith("/taste")) return refuse(res, 403, "Only the person can change their rules, in the Studio.")
+        if (url.pathname.startsWith("/styles") && req.method !== "GET") return refuse(res, 403, "Only the person saves their Styles, in the Studio.")
         if (url.pathname.startsWith("/director") && req.method !== "GET") return refuse(res, 403, "Only the person chooses the Director's model, in the Studio.")
+        if (/^\/projects\/[^/]+\/thumbnail$/.test(url.pathname)) return refuse(res, 403, "Only the person saves a thumbnail, in the Studio.")
         return await route(req, res, url)
       }
       if (!fenced(req)) return refuse(res, 403, "Not from here.")

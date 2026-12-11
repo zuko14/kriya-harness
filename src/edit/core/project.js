@@ -135,6 +135,8 @@ export const SHAPES = {
               use: { enum: ["story", "whole", "over", "sound"] },
               "at?": { part: "id", "where?": { enum: ["start", "middle", "end"] }, "word?": "id", "t?": "flicks" },
               "fit?": { enum: ["fill", "fit", "blur"] },
+              // A sound part's mix (owner's brief 2026-12-11): level in dB, edge fades, how far the music dips under speech (0: not at all)
+              "mix?": { "level?": "num", "fadeIn?": "flicks", "fadeOut?": "flicks", "duck?": "num" },
               "why?": { enum: ["person", "storyboard", "director", "default"] },
             },
           },

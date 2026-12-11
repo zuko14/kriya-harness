@@ -19,6 +19,7 @@ export const SHORTCUTS = [
   { group: "Studio", keys: ["/"], press: ["/"], action: "prompt", does: "Write to Kriya" },
   { group: "Studio", keys: ["Esc"], press: [], action: null, does: "Let go of the field, the selection and the marks" },
   { group: "Studio", keys: ["?"], press: [], action: null, does: "This list" },
+  { group: "Studio", keys: ["⌘/Ctrl", "K"], press: [], action: null, does: "Tools: everything the Studio can do, with search" },
 ]
 
 /** The sheet, as a modal dialog; open() shows it and puts focus on Close. */

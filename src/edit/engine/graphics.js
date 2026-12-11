@@ -57,6 +57,21 @@ export const ALL_GRAPHIC_KINDS = {
   end: { ...GRAPHIC_KINDS.end, styles: [...GRAPHIC_KINDS.end.styles, ...END_STYLES_2] },
   ...KIT2_KINDS,
 }
+/**
+ * Data cards (owner's brief 2026-12-11, behind editing.assembly): a number, a fact or a small bar chart the person
+ * types in the Graphics window, popping up at the side of a wide frame or high on a tall one. The person's own words and
+ * figures only (`person`), with an optional source line; the Director's prompts never list them (kindsFor is unchanged).
+ */
+export const DATA_KINDS = {
+  figure: { label: "Number card", styles: ["pop"], subtitle: true, number: true, source: true, person: true, when: "a number the person typed, what it counts, and where it is from" },
+  fact: { label: "Fact card", styles: ["card"], subtitle: false, source: true, person: true, textMax: 90, when: "a short fact the person typed, and where it is from" },
+  chart: { label: "Bar chart", styles: ["bars"], subtitle: false, bars: true, source: true, person: true, textMax: 40, when: "two to six figures the person typed, as bars, under a heading" },
+}
+/** Every kind a render may draw: the Director's, motion kit 2's and the person's data cards. */
+export const DRAWN_KINDS = { ...ALL_GRAPHIC_KINDS, ...DATA_KINDS }
+export const BARS_MAX = 6
+export const BAR_LABEL_MAX = 18
+export const SOURCE_MAX = 48
 export const STYLE_LABELS_2 = { spotlight: "Spotlight", type: "Typewriter", door: "Door open", title: "Title", quote: "Quote", steps: "Numbered", bullets: "Bullets", ring: "Ring", box: "Box", arrow: "Arrow", count: "Count up", strap: "Strap", plain: "Plain", underline: "Underline", split: "Split", tag: "Tag" }
 export const STEPS_MAX = 5
 export const STEP_MAX = 32
@@ -105,6 +120,12 @@ export function cleanGraphic(raw, kinds = GRAPHIC_KINDS) {
   // TP9: the box the person drew on the frame, in thousandths of it; the callout is drawn round exactly that
   const mark = shape.point ? cleanMarkBox(raw.mark) : null
   const corner = kind === "handle" && ["tl", "tr", "bl", "br"].includes(raw.corner) ? raw.corner : null
+  // Data cards: a source line, the bars, a unit for them, and which side the person asked for
+  const source = shape.source ? cleanText(raw.source, SOURCE_MAX) : ""
+  const bars = shape.bars && Array.isArray(raw.bars) ? raw.bars.map((b) => ({ label: cleanText(b?.label, BAR_LABEL_MAX), value: b?.value })).filter((b) => b.label && Number.isFinite(b.value) && b.value >= 0 && b.value <= 1e12).slice(0, BARS_MAX).map((b) => ({ ...b, value: Math.round(b.value * 1000) / 1000 })) : null
+  if (shape.bars && (!bars || bars.length < 2 || !bars.some((b) => b.value > 0))) return null
+  const unit = shape.bars ? cleanText(raw.unit, 8) : ""
+  const side = shape.source && ["left", "right"].includes(raw.side) ? raw.side : null
   const subtitle = shape.subtitle ? cleanText(raw.subtitle, SUBTITLE_MAX) : ""
   const id = typeof raw.at === "string" && /^[A-Za-z0-9:_-]{1,64}$/.test(raw.at) ? raw.at : null
   return {
@@ -121,6 +142,10 @@ export function cleanGraphic(raw, kinds = GRAPHIC_KINDS) {
     ...(point ? { point } : {}),
     ...(mark ? { mark } : {}),
     ...(corner ? { corner } : {}),
+    ...(source ? { source } : {}),
+    ...(bars ? { bars } : {}),
+    ...(unit ? { unit } : {}),
+    ...(side ? { side } : {}),
     // Set by the recipe on a graphic an approved plan asked for, so a remake replaces it
     ...(raw.plan === true ? { plan: true } : {}),
   }
@@ -135,6 +160,9 @@ export const cleanMarkBox = regionOf
 /** How long a graphic stays up: long enough to read, never long enough to bore. In flicks. */
 export function graphicLength(graphic) {
   if (KIT2_KINDS[graphic.kind]) return kit2Length(graphic)
+  if (graphic.kind === "chart") return Math.round(Math.min(9, 4.5 + graphic.bars.length * 0.6) * FLICKS)
+  if (graphic.kind === "fact") return Math.round(Math.min(8, Math.max(4, (graphic.text.length + (graphic.source?.length ?? 0) / 2) / 14 + 1.5)) * FLICKS)
+  if (graphic.kind === "figure") return Math.round(4.5 * FLICKS)
   const letters = graphic.text.length + (graphic.subtitle?.length ?? 0)
   const seconds = graphic.kind === "intro" || graphic.kind === "end" ? 3.2 : graphic.kind === "lower" ? 4 : Math.min(5, Math.max(1.8, letters / 15 + 1.2))
   return Math.round(seconds * FLICKS)
@@ -151,8 +179,9 @@ const SPRING = { damping: 0.6, frequency: 12, ms: 620 }
  * @returns {{ css: string, body: string, animations: object[], fit: object }}
  */
 export function buildGraphic({ variables, area, output, duration, type }, springKeyframes) {
-  const graphic = cleanGraphic(variables, ALL_GRAPHIC_KINDS)
+  const graphic = cleanGraphic(variables, DRAWN_KINDS)
   if (!graphic) throw new EngineFailure("plan", "bad_graphic", "This graphic's variables don't describe a graphic.")
+  if (DATA_KINDS[graphic.kind]) return buildData({ graphic, area, output, duration, type }, springKeyframes)
   if (KIT2_KINDS[graphic.kind] || LOWER_STYLES_2.includes(graphic.style)) return buildKit2({ graphic, area, output, duration, type }, springKeyframes)
   const { kind, style, text, subtitle } = graphic
   // TP7: with a type kit, its faces and the person's colours, held readable; without one, as before
@@ -299,6 +328,83 @@ export function countSteps(text, steps = 10) {
   const out = []
   for (let i = 0; i < steps; i++) out.push(`${before}${format(Math.round(target * (1 - (1 - i / steps) ** 3)))}${decimals ? `.${"0".repeat(decimals.length - 1)}` : ""}${after}`)
   return [...out, text]
+}
+
+/** A figure in a bar's label: its digits grouped the way the person's locale groups them is left to them; up to 3 decimals. */
+const figureOf = (value, unit) => `${Number.isInteger(value) ? String(value) : String(Math.round(value * 1000) / 1000)}${unit ? (/^[%]/.test(unit) ? unit : ` ${unit}`) : ""}`
+
+/**
+ * The data cards' drawing: one plate sliding in from its side, an accent rule, each line on the plate's colour so
+ * QG-09 reads it, and a fit that never goes under the readable floor. Bars grow one after another from zero.
+ */
+function buildData({ graphic, area, output, duration, type }, springKeyframes) {
+  const { kind, text, subtitle, source } = graphic
+  const words = [text, subtitle, source, ...(graphic.bars ?? []).map((b) => b.label)].filter(Boolean).join(" ")
+  const kit = type ? kitLook(graphic, type, words) : null
+  const tone = kit?.tone ?? GRAPHIC_TONES[graphic.tone]
+  const accent = kit?.accent ?? GRAPHIC_ACCENTS[graphic.accent]
+  const font = kit?.font ?? GRAPHIC_FONTS[graphic.font]
+  const ms = (duration / FLICKS) * 1000
+  const floor = Math.ceil(output.height * 0.0205)
+  const unitH = Math.min(area.h, area.w * 0.6)
+  const pad = Math.round(Math.min(area.w, area.h) * 0.08)
+  const rule = Math.max(4, Math.round(output.height * 0.006))
+  const animations = []
+  const animate = (id, keyframes, options) => animations.push({ id, keyframes, options: { fill: "both", ...options } })
+  const outMs = Math.min(240, ms * 0.1)
+  animate("a", [{ opacity: 1, offset: 0 }, { opacity: 1, offset: round(1 - outMs / ms) }, { opacity: 0, offset: 1 }], { duration: ms })
+  // In from the edge it sits nearest; on a tall frame, down from above
+  const wide = output.width > output.height
+  const fromLeft = wide && area.x + area.w / 2 < output.width / 2
+  const shift = Math.round(Math.min(area.w, area.h) * 0.35)
+  animate("t", [{ transform: wide ? `translateX(${fromLeft ? -shift : shift}px)` : `translateY(-${shift}px)`, opacity: 0 }, { transform: "translate(0,0)", opacity: 1 }], { duration: 520, easing: EASE })
+  animate("k", [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }], { duration: 420, delay: 180, easing: EASE })
+  const fade = (id, delay) => animate(id, [{ opacity: 0 }, { opacity: 1 }], { duration: 320, delay, easing: "ease-out" })
+  const line = (id, size, weight, extra = "") => `#${id}{display:block;background:${tone.plate};font-size:${size}px;line-height:1.2;font-weight:${weight};${extra}}`
+  const small = Math.max(floor, Math.round(unitH * 0.065))
+  const css = [
+    kit?.faces ?? "",
+    `#a{position:absolute;left:${area.x}px;top:${area.y}px;width:${area.w}px;height:${area.h}px;display:flex;align-items:center;justify-content:center}`,
+    `#t{box-sizing:border-box;width:100%;max-height:100%;display:flex;flex-direction:column;gap:${Math.round(pad * 0.35)}px;padding:${pad}px ${Math.round(pad * 1.2)}px;background:${tone.plate};color:${tone.ink};font-family:${font};border-radius:${Math.round(pad * 0.7)}px;box-shadow:0 ${Math.round(pad * 0.4)}px ${pad * 2}px #00000055;overflow:hidden}`,
+    `#k{display:block;height:${rule}px;width:${Math.round(area.w * 0.22)}px;background:${accent};border-radius:${rule}px;transform-origin:left}`,
+    source ? line("s", small, 500, "letter-spacing:.01em;margin-top:.2em") : "",
+  ]
+  let body = ""
+  if (kind === "figure") {
+    css.push(line("m", Math.max(floor, Math.round(unitH * 0.34)), 800, "font-variant-numeric:tabular-nums;letter-spacing:-.01em"), subtitle ? line("u", Math.max(floor, Math.round(unitH * 0.12)), 650) : "")
+    body = `<span id="k"></span><span id="m" data-text>${escape(text)}</span>${subtitle ? `<span id="u" data-text>${escape(subtitle)}</span>` : ""}`
+    animate("m", springKeyframes({ ...SPRING, from: { scale: 0.6, opacity: 0 }, to: { y: 0, scale: 1, opacity: 1 } }), { duration: SPRING.ms, delay: 120 })
+    if (subtitle) fade("u", 360)
+  } else if (kind === "fact") {
+    css.push(line("m", Math.max(floor, Math.round(unitH * 0.12)), 700, "text-wrap:balance"))
+    body = `<span id="k"></span><span id="m" data-text>${escape(text)}</span>`
+    fade("m", 160)
+  } else {
+    const bars = graphic.bars
+    const top = Math.max(...bars.map((b) => b.value))
+    const label = Math.max(floor, Math.round(unitH * 0.075))
+    const thick = Math.max(Math.round(label * 0.9), Math.round((area.h * 0.5) / bars.length / 2.2))
+    css.push(
+      line("m", Math.max(floor, Math.round(unitH * 0.1)), 750),
+      `#g{display:grid;grid-template-columns:auto 1fr;column-gap:${Math.round(pad * 0.5)}px;row-gap:${Math.round(thick * 0.45)}px;align-items:center}`,
+      `.l{display:block;background:${tone.plate};font-size:${label}px;line-height:1.15;font-weight:600;white-space:nowrap}`,
+      `.r{display:flex;align-items:center;gap:${Math.round(pad * 0.35)}px;min-width:0}`,
+      `.b{display:block;height:${thick}px;background:${accent};border-radius:${Math.round(thick * 0.25)}px;transform-origin:left}`,
+      `.v{display:block;background:${tone.plate};font-size:${label}px;line-height:1.15;font-weight:750;font-variant-numeric:tabular-nums;white-space:nowrap}`,
+    )
+    // The longest bar leaves room for its own value on the row
+    const rows = bars.map((b, i) => {
+      const width = Math.max(1, Math.round((b.value / top) * 72))
+      css.push(`#b${i}{width:${width}%}`)
+      animate(`b${i}`, [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }], { duration: 560, delay: 320 + i * 140, easing: EASE })
+      fade(`v${i}`, 620 + i * 140)
+      return `<span class="l" data-text>${escape(b.label)}</span><span class="r"><span class="b" id="b${i}"></span><span class="v" id="v${i}" data-text>${escape(figureOf(b.value, graphic.unit))}</span></span>`
+    })
+    body = `<span id="k"></span><span id="m" data-text>${escape(text)}</span><div id="g">${rows.join("")}</div>`
+  }
+  if (source) fade("s", 520)
+  body = `<div id="a"><div id="t">${body}${source ? `<span id="s" data-text>Source: ${escape(source)}</span>` : ""}</div></div>`
+  return { css: css.join(""), body, animations, fit: { id: "m", within: "a", min: floor, box: "t" } }
 }
 
 /**

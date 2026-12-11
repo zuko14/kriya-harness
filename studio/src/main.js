@@ -22,6 +22,14 @@ import { createTimeline } from "./timeline.js"
 import { createColourPanel } from "./colour.js"
 import { createDirectorPicker } from "./director-pick.js"
 import { createTranscript } from "./transcript.js"
+import { createCardsSheet } from "./cards.js"
+import { createThumbSheet } from "./thumbnail.js"
+import { createMotionSheet } from "./motion.js"
+import { createMediaDialog, isStill } from "./media.js"
+import { createMemorySheet } from "./memory.js"
+import { createToolsDock } from "./tools.js"
+import { chipsOf, createStylesSheet, planStyleOf } from "./presets.js"
+import { createSheet, icon, ICONS } from "./sheet.js"
 import { answerOnBrief, FIELD_LABELS, understoodLine, valueText } from "./intent.js"
 
 const app = document.getElementById("app")
@@ -248,7 +256,8 @@ async function workspace(id) {
   const MORE_LOOK_LABELS = { single: "One word", duo: "Two words", marker: "Marker", underline: "Underline", grow: "Grow", typewriter: "Typewriter", headline: "Headline", subtle: "Subtle" }
   let livePlan = null // GET /projects/{id}/preview, for the cut on the monitor
   let headNow = view.head ?? null // the version the Studio shows
-  const thumbOf = (asset) => (asset.offline ? null : asset.kind === "video" ? { url: `/tiles/${asset.media}?kind=thumbs`, sheet: true } : asset.kind === "image" ? { url: `/media/${asset.media}`, sheet: false } : null)
+  // A photo has no thumbnail tiles (the Host answers 400); with the switch on the Media sheet shows its picture itself
+  const thumbOf = (asset) => (asset.offline || (assemblyOn && isStill(asset)) ? null : asset.kind === "video" ? { url: `/tiles/${asset.media}?kind=thumbs`, sheet: true } : asset.kind === "image" ? { url: `/media/${asset.media}`, sheet: false } : null)
   const clipOf = (asset) => ({ asset: asset.id, number: asset.number, name: nameOf(asset), duration: asset.facts.duration, thumb: thumbOf(asset) })
   const clipsNow = () => assets.filter((a) => a.number).map(clipOf)
   const fps = () => project.canvas.fps
@@ -316,6 +325,21 @@ async function workspace(id) {
       } catch (error) {
         say.textContent = error.message
       }
+      await reload()
+    },
+    // A run fixed as one line (editing.assembly): each changed word in turn, then one reload, so the captions are redrawn once
+    onFixMany: !assemblyOn ? null : async (fixes) => {
+      let done = 0
+      for (const { word, text } of fixes) {
+        try {
+          await api("POST", `/projects/${id}/words/${encodeURIComponent(word.id)}`, { text })
+          done++
+        } catch (error) {
+          say.textContent = error.message
+          break
+        }
+      }
+      if (done === fixes.length) say.textContent = `Fixed ${done === 1 ? `"${fixes[0].word.text}" to "${fixes[0].text}"` : `${done} words`}. The captions read it that way now.`
       await reload()
     },
   })
@@ -419,6 +443,7 @@ async function workspace(id) {
     showChip()
     renderBin()
     storyboard?.load(project)
+    media?.refresh()
     // On opening, Format follows the project's frame: found in use, a 16:9 project reopened
     // showed 9:16, so a plain "Make it" went back to 9:16. After that it's the person's choice
     if (!formatFollowed) {
@@ -451,6 +476,8 @@ async function workspace(id) {
       say.textContent = error.value?.diagnostics?.[0]?.message ?? error.message
     }
     await reload()
+    // What went wrong, if anything, for a window that says it in its own place
+    return say.textContent || null
   }
 
   /* bin */
@@ -570,11 +597,11 @@ async function workspace(id) {
   }
 
   /** Copies picked files into the project's media folder with a progress bar, then imports them. */
-  function upload(files, { reference = false, aspect = "all" } = {}) {
+  function upload(files, { reference = false, aspect = "all", list = uploads } = {}) {
     const one = (file) =>
       new Promise((done, fail) => {
         const row = h("li", { class: "asset" }, h("span", { class: "note" }, `Copying ${file.name}…`), progressBar(0, `Copying ${file.name}`))
-        uploads.append(row)
+        list.append(row)
         const xhr = new XMLHttpRequest()
         xhr.open("POST", `/projects/${id}/upload?name=${encodeURIComponent(file.name)}${reference ? "&as=reference" : ""}`)
         xhr.upload.onprogress = (event) => {
@@ -595,10 +622,13 @@ async function workspace(id) {
         xhr.onerror = () => (row.remove(), fail(new Error(`${file.name} couldn't be copied.`)))
         xhr.send(file)
       })
+    // Resolves with the assets added, in order, once the Studio shows them
     return (async () => {
+      const added = []
       for (const file of files) {
         try {
           const asset = await one(file)
+          added.push(asset)
           say.textContent = reference ? `Added ${file.name} as a reference for ${ASPECT[aspect].toLowerCase()}.` : `Added ${file.name}. Index it to read its words.`
           if (reference) (using.add(asset.id), remember(aspectKey(asset.id), aspect))
         } catch (error) {
@@ -606,20 +636,87 @@ async function workspace(id) {
         }
       }
       await reload()
+      return added
     })()
   }
   const uploads = h("ul", { class: "bin", "aria-label": "Copying" })
-  const picker = h("input", { type: "file", multiple: true, accept: "video/*,audio/*,.mov,.mp4,.m4v,.mkv,.wav,.mp3,.m4a,.aac,.flac,.cube", hidden: true, id: "pick-files", onchange: () => (upload([...picker.files]), (picker.value = "")) })
+  // With editing.assembly a photo is a file like any other: it plays over a part of the film
+  const picker = h("input", { type: "file", multiple: true, accept: `video/*,audio/*,.mov,.mp4,.m4v,.mkv,.wav,.mp3,.m4a,.aac,.flac,.cube${assemblyOn ? ",image/*,.jpg,.jpeg,.png,.webp,.heic" : ""}`, hidden: true, id: "pick-files", onchange: () => (upload([...picker.files]), (picker.value = "")) })
+  /* Media (editing.assembly): one place to bring files in, say what each is and put it in the film, with the Director
+     beside it. Made on first use; every placement is a set_assembly or add_sfx through change(), so Cmd+Z undoes it */
+  let media = null
+  const mediaStatus = (asset) => {
+    const job = indexing(asset.id)
+    if (job) return `Reading… ${job.progress ?? 0}%`
+    const status = index.assets.find((a) => a.asset === asset.id)
+    if (!status) return asset.kind === "image" ? "" : "Not read yet"
+    return status.layers.find((l) => l.layer === "L2")?.status === "ok" ? "Indexed" : "Read, no words"
+  }
+  function openMedia(shelf, pane) {
+    media ??= createMediaDialog({
+      assets: () => assets,
+      clips: clipsNow,
+      parts: () => partsOf(project),
+      words: () => index.words ?? [],
+      status: mediaStatus,
+      thumb: thumbOf,
+      url: (asset) => `/media/${asset.media}`,
+      change: (ops) => change(ops),
+      undo: () => api("PATCH", `/projects/${id}`, { undo: true }).then(reload),
+      upload: (files, list) => upload(files, { list }),
+      link: async (path) => {
+        try {
+          await api("POST", `/projects/${id}/assets`, { path })
+          await reload()
+        } catch (error) {
+          say.textContent = error.message
+        }
+      },
+      index: (asset) => indexAsset(asset),
+      ...(view.webSearch === true
+        ? {
+            search: async (query) => (await api("POST", `/projects/${id}/search`, { query })).results,
+            addFound: async (found) => {
+              await api("POST", `/projects/${id}/found`, { id: found })
+              await reload()
+            },
+            foundThumb: (found) => `/projects/${id}/found-thumb?id=${encodeURIComponent(found)}`,
+          }
+        : {}),
+      director: chatPanel,
+      onDirector: (docked) => {
+        // While the chat is in Media it shows there; back home, the Kriya panel shows what it showed
+        chatPanel.hidden = false
+        if (!docked) inspector.select(inspector.selected())
+      },
+      plan: () => {
+        media.close()
+        prompt.value = "Make the film in the order and placements I set in Media."
+        send({ planning: true })
+      },
+    })
+    media.open(shelf, pane)
+  }
+  const mediaEntry = assemblyOn
+    ? h(
+        "button",
+        { type: "button", class: "media-entry", onclick: () => openMedia(), "aria-label": "Media: bring files in and place them in the film" },
+        h("span", { class: "media-entry-icon" }, icon(ICONS.layers, { size: 22 })),
+        h("span", { class: "media-entry-text" }, h("span", { class: "media-entry-title" }, "Media"), h("span", { class: "media-entry-sub" }, "Bring in clips, photos and sounds, and place each in the film")),
+        h("span", { class: "media-entry-go", "aria-hidden": "true" }, "→"),
+      )
+    : null
   const addPath = h("input", { id: "add-path", class: "field", placeholder: "/Users/you/Movies/take.mov", autocomplete: "off" })
   const binPanel = h(
     "section",
     { class: "panel bin-panel", "aria-label": "Bin" },
     h("h2", {}, "Bin"),
+    mediaEntry,
     binTools,
     bin,
     uploads,
     picker,
-    h("button", { type: "button", class: "btn primary wide", onclick: () => picker.click() }, "Add files…"),
+    h("button", { type: "button", class: `btn ${assemblyOn ? "" : "primary "}wide`.trim(), onclick: () => picker.click() }, "Add files…"),
     h("p", { class: "note small" }, "Copied into the project's media folder; your originals aren't touched."),
     h(
       "details",
@@ -700,6 +797,7 @@ async function workspace(id) {
   const referencesEl = h("ul", { class: "bin", "aria-label": "References" })
   const directRefsEl = h("ul", { class: "bin refs-direct", "aria-label": "References for this cut" })
   const refSummary = h("p", { class: "note small" })
+  const refSummaryBin = h("p", { class: "note small" })
   const refPicker = h("input", {
     type: "file",
     accept: "video/*,image/*,audio/*,.mov,.mp4,.m4v,.mkv,.webm,.jpg,.jpeg,.png,.webp,.wav,.mp3,.m4a,.aac,.flac",
@@ -746,6 +844,7 @@ async function workspace(id) {
       }
     }
     showRefSummary()
+    drawRefSheet()
     if (focus) document.getElementById(focus)?.focus()
     // The make panel's choices follow what's in the project
     const keep = (select, list, none) => {
@@ -762,6 +861,97 @@ async function workspace(id) {
     makeMusic.insertBefore(h("optgroup", { label: "Made by Kriya" }, h("option", { value: "generated:calm" }, "Music: calm bed (made by Kriya)"), h("option", { value: "generated:upbeat" }, "Music: upbeat bed (made by Kriya)"), h("option", { value: "generated:warm" }, "Music: warm bed (made by Kriya)")), makeMusic.options[1] ?? null)
     if (/^generated:/.test(musicChoice)) makeMusic.value = musicChoice
     else if (was) makeMusic.value = was
+  }
+
+  /* References (editing.assembly): one sheet to add a reference for one thing, see what Kriya measured in each and
+     choose what the next cut takes from it. The same measuring, style reading and switches as the lists above */
+  const REF_KINDS = [
+    { aspect: "editing", title: "Editing style", sub: "A video whose cuts, pace and shot lengths you like", accept: "video/*,.mov,.mp4,.m4v,.mkv,.webm", icon: ICONS.scissors },
+    { aspect: "sound", title: "Music and feel", sub: "A song, or a video whose energy and tempo you like", accept: "audio/*,video/*,.wav,.mp3,.m4a,.aac,.flac,.mov,.mp4", icon: ICONS.sound },
+    { aspect: "colour", title: "Colour look", sub: "A photo or video whose grade you'd like your footage to have", accept: "image/*,video/*,.jpg,.jpeg,.png,.webp,.mov,.mp4", icon: ICONS.palette },
+    { aspect: "graphics", title: "Captions and text", sub: "A video whose captions and titles you like", accept: "video/*,.mov,.mp4,.m4v,.webm", icon: ICONS.type },
+    { aspect: "all", title: "Everything it shows", sub: "Take pace, captions, colour and music from one file", accept: "video/*,image/*,audio/*,.mov,.mp4,.jpg,.png,.wav,.mp3", icon: ICONS.spark },
+  ]
+  let refSheet = null
+  const refCards = h("ul", { class: "r-cards", "aria-label": "Your references" })
+  const refConsent = h("input", { type: "checkbox", id: "ref-consent", onchange: () => drawRefKinds() })
+  const refKinds = h("div", { class: "r-kinds", role: "group", "aria-label": "Add a reference for" })
+  const refSheetPicker = h("input", { type: "file", multiple: true, hidden: true })
+  let refPickAspect = "all"
+  refSheetPicker.addEventListener("change", () => {
+    const files = [...refSheetPicker.files]
+    refSheetPicker.value = ""
+    if (files.length && refConsent.checked) upload(files, { reference: true, aspect: refPickAspect, list: refCopying })
+  })
+  const refCopying = h("ul", { class: "m-copying", "aria-label": "Copying" })
+  function drawRefKinds() {
+    clear(refKinds)
+    for (const kind of REF_KINDS) {
+      refKinds.append(
+        h(
+          "button",
+          { type: "button", class: "r-kind", dataset: { aspect: kind.aspect }, disabled: !refConsent.checked, title: refConsent.checked ? `Add a reference for ${kind.title.toLowerCase()}` : "Tick the line above first", onclick: () => ((refPickAspect = kind.aspect), (refSheetPicker.accept = kind.accept), refSheetPicker.click()) },
+          h("span", { class: "r-kind-icon" }, icon(kind.icon, { size: 22 })),
+          h("span", { class: "r-kind-title" }, kind.title),
+          h("span", { class: "r-kind-sub" }, kind.sub),
+        ),
+      )
+    }
+  }
+  /** One reference as a card: what it is, what Kriya measured, what the next cut takes from it, and whether it's used. */
+  function refCard(ref) {
+    const name = ref.path.split(/[\\/]/).at(-1)
+    const kind = ref.facts.width ? (ref.facts.duration ? "video" : "image") : "music"
+    const aspect = aspectOf(ref.id)
+    const found = analyses.get(ref.id)
+    // A reference's media is a playable copy (photos too) and it has no thumbnail tiles: its first frame is the picture
+    const thumb = h("div", { class: `r-thumb ${kind}` }, kind === "music" ? icon(ICONS.sound, { size: 28 }) : h("video", { class: "m-still", src: `/media/${ref.media}`, muted: true, preload: "metadata", playsinline: true, "aria-hidden": "true" }))
+    const on = h("input", { type: "checkbox", role: "switch", id: `use-sheet-${ref.id}`, checked: using.has(ref.id), onchange: () => (on.checked ? using.add(ref.id) : using.delete(ref.id), renderReferences(on.id)) })
+    const takes = h(
+      "div",
+      { class: "m-seg small", role: "radiogroup", "aria-label": `Take from ${name}` },
+      Object.entries(ASPECT).map(([key, label]) => h("button", { type: "button", role: "radio", class: "m-seg-btn", id: `take-sheet-${ref.id}-${key}`, "aria-checked": String(key === aspect), onclick: () => (remember(aspectKey(ref.id), key), renderReferences(`take-sheet-${ref.id}-${key}`)) }, label.split(":")[0])),
+    )
+    const style = referenceIntent && kind === "video" ? styleBriefCard({ id: ref.id, where: "sheet", state: styles.get(ref.id) ?? { status: "none" }, off: styleOff(ref.id), onRead: () => readStyle(ref.id), onCancel: () => styles.get(ref.id)?.job && api("DELETE", `/jobs/${encodeURIComponent(styles.get(ref.id).job)}`).catch(() => {}), onToggle: (trait, yes) => { const off = styleOff(ref.id); yes ? off.delete(trait) : off.add(trait); remember(offKey(ref.id), [...off].join(",")); renderReferences(`style-sheet-${ref.id}-${trait}`) } }) : null
+    const lines = referenceIntent && styles.get(ref.id)?.status === "ready" && aspect === "all" ? null : h("ul", { class: "r-lines" }, ...(found ? linesFor(found, aspect).map((line) => h("li", {}, line)) : [h("li", { class: "note" }, "Measuring…")]))
+    return h(
+      "li",
+      { class: `r-card${using.has(ref.id) ? " on" : ""}` },
+      h("div", { class: "r-top" }, thumb, h("div", { class: "r-text" }, h("h3", { class: "r-name", title: name }, name), h("p", { class: "r-sub" }, `${kind === "music" ? "Music" : kind === "image" ? "Photo" : "Video"} · for ${ASPECT[aspect].split(":")[0].toLowerCase()}`)), h("label", { class: "r-use", for: on.id }, on, h("span", {}, "Use"))),
+      h("div", { class: "m-field" }, h("span", { class: "m-label" }, "Take from it"), takes),
+      lines,
+      style,
+    )
+  }
+  function drawRefSheet() {
+    if (!refSheet?.isOpen) return
+    clear(refCards)
+    const refs = assets.filter((a) => a.kind === "reference")
+    if (!refs.length) refCards.append(h("li", { class: "m-empty" }, h("p", { class: "m-empty-title" }, "No references yet"), h("p", { class: "note small" }, "Pick what you like about something above, then choose the file. Kriya reads it as numbers; the next cut follows them.")))
+    for (const ref of refs) refCards.append(refCard(ref))
+  }
+  function openReferences() {
+    refSheet ??= createSheet({
+      title: "References",
+      lead: "Show Kriya what you like. A reference is measured as numbers only: no picture, sound or words from it go into your video.",
+      className: "refs-sheet",
+      body: h(
+        "div",
+        { class: "r-body" },
+        h("label", { class: "r-consent", for: "ref-consent" }, refConsent, h("span", {}, "I'm allowed to use the files I add here as a style reference.")),
+        refKinds,
+        refSheetPicker,
+        refCopying,
+        h("h3", { class: "r-head" }, "Your references"),
+        refCards,
+      ),
+      foot: h("div", { class: "m-foot-row" }, refSummary.cloneNode(), h("button", { type: "button", class: "btn primary", onclick: () => refSheet.close() }, "Done")),
+    })
+    refConsent.checked = false
+    drawRefKinds()
+    refSheet.open()
+    drawRefSheet()
+    renderReferences()
   }
 
   /* the Media Runtime: speech-to-text needs it; set up here, with progress */
@@ -954,7 +1144,7 @@ async function workspace(id) {
   let pendingPlan = null
   // Which tab of the Kriya panel shows (set once the panel is built; before that, nothing to switch)
   let showTab = () => {}
-  const choicesNow = () => ({ ...briefNow(), ...(makeVoice.value === "clean" ? { cleanVoice: true } : {}) })
+  const choicesNow = () => ({ ...briefNow(), ...(makeVoice.value === "clean" ? { cleanVoice: true } : {}), ...(assemblyOn && appliedStyle ? { style: styleForPlan() } : {}) })
   const wordText = (wid) => index.words.find((w) => w.id === wid)?.text ?? wid
   const clockOf = (n) => `${Math.floor(n / 60)}:${(n % 60).toFixed(1).padStart(4, "0")}`
   let planGenre = null
@@ -1383,14 +1573,17 @@ async function workspace(id) {
     if (drawn) drawing.clear()
     prompt.placeholder = assemblyOn ? "Tell Kriya what to change. Type @ to point at a clip." : "Tell Kriya: \"remove 0:05 to 0:09\", \"change the caption at 0:12 to …\", \"make the start punchier\""
     // Talking about the plan: revise it; asking for a plan: plan
+    const sentWith = attached.splice(0).map((asset) => thumbEl(clipsNow().find((c) => c.asset === asset.id) ?? { thumb: thumbOf(asset) }))
+    drawTray()
+    const withFiles = sentWith.length ? [h("div", { class: "sent-files" }, sentWith)] : []
     if (pendingPlan || planning) {
-      message("you", typed)
+      message("you", typed, ...withFiles)
       history.push({ who: "you", text: typed.slice(0, 400) })
       prompt.value = ""
       return askPlan(text, pendingPlan, pointing)
     }
     const { selection, label } = selectionNow()
-    message("you", drawn ? `${typed}  (on the ${drawn.kind} you drew at ${clock(drawn.at)})` : label ? `${typed}  (${label.replace(/^Selected: /, "on ")})` : typed)
+    message("you", drawn ? `${typed}  (on the ${drawn.kind} you drew at ${clock(drawn.at)})` : label ? `${typed}  (${label.replace(/^Selected: /, "on ")})` : typed, ...withFiles)
     prompt.value = ""
     const thinking = message("kriya", "Thinking about that…")
     try {
@@ -1414,12 +1607,58 @@ async function workspace(id) {
     // Enter sends; Shift+Enter is a new line
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) (event.preventDefault(), send())
   })
+  /* Attachments (editing.assembly): a photo, clip or sound given to the Director in the chat. Each is copied into the
+     project like any file and lands in the message as its @ number, so "show @4 when I say DeepMind" places it */
+  const attached = [] // assets attached since the last send, for the tray and the sent message
+  const tray = assemblyOn ? h("ul", { class: "attach-tray", "aria-label": "Attached", hidden: true }) : null
+  const drawTray = () => {
+    if (!tray) return
+    clear(tray)
+    tray.hidden = !attached.length
+    for (const asset of attached) {
+      const clip = clipsNow().find((c) => c.asset === asset.id)
+      tray.append(h("li", { class: "attach-chip" }, thumbEl(clip ?? { thumb: thumbOf(asset) }), h("span", { class: "badge" }, clip ? `@${clip.number}` : "…"), h("span", { class: "name" }, clip?.name ?? asset.path.split(/[\\/]/).at(-1))))
+    }
+  }
+  async function attach(files) {
+    if (!files.length || !mentionBox) return
+    showTab("chat")
+    say.textContent = `Adding ${files.length === 1 ? files[0].name : `${files.length} files`} for the Director…`
+    const added = await upload(files)
+    for (const asset of added) {
+      attached.push(asset)
+      mentionBox.insert({ asset: asset.id })
+    }
+    drawTray()
+    if (added.length) {
+      prompt.placeholder = "Say where it goes: \"show @4 when I say DeepMind\", \"@4 at the start of @1\", \"@5 as the music\""
+      say.textContent = `Attached as ${added.map((a) => `@${clipsNow().find((c) => c.asset === a.id)?.number ?? "?"}`).join(", ")}. Say where it goes.`
+      prompt.focus()
+    }
+  }
+  const attachPicker = assemblyOn ? h("input", { type: "file", multiple: true, hidden: true, accept: "image/*,video/*,audio/*,.jpg,.jpeg,.png,.webp,.heic,.mov,.mp4,.m4v,.webm,.wav,.mp3,.m4a,.aac,.flac", onchange: () => (attach([...attachPicker.files]), (attachPicker.value = "")) }) : null
+  const attachButton = assemblyOn ? h("button", { type: "button", class: "btn attach", "aria-label": "Attach a photo, clip or sound", title: "Attach a photo, clip or sound for the Director (or drop or paste it here)", onclick: () => attachPicker.click() }, icon(ICONS.attach)) : null
+  if (assemblyOn) {
+    // Files dropped on the box are attached; a clip dragged from the bin stays a mention (mentions.js)
+    prompt.addEventListener("dragover", (event) => event.dataTransfer?.types.includes("Files") && event.preventDefault())
+    prompt.addEventListener("drop", (event) => {
+      if (!event.dataTransfer?.files?.length) return
+      event.preventDefault()
+      attach([...event.dataTransfer.files])
+    })
+    prompt.addEventListener("paste", (event) => {
+      const files = [...(event.clipboardData?.files ?? [])]
+      if (!files.length) return
+      event.preventDefault()
+      attach(files.map((file, i) => (file.name && file.name !== "image.png" ? file : new File([file], `pasted-${Date.now()}-${i}.${(file.type.split("/")[1] ?? "png").replace(/[^a-z0-9]/g, "")}`, { type: file.type }))))
+    })
+  }
   const promptForm = h(
     "form",
     { class: "prompt", onsubmit: (event) => (event.preventDefault(), send()) },
     h("label", { for: "prompt", class: "sr-only" }, "Message Kriya"),
     prompt,
-    h("div", { class: "send" }, h("button", { class: "btn primary", type: "submit" }, "Send"), h("button", { type: "button", class: "btn", title: "Ask the Director for a plan of the whole cut", onclick: () => send({ planning: true }) }, "Plan"), ...(view.dictation ? [holdToTalk()] : [])),
+    h("div", { class: "send" }, ...(attachButton ? [attachButton, attachPicker] : []), h("button", { class: "btn primary", type: "submit" }, "Send"), h("button", { type: "button", class: "btn", title: "Ask the Director for a plan of the whole cut", onclick: () => send({ planning: true }) }, "Plan"), ...(view.dictation ? [holdToTalk()] : [])),
   )
   /* Hold to talk (TP4, §7.4): only when this computer has the recogniser's weights. The recording goes to this
      Studio's own Host and becomes text in the box, which the person reads before sending; no speech service is used */
@@ -1554,10 +1793,89 @@ async function workspace(id) {
     },
     [["", "Template: choose…"], ["reel", "Talking-head reel: karaoke captions, upbeat music"], ["clean", "Clean reel: simple captions, no music"], ["youtube", "YouTube talk: 16:9, warm, calm music"], ["square", "Square post: boxed captions, vivid"], ["cinematic", "Cinematic: 16:9, cool look, no captions"]].map(([value, label]) => h("option", { value }, label)),
   )
+  /* Styles (editing.assembly): a whole Brief under a name. The applied one fills these controls, goes to the Director
+     with every plan (choicesNow) and brings its brand to an approved plan's make; a starred one starts every project */
+  let appliedStyle = null
+  let styleEdited = false
+  const STARTER_NAMES = { reel: "Talking-head reel", clean: "Clean reel", youtube: "YouTube talk", square: "Square post", cinematic: "Cinematic" }
+  const STARTERS = Object.entries(TEMPLATES)
+    .filter(([, t]) => t)
+    .map(([key, t]) => ({ id: `start-${key}`, name: STARTER_NAMES[key], settings: { format: t.format, ...(t.length ? { seconds: Number(t.length) } : {}), captions: t.captions, grade: t.grade, music: t.music, voice: t.voice, angles: !!t.angles, titles: !!t.titles, broll: false, autoColour: true } }))
+  const controlsNow = () => ({
+    format: makeFormat.value,
+    ...(makeLength.value ? { seconds: Number(makeLength.value) } : {}),
+    captions: makeCaptions.value,
+    grade: makeGrade.value,
+    music: makeMusic.value,
+    voice: makeVoice.value,
+    angles: makeAngles.box.checked,
+    broll: makeBroll.box.checked,
+    titles: makeTitles.box.checked,
+    autoColour: makeColour.box.checked,
+    ...(typeKit ? { stylePack: makeStyle.value, type: makeType.value, bar: makeBar.value, ink: makeInk.on.checked ? makeInk.pick.value : "", accent: makeAccent.on.checked ? makeAccent.pick.value : "" } : {}),
+  })
+  const pick = (select, value) => (select.value = [...select.options].some((o) => o.value === value) ? value : "")
+  function setControls(s) {
+    if (s.format) makeFormat.value = s.format
+    const length = Number.isInteger(s.seconds) ? String(s.seconds) : ""
+    if (length && ![...makeLength.options].some((o) => o.value === length)) makeLength.append(h("option", { value: length }, `${length} seconds`))
+    makeLength.value = length
+    pick(makeCaptions, s.captions ?? "")
+    pick(makeGrade, s.grade ?? "")
+    musicChoice = pick(makeMusic, s.music ?? "")
+    makeVoice.value = s.voice === "clean" ? "clean" : ""
+    makeAngles.box.checked = !!s.angles
+    makeBroll.box.checked = !!s.broll
+    makeTitles.box.checked = !!s.titles
+    if (typeof s.autoColour === "boolean") makeColour.box.checked = s.autoColour
+    if (typeKit) {
+      pick(makeStyle, s.stylePack ?? "")
+      pick(makeType, s.type ?? "")
+      pick(makeBar, s.bar ?? "")
+      makeInk.on.checked = !!s.ink
+      if (s.ink) makeInk.pick.value = s.ink
+      makeAccent.on.checked = !!s.accent
+      if (s.accent) makeAccent.pick.value = s.accent
+    }
+    makeTemplate.value = ""
+    lookCards?.mark()
+  }
+  const styleChip = h("div", { class: "style-chip", role: "status" })
+  function drawStyleChip() {
+    clear(styleChip).append(
+      h("span", { class: "style-chip-icon" }, icon(ICONS.star, { size: 15 })),
+      h("span", { class: "style-chip-text" }, appliedStyle ? h("strong", {}, appliedStyle.name) : "No Style in use", appliedStyle && styleEdited ? h("span", { class: "note small" }, " · changed here") : null),
+      h("button", { type: "button", class: "btn small", onclick: () => stylesSheet.open() }, appliedStyle ? "Change…" : "Styles…"),
+    )
+  }
+  function applyStyle(style, { quiet = false } = {}) {
+    appliedStyle = style
+    styleEdited = false
+    if (style) setControls(style.settings)
+    drawStyleChip()
+    if (!quiet && style) say.textContent = `Using the ${style.name} Style.`
+  }
+  const stylesSheet = assemblyOn ? createStylesSheet({ api, now: controlsNow, apply: applyStyle, applied: () => appliedStyle, starters: STARTERS, say: (text) => (say.textContent = text) }) : null
+  const memorySheet = assemblyOn
+    ? createMemorySheet({
+        api,
+        facts: () => ({ assets, parts: partsOf(project), words: index.words }),
+        style: () => (appliedStyle ? { name: `${appliedStyle.name}${styleEdited ? " (changed here)" : ""}`, chips: chipsOf({ ...controlsNow(), genre: appliedStyle.settings.genre ?? "" }, stylesSheet.genres()) } : null),
+        references: () => assets.filter((a) => a.kind === "reference" && using.has(a.id)).map((a) => `${a.path.split(/[\\/]/).at(-1)}, for ${aspectOf(a.id) === "all" ? "everything" : ASPECT[aspectOf(a.id)].split(":")[0].toLowerCase()}`),
+        open: { styles: () => stylesSheet.open(), media: () => openMedia(), references: () => openReferences(), transcript: () => (setMode("edit"), transcriptEl.focus?.()) },
+      })
+    : null
+  const motionSheet = assemblyOn && customOn ? createMotionSheet({ projectId: id, format: () => makeFormat.value || "9:16", words: () => index.words ?? [], change: (ops) => change(ops), reload: () => reload() }) : null
+  const thumbSheet = assemblyOn ? createThumbSheet({ projectId: id, format: () => makeFormat.value || "16:9", duration: () => durationOf(pieces), timeNow: () => monitor.time }) : null
+  const cardsSheet = assemblyOn && view.cards === true ? createCardsSheet({ api, projectId: id, format: () => makeFormat.value || "9:16", words: () => index.words ?? [], project: () => project, change: (ops) => change(ops) }) : null
+  const styleForPlan = () => (appliedStyle ? planStyleOf({ ...controlsNow(), genre: appliedStyle.settings.genre ?? "" }) : null)
   const showRefSummary = () => {
     const inUse = assets.filter((a) => a.kind === "reference" && using.has(a.id))
     const fors = [...new Set(inUse.map((a) => aspectOf(a.id)))].map((a) => (a === "all" ? "everything" : ASPECT[a].split(":")[0].toLowerCase()))
     refSummary.textContent = inUse.length ? `${inUse.length} reference${inUse.length === 1 ? "" : "s"} in use, for ${fors.join(", ")}.` : "No references in use."
+    refSummaryBin.textContent = refSummary.textContent
+    const footLine = refSheet?.el.querySelector(".sheet-foot .note")
+    if (footLine) footLine.textContent = refSummary.textContent
   }
   const briefNow = (extra = {}) => ({
     ...(makeLength.value ? { seconds: Number(makeLength.value) } : {}),
@@ -1581,7 +1899,7 @@ async function workspace(id) {
   async function make(extra, { exact = false, plan = null } = {}) {
     try {
       const refs = briefNow().references
-      const job = await api("POST", `/projects/${id}/make`, { brief: exact ? { ...extra, ...(refs ? { references: refs } : {}), ...styleNow(), ...(makeColour.box.checked ? { autoColour: true } : {}) } : { ...briefNow(extra), ...(assemblyOn && partsOf(project).length ? { assembly: { version: 1, parts: partsOf(project) } } : {}) }, ...(plan ? { plan: { say: plan.say, steps: plan.steps, settings: plan.settings } } : {}) })
+      const job = await api("POST", `/projects/${id}/make`, { brief: exact ? { ...(assemblyOn && appliedStyle ? typeKitNow() : {}), ...extra, ...(refs ? { references: refs } : {}), ...styleNow(), ...(makeColour.box.checked ? { autoColour: true } : {}) } : { ...briefNow(extra), ...(assemblyOn && partsOf(project).length ? { assembly: { version: 1, parts: partsOf(project) } } : {}) }, ...(plan ? { plan: { say: plan.say, steps: plan.steps, settings: plan.settings } } : {}) })
       makeJob = job.id
       jobsNow.set(job.id, job)
       if (liveOn) (buildStrip.reset(), (stripUsed = true), takeEarly())
@@ -1733,7 +2051,7 @@ async function workspace(id) {
   const makePanel = h(
     "div",
     { class: "make" },
-    briefGroup("Start from", h("label", { for: "make-template", class: "sr-only" }, "Template"), makeTemplate),
+    assemblyOn ? briefGroup("Style", styleChip) : briefGroup("Start from", h("label", { for: "make-template", class: "sr-only" }, "Template"), makeTemplate),
     briefGroup("Shape", briefPair(h("div", {}, h("label", { for: "make-format", class: "sr-only" }, "Format"), makeFormat), h("div", {}, h("label", { for: "make-length", class: "sr-only" }, "Length"), makeLength))),
     briefGroup(
       "Look and sound",
@@ -1753,7 +2071,7 @@ async function workspace(id) {
           ),
         ]
       : []),
-    briefGroup("References", refSummary, directRefsEl, h("div", { class: "row tight" }, refPicker, addAspect, h("button", { type: "button", class: "btn", "aria-label": "Add a reference", title: "Add a reference for what's chosen: a video, an image or music", onclick: () => refPicker.click() }, "+ Reference"))),
+    briefGroup("References", refSummary, directRefsEl, assemblyOn ? h("div", { class: "row tight" }, refPicker, h("button", { type: "button", class: "btn refs-open", title: "Add references and choose what each one is for", onclick: () => openReferences() }, icon(ICONS.spark, { size: 16 }), h("span", {}, "References…"))) : h("div", { class: "row tight" }, refPicker, addAspect, h("button", { type: "button", class: "btn", "aria-label": "Add a reference", title: "Add a reference for what's chosen: a video, an image or music", onclick: () => refPicker.click() }, "+ Reference"))),
     ...(directorLoop ? [briefGroup("Openings", openingsEl)] : []),
     h("div", { class: "make-footer" }, ...(liveOn ? [h("div", { class: "make-row" }, makeButton, replayButton)] : [makeButton]), makeStatus),
   )
@@ -1921,6 +2239,19 @@ async function workspace(id) {
   })
   /* The Kriya panel (redesign 2026-11-12): Brief, Chat and Activity as tabs over one docked panel, each scrolling on its
      own, so the brief, a long Plan Card and the list of what was done no longer stack into one long column */
+  if (stylesSheet) {
+    drawStyleChip()
+    // A control changed by hand after a Style was applied: still that Style, as changed here
+    makePanel.addEventListener("change", (event) => appliedStyle && !event.target.closest(".style-chip") && ((styleEdited = true), drawStyleChip()))
+    // The starred Style starts the project; the Brief has no saved state of its own (only an approved plan sets it)
+    stylesSheet
+      .load()
+      .then(({ styles }) => {
+        const first = styles.find((style) => style.isDefault)
+        if (first && !appliedStyle) applyStyle(first, { quiet: true })
+      })
+      .catch(() => {})
+  }
   const briefPanel = h("div", { class: "brief-panel" }, makePanel)
   // Ideas, worded so none reads like a button of its own (Plan, Send, Remove, Make it, Accept)
   const SUGGESTIONS = ["A 30 second reel from this", "Cut the false starts", "A punchier start", "A name strap with my name and role"]
@@ -1935,7 +2266,7 @@ async function workspace(id) {
     "div",
     { class: "chat-panel" },
     h("div", { class: "chat-scroll" }, chatEmpty, chatEl),
-    h("div", { class: "composer" }, chip, mentionThis, mentionBox?.el, promptForm, h("p", { class: "note small hint" }, "Enter sends. Shift+Enter is a new line. Mark a stretch with I and O.")),
+    h("div", { class: "composer" }, chip, mentionThis, mentionBox?.el, tray, promptForm, h("p", { class: "note small hint" }, "Enter sends. Shift+Enter is a new line. Mark a stretch with I and O.")),
   )
   const activityPanel = h("div", { class: "activity-panel" }, h("p", { class: "note small activity-empty" }, "Nothing yet. Changes you accept and the cuts Kriya makes are listed here, newest first."), did)
   const inspector = createTabs(
@@ -1969,16 +2300,72 @@ async function workspace(id) {
     if (inspector.selected() === "chat") unread = 0
     if (inspector.selected() === "activity") seenDone = did.children.length
   })
+  // The Tools dock (step 6): every tool listed with what it does and where it is; off ones say why
+  const reveal = (el) => requestAnimationFrame(() => el?.offsetParent && el.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }))
+  const finishPart = (title) => () => (setMode("finish"), reveal([...finishEl.querySelectorAll("h2"), ...finalEl.querySelectorAll("h2")].find((el) => el.textContent === title)?.parentElement))
+  const ONLY_STANDALONE = "Standalone Mode or your Kriya plan turns it on."
+  const ask = (text) => {
+    if (mode === "finish") setMode("direct") // Finish has no Kriya panel
+    showTab("chat")
+    prompt.value = text
+    prompt.focus()
+    prompt.setSelectionRange(text.length, text.length)
+  }
+  const toolsDock = assemblyOn
+    ? createToolsDock({
+        tools: [
+          { id: "media", group: "bring", name: "Media", what: "Bring files in, say what each is, and place it in the film", where: "Top bar", icon: "layers", words: "import upload files photos videos sounds place order b-roll", open: () => openMedia() },
+          { id: "trim", group: "bring", name: "Trim and mix", what: "Keep a stretch of a clip; set a song's level, fades and dip under speech", where: "Media · The film", icon: "scissors", words: "cut length shorten sound music volume fade duck audio drag reorder", open: () => openMedia(undefined, "film") },
+          { id: "web", group: "bring", name: "Pictures from the web", what: "Find free pictures (with their credit) and add them to the project", where: "Media · From the web", icon: "globe", words: "search images internet download stock", ...(view.webSearch === true ? {} : { off: ONLY_STANDALONE }), open: () => openMedia("web") },
+          { id: "refs", group: "bring", name: "References", what: "A video, song or look to learn from: Kriya measures it and you pick what to use", where: "Left panel", icon: "spark", words: "style inspiration reference example match", open: () => openReferences() },
+          { id: "story", group: "bring", name: "Storyboard", what: "The film's order as cards: drag them, or leave a clip out", where: "Direct mode", icon: "film", words: "order sequence arrange parts", open: () => (setMode("direct"), reveal(storyEl)) },
+          { id: "chat", group: "director", name: "Director chat", what: "Say what you want in your own words, attach pictures, point at files with @", where: "Kriya · Chat", icon: "spark", keys: "/", words: "ask prompt talk ai agent attach", open: () => ask(prompt.value) },
+          { id: "brief", group: "director", name: "Brief", what: "Shape, length, captions, music and look for the next make", where: "Kriya · Brief", icon: "pencil", words: "format aspect duration captions music grade settings make", open: () => showTab("brief") },
+          { id: "styles", group: "director", name: "Styles", what: "Save a whole setup under a name and start every project from it", where: "Top bar", icon: "star", words: "template preset setup brand", open: () => stylesSheet.open() },
+          { id: "memory", group: "director", name: "Memory", what: "What the Director works from: your rules, placements, references, fixes", where: "Top bar", icon: "brain", words: "remember taste rules learned", open: () => memorySheet.open() },
+          { id: "graphics", group: "screen", name: "Graphics", what: "Numbers, facts, charts and titles on screen, timed to a word", where: "Top bar", icon: "type", words: "chart stats figure fact title lower third card finance data", ...(cardsSheet ? {} : { off: ONLY_STANDALONE }), open: () => cardsSheet?.open() },
+          { id: "motion", group: "screen", name: "Motion", what: "Describe an animation; Kriya writes it, checks it and shows it before it's used", where: "Top bar", icon: "wand", words: "animation motion graphics custom ai animate", ...(motionSheet ? {} : { off: `${ONLY_STANDALONE} It needs custom motion.` }), open: () => motionSheet?.open() },
+          { id: "captions", group: "screen", name: "Captions", what: "Pick a caption look; fix a misheard word in the transcript and the captions follow", where: "Kriya · Brief", icon: "type", words: "subtitles text words transcript", open: () => (showTab("brief"), makeCaptions.focus()) },
+          { id: "transcript", group: "screen", name: "Transcript", what: "Every word said: select words to cut them, or fix what was misheard", where: "Direct and Edit", icon: "pencil", words: "words text edit typo correct speech", open: () => (mode === "finish" && setMode("edit"), reveal(transcriptEl)) },
+          { id: "timeline", group: "picture", name: "Timeline", what: "The cut clip by clip: split, remove, select a clip to grade it", where: "Edit mode", icon: "film", keys: "2", words: "clips cut split edit tracks", open: () => (setMode("edit"), reveal(timelineEl)) },
+          { id: "colour", group: "picture", name: "Colour", what: "Grade the selected clip by hand, or measure it with Auto colour", where: "Edit mode · select a clip", icon: "palette", words: "color grade look lut exposure", open: () => (setMode("edit"), reveal(timelineEl), (say.textContent = "Select a clip on the timeline to grade it.")) },
+          { id: "keys", group: "picture", name: "Keyboard shortcuts", what: "Every key the Studio answers", where: "Monitor", icon: "type", keys: "?", words: "keys hotkeys", ...(shortcuts ? {} : { off: "it comes with the live preview." }), open: () => shortcuts?.open() },
+          { id: "thumbnail", group: "finish", name: "Thumbnail", what: "Pick a frame of the cut, add a headline and save it for YouTube", where: "Top bar", icon: "photo", words: "cover poster youtube image frame", open: () => thumbSheet.open() },
+          { id: "export", group: "finish", name: "Export", what: "Render the film to a file", where: "Finish mode", icon: "upload", keys: "3", words: "render save mp4 deliver download", open: finishPart("Export") },
+          { id: "final", group: "finish", name: "Final cut", what: "The last made film, to watch before you export", where: "Finish mode", icon: "play", words: "watch result output", open: finishPart("Final cut") },
+          { id: "scopes", group: "finish", name: "Scopes", what: "Brightness of the picture as a histogram and a waveform", where: "Finish mode", icon: "layers", words: "histogram waveform exposure levels", open: finishPart("Scopes") },
+          { id: "handoff", group: "finish", name: "Handoff", what: "Write the cut for another editor: OTIO, FCPXML, EDL, SRT", where: "Finish mode", icon: "link", words: "premiere resolve final cut xml export subtitles", open: finishPart("Handoff") },
+        ],
+        examples: ["A 30 second reel from this", "Cut the false starts", "A punchier start", "Put the song under everything"],
+        ask,
+        recent: () => (remember("kriya-tools-recent") ?? "").split(",").filter(Boolean),
+        remember: (ids) => remember("kriya-tools-recent", ids.join(",")),
+      })
+    : null
   const root = h(
     "div",
     { class: "workspace" },
-    topBar(h("span", { class: "project-name" }, project.name), modeButtons),
+    topBar(h("span", { class: "project-name" }, project.name), ...(assemblyOn
+        ? [
+            h(
+              "div",
+              { class: "bar-tools", role: "group", "aria-label": "Studio tools" },
+              h("button", { type: "button", class: "btn bar-media bar-tools-all", title: `Every tool, with search (${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl+K"})`, "aria-keyshortcuts": "Meta+K Control+K", onclick: () => toolsDock.open() }, icon(ICONS.grid, { size: 17 }), h("span", {}, "Tools")),
+              h("button", { type: "button", class: "btn bar-media", title: "Bring files in and place them in the film", onclick: () => openMedia() }, icon(ICONS.layers, { size: 17 }), h("span", {}, "Media")),
+              cardsSheet ? h("button", { type: "button", class: "btn bar-media", title: "Numbers, facts, charts and titles on screen", onclick: () => cardsSheet.open() }, icon(ICONS.type, { size: 17 }), h("span", {}, "Graphics")) : null,
+              motionSheet ? h("button", { type: "button", class: "btn bar-media", title: "Describe a custom animation; Kriya writes and checks it", onclick: () => motionSheet.open() }, icon(ICONS.wand, { size: 17 }), h("span", {}, "Motion")) : null,
+              thumbSheet ? h("button", { type: "button", class: "btn bar-media", title: "Make the film's thumbnail from a frame of the cut", onclick: () => thumbSheet.open() }, icon(ICONS.photo, { size: 17 }), h("span", {}, "Thumbnail")) : null,
+              h("button", { type: "button", class: "btn bar-media", title: "Save and apply a whole setup", onclick: () => stylesSheet.open() }, icon(ICONS.star, { size: 17 }), h("span", {}, "Styles")),
+              h("button", { type: "button", class: "btn bar-media", title: "What the Director remembers", onclick: () => memorySheet.open() }, icon(ICONS.brain, { size: 17 }), h("span", {}, "Memory")),
+            ),
+          ]
+        : []), modeButtons),
     // Above every mode: setup and its progress shouldn't depend on which panel is showing
     h("div", { class: "banner" }, say, h("div", { class: "director-row" }, modelLine, directorPick.el), setupBox),
     h(
       "div",
       { class: "grid" },
-      h("div", { class: "area-bin" }, binPanel, h("section", { class: "panel refs", "aria-label": "Style references" }, h("h2", {}, "References"), referencesEl, addAspectBin, h("button", { type: "button", class: "btn wide", onclick: () => refPicker.click() }, "Add a reference…"))),
+      h("div", { class: "area-bin" }, binPanel, assemblyOn ? h("section", { class: "panel refs", "aria-label": "Style references" }, h("h2", {}, "References"), refSummaryBin, h("button", { type: "button", class: "btn wide refs-open", onclick: () => openReferences() }, icon(ICONS.spark, { size: 16 }), h("span", {}, "References…"))) : h("section", { class: "panel refs", "aria-label": "Style references" }, h("h2", {}, "References"), referencesEl, addAspectBin, h("button", { type: "button", class: "btn wide", onclick: () => refPicker.click() }, "Add a reference…"))),
       h(
         "section",
         { class: "area-monitor panel", "aria-label": "Monitor" },
@@ -1995,7 +2382,17 @@ async function workspace(id) {
         ...(drawing ? [drawing.tools] : []),
       ),
       h("aside", { class: "area-kriya panel inspector", "aria-label": "Kriya" }, sideHandle, inspector.strip, briefPanel, chatPanel, activityPanel),
-      h("section", { class: "area-transcript panel", "aria-label": "Transcript" }, h("h2", {}, "Transcript"), h("p", { class: "note small hint" }, "Click a word to jump there. Double-click (or F2) to fix a misheard word."), transcriptEl),
+      h(
+        "section",
+        { class: "area-transcript panel", "aria-label": "Transcript" },
+        ...(assemblyOn
+          ? [
+              h("div", { class: "transcript-head" }, h("h2", {}, "Transcript"), h("button", { type: "button", class: "btn small fix-words", title: "Correct the selected words (F2); the captions follow", onclick: () => transcript.editSelection() || (say.textContent = "Select the words to fix first: click one, or Shift+click to the end of a run.") }, icon(ICONS.pencil, { size: 15 }), h("span", {}, "Fix words"))),
+              h("p", { class: "note small hint" }, "Click a word to jump there. Shift+click selects a run; F2 or Fix words corrects it, and the captions follow."),
+            ]
+          : [h("h2", {}, "Transcript"), h("p", { class: "note small hint" }, "Click a word to jump there. Double-click (or F2) to fix a misheard word.")]),
+        transcriptEl,
+      ),
       storyEl,
       h("div", { class: "area-strip" }, stripEl),
       h("section", { class: "area-timeline panel", "aria-label": "Timeline" }, colour.el, timelineEl),
@@ -2012,6 +2409,7 @@ async function workspace(id) {
   sideHandle.setAttribute("aria-valuenow", String(Math.round(sideNow())))
 
   window.onkeydown = (event) => {
+    if (toolsDock && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") return (event.preventDefault(), toolsDock.isOpen || toolsDock.open())
     const typing = event.target.closest?.("input, select, textarea")
     if (typing && event.key !== "Escape") return
     if (event.key === "Escape") {

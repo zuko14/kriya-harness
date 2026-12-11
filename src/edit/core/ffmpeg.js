@@ -340,6 +340,10 @@ export const peakArgs = ({ source, rate }) => ["-nostdin", "-hide_banner", "-pro
 /** One sprite sheet of thumbnails, `every` seconds apart. */
 export const thumbArgs = ({ source, output, every, columns, rows }) => ["-nostdin", "-hide_banner", "-protocol_whitelist", "file,pipe", "-i", absolute(source), "-vf", `fps=1/${every},scale=160:-2,tile=${columns}x${rows}`, "-frames:v", "1", "-y", output]
 
+/** One frame of a take at full size for a thumbnail, its long side at most 1920; a still picture is read whole.
+ * shortcut: HDR footage isn't tone-mapped here, so its frame looks flat; map it as proxyArgs does if people use HDR. */
+export const stillArgs = ({ source, output, seconds }) => ["-nostdin", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file,pipe", ...(seconds > 0 ? ["-ss", seconds.toFixed(3)] : []), "-i", absolute(source), "-frames:v", "1", "-vf", "scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease", "-q:v", "2", "-y", output]
+
 /** Joins segments by stream copy and muxes the one audio track. `list` is a concat file Kriya wrote. */
 export const joinArgs = ({ list, audio, output }) => ["-nostdin", "-hide_banner", "-protocol_whitelist", "file,pipe", "-f", "concat", "-safe", "1", "-i", absolute(list), "-protocol_whitelist", "file,pipe", "-i", absolute(audio), "-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart", "-y", output]
 

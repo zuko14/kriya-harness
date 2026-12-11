@@ -4,7 +4,7 @@
 
 import { anchorSource, openIndex, wordAfter, wordAt, wordBefore } from "./anchors.js"
 import { mapBox } from "./faces.js"
-import { isSceneBlock, REGIONS, safeZoneFor, sceneFrame, solveLayout } from "./layout.js"
+import { isSceneBlock, REGIONS, regionSize, safeZoneFor, sceneFrame, solveLayout } from "./layout.js"
 import { flicksToFrames, frameAtTimestamp, framesToFlicks, scaleFlicks, snapToFrame } from "./time.js"
 
 const ms = (n) => n * 705_600
@@ -431,7 +431,8 @@ function layOut(s) {
       if (region.region === "point" && v.mark) return { id: item.clip, at: item.at, end: item.end, w: 0, h: 0, region: "point", fixed: markPixels(v.mark, { width, height }), faces: [] }
       const point = region.region === "point" ? (v.point ?? (faces[0] ? { x: Math.round(faces[0].x + faces[0].w / 2), y: Math.round(faces[0].y + faces[0].h / 2) } : undefined)) : undefined
       const across = region.region === "corner" ? width : width - (safe.left ?? 0) - (safe.right ?? 0)
-      return { id: item.clip, at: item.at, end: item.end, w: Math.floor(across * region.w), h: Math.floor(height * region.h), region: region.region, ...(point ? { point } : {}), ...(v.corner ? { corner: v.corner } : {}), faces: region.region === "point" ? [] : faces }
+      const size = regionSize(region, { width, height })
+      return { id: item.clip, at: item.at, end: item.end, w: Math.floor(across * size.w), h: Math.floor(height * size.h), region: region.region, ...(point ? { point } : {}), ...(v.corner ? { corner: v.corner } : {}), ...(v.side ? { side: v.side } : {}), faces: region.region === "point" ? [] : faces }
     }
     return { id: item.clip, at: item.at, end: item.end, w, h, faces, ...(item.placement ? { fixed: item.placement } : covered ? { fixed: frame.row } : {}), ...(captionPrefer !== undefined && captionIds.has(item.clip) ? { prefer: captionPrefer } : {}) }
   })

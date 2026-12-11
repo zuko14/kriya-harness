@@ -542,7 +542,7 @@ export function withIds(parts) {
   }
   const ids = new Map(parts.map((part) => [part, part.id ?? fresh()]))
   return parts.map((part) => {
-    const { id: _id, at, fit, why, from, to, ...rest } = part
+    const { id: _id, at, fit, why, from, to, mix, ...rest } = part
     return {
       id: ids.get(part),
       asset: rest.asset,
@@ -551,6 +551,7 @@ export function withIds(parts) {
       use: rest.use,
       ...(at ? { at: { ...at, part: typeof at.part === "string" ? at.part : ids.get(at.part) } } : {}),
       ...(fit ? { fit } : {}),
+      ...(mix && rest.use === "sound" ? { mix } : {}),
       ...(why ? { why } : {}),
     }
   })
@@ -562,7 +563,7 @@ export function essence(list = []) {
   const rank = (part) => (SPINE.includes(part.use) ? 0 : part.use === "over" ? 1 : 2)
   const parts = [...list].sort((a, b) => rank(a) - rank(b))
   const at = new Map(parts.map((part, i) => [part.id, i]))
-  return parts.map((part) => ({ asset: part.asset, from: part.from ?? null, to: part.to ?? null, use: part.use, at: part.at ? { ...part.at, part: at.get(part.at.part) } : null, fit: part.fit ?? "auto" }))
+  return parts.map((part) => ({ asset: part.asset, from: part.from ?? null, to: part.to ?? null, use: part.use, at: part.at ? { ...part.at, part: at.get(part.at.part) } : null, fit: part.fit ?? "auto", mix: part.mix ?? null }))
 }
 export const sameAssembly = (a, b) => JSON.stringify(essence(a?.parts ?? a)) === JSON.stringify(essence(b?.parts ?? b))
 

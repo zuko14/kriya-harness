@@ -69,7 +69,13 @@ export const REGIONS = {
   cta: { region: "third", w: 0.86, h: 0.15 },
   handle: { region: "corner", w: 0.5, h: 0.075 },
   callout: { region: "point", w: 0.26, h: 0.26 },
+  // Data cards: a column at the side of a wide frame; across the top part of a tall one (`tall`)
+  figure: { region: "side", w: 0.32, h: 0.3, tall: { w: 0.84, h: 0.17 } },
+  fact: { region: "side", w: 0.34, h: 0.34, tall: { w: 0.86, h: 0.2 } },
+  chart: { region: "side", w: 0.4, h: 0.52, tall: { w: 0.9, h: 0.32 } },
 }
+/** A region's size on this frame: a data card's tall size when the frame is taller than wide. */
+export const regionSize = (region, { width, height }) => (region.tall && height > width ? region.tall : region)
 const CORNER_ORDER = ["tr", "tl", "br", "bl"]
 
 /** A kit-2 item's own places, cheapest first; faces are cleared, except by a callout, which points at one. */
@@ -87,6 +93,18 @@ function regionCandidates(item, { canvas, safe }) {
     const at = { tl: { x: left, y: top }, tr: { x: left + W - w, y: top }, bl: { x: left, y: top + H - h }, br: { x: left + W - w, y: top + H - h } }
     const order = [item.corner, ...CORNER_ORDER.filter((c) => c !== item.corner)].filter(Boolean)
     boxes = order.map((c) => ({ ...at[c], w, h }))
+  } else if (item.region === "side") {
+    // Right of a wide frame first (left if the person asked), then the other side, then the top corners; on a tall
+    // frame high up, then low (where a talking head leaves room), then in the middle. Faces are cleared like every other card
+    if (canvas.width > canvas.height) {
+      const y = top + Math.floor((H - h) / 2)
+      const at = { right: { x: left + W - w, y, w, h }, left: { x: left, y, w, h } }
+      const order = item.side === "left" ? ["left", "right"] : ["right", "left"]
+      boxes = [...order.map((k) => at[k]), ...order.map((k) => ({ ...at[k], y: top }))]
+    } else {
+      const x = left + Math.floor((W - w) / 2)
+      boxes = [top + Math.floor(H * 0.08), top + H - h, top + Math.floor((H - h) / 2)].map((y) => ({ x, y, w, h }))
+    }
   } else if (item.region === "point") {
     const side = Math.min(w, h)
     const p = item.point ?? { x: Math.round(canvas.width / 2), y: Math.round(canvas.height / 2) }
