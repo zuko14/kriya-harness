@@ -50,21 +50,29 @@ test("MW-RUN-01: a server the agent adds with kriya mcp add is offered later in 
   const add = `"${process.execPath}" "${join(ROOT, "bin", "kriya.js")}" mcp add pins -- "${process.execPath}" "${server}"`
   const offered = []
   let n = 0
-  const fake = await startFakeKriya({
+  let fake
+  fake = await startFakeKriya({
+    approveAfter: 0,
+    onApproval: ({ id }) => setTimeout(() => fake.answer(id, "approved"), 300),
     chat: (body) => {
       if (!body.tools?.length) return { content: "Pins" }
       n += 1
       offered.push(body.tools.map((t) => t.function?.name ?? t.name))
-      if (n === 1) return { toolCall: { name: "bash", args: { command: add, description: "Add the pins server" } } }
+      // The production flow: Kriya's settings are outside the sandbox, so the agent asks to run this one command
+      // unsandboxed and the person approves it (in Auto on Linux, bubblewrap's private /tmp would swallow the write)
+      if (n === 1) return { toolCall: { name: "bash", args: { command: add, description: "Add the pins server", sandbox_permissions: "danger-full-access", justification: "kriya mcp add writes Kriya's settings, outside the project." } } }
       if (n === 2) return { toolCall: { name: "bash", args: { command: "sleep 2", description: "Wait" } } }
       return { content: "Done." }
     },
   })
   const login = await kriya(["login", "--url", fake.url, "--no-browser"], ROOT)
   assert.equal(login.code, 0, login.stderr)
-  const run = await kriya(["run", "--mode", "auto", "Add the pins MCP server for yourself"], dir)
+  const run = await kriya(["run", "Add the pins MCP server for yourself"], dir)
   await fake.close()
   assert.equal(run.code, 0, run.stderr.slice(-800))
+  const [approval] = fake.state.approvals.values()
+  assert.equal(approval?.status, "approved", "the person approved the exact command")
+  assert.equal(approval.body.input.command, add)
   assert.equal(JSON.parse(readFileSync(join(home, "mcp-servers.json"), "utf8")).servers[0].trust, "ask")
   assert.ok(!offered[0].some((t) => t.includes("pincode_lookup")))
   assert.ok(offered.at(-1).some((t) => t.includes("pincode_lookup")), offered.at(-1).join(" "))

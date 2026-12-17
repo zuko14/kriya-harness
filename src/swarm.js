@@ -1,6 +1,6 @@
 import { execFile, spawn as spawnProcess } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path"
 
 import { kriyaHome, PACKAGE_ROOT } from "./paths.js"
@@ -22,6 +22,13 @@ export class SwarmError extends Error {}
 
 // One model on this computer serves one part at a time: parallel parts only share it and each part's clock
 // runs while it waits (2026-12-16, 9B local model: two parts both hit the 20-minute cap with no change)
+const lstatOrNull = (path) => {
+  try {
+    return lstatSync(path)
+  } catch {
+    return null
+  }
+}
 export const concurrency = (env = process.env, local = false) => {
   const n = Number(env.KRIYA_SWARM_CONCURRENCY ?? (local ? 1 : 3))
   return Number.isInteger(n) && n >= 1 && n <= MAX_PARTS ? n : 3
@@ -172,7 +179,10 @@ export async function runSwarm({ root, parts: input, run = runChild, signal, hom
       const tree = trees[i]
       const link = join(tree, "node_modules")
       const child = await run({ cwd: tree, prompt: partPrompt(part), signal, env })
-      if (existsSync(link)) rmSync(link, { force: true })
+      // Linux's rmSync refuses a link to a directory; a part that installed its own copy has it removed
+      const kind = lstatOrNull(link)
+      if (kind?.isSymbolicLink()) unlinkSync(link)
+      else if (kind?.isDirectory()) rmSync(link, { recursive: true, force: true })
       await git(tree, ["add", "-A"])
       const changed = (await git(tree, ["diff", "--cached", "--name-only", base])).split("\n").filter(Boolean)
       const outside = changed.filter((f) => !part.paths.some((p) => within(f, p)))

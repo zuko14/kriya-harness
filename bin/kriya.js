@@ -528,6 +528,11 @@ async function main(argv) {
           say(error.message)
           return 1
         }
+        // A sandboxed agent shell can't write Kriya's settings: say how the person lets it, not a stack trace
+        if (["EPERM", "EACCES", "EROFS"].includes(error?.code)) {
+          say(agentShell ? `Kriya's settings are outside this sandbox. Run the same command again with sandbox_permissions "danger-full-access" and a justification; the person approves it.` : `Can't write Kriya's settings (${error.code}).`)
+          return 1
+        }
         throw error
       }
       const servers = readServers()

@@ -173,7 +173,7 @@ export const isSetup = (request) => {
 
 const CLI = `"${process.execPath}" "${join(PACKAGE_ROOT, "bin", "kriya.js")}"`
 export const SETUP_BRIEF = [
-  "Setting up Kriya Harness itself: add an MCP server with `kriya mcp add playwright`, `kriya mcp add <name> -- <program> [args…]` or `kriya mcp add <name> --url https://…`, and skills with `kriya skills link <folder>`, in the shell (the person approves the command).",
+  "Setting up Kriya Harness itself: add an MCP server with `kriya mcp add playwright`, `kriya mcp add <name> -- <program> [args…]` or `kriya mcp add <name> --url https://…`, and skills with `kriya skills link <folder>`, in the shell. These write Kriya's own settings outside the project, so run each with sandbox_permissions `danger-full-access` and a one-line justification: the person approves that exact command.",
   "A new server's tools join on your next step; `kriya mcp` and `kriya skills` show what's there.",
   `If \`kriya\` isn't found, run ${CLI} in its place.`,
   "Keys and trust are the person's: never ask for, read or type a key.",
