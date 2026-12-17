@@ -6,6 +6,7 @@
 // KRIYA_LEAN=off: every agent as before.
 
 import { LOCAL_WORKER } from "./local-model.js"
+import { workModesOn, workOf } from "./work.js"
 
 // The tools a lean agent keeps, when this session has them; the rest are hidden, not removed
 export const LEAN_TOOLS = Object.freeze([
@@ -28,7 +29,8 @@ export const isLocalModel = (model) => model === LOCAL_WORKER || model === "loca
  */
 export function leanAgent(agent, env = process.env) {
   const mode = env.KRIYA_LEAN
-  if (mode === "on") return true
+  // The person chose /lean (src/work.js): this session works lean whatever the model
+  if (mode === "on" || (workModesOn(env) && workOf(agent) === "lean")) return true
   if (mode === "off") return false
   return isLocalModel(agent?.options?.model ?? env.KRIYA_START_TIER)
 }

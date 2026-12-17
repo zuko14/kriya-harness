@@ -6,6 +6,7 @@
 // A choice the person made always wins.
 
 import { classify } from "./intent.js"
+import { workEffort } from "./work.js"
 
 export const LEVELS = Object.freeze(["low", "medium", "high", "xhigh"])
 export const DEFAULT_EFFORT = "medium"
@@ -94,7 +95,8 @@ export function autoEffort(env = process.env) {
     } catch {
       return config
     }
-    return { ...config, reasoningEffort: effortFor(said.get(String(agent.id))) }
+    // A work mode (src/work.js) sets the turn's effort; else one from the request
+    return { ...config, reasoningEffort: workEffort(agent, env) ?? effortFor(said.get(String(agent.id))) }
   }
 }
 

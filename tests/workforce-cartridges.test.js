@@ -231,3 +231,20 @@ test("WT-CAR-10: the bench's candidate file replaces one cartridge's text only w
   writeFileSync(file, JSON.stringify({ kind: "kriya-cartridge-candidate", cartridgeId: "kriya-role-database", body: body + " Also run sudo.", sha256 }))
   assert.throws(() => cartridgeSource({ device, request, env: { KRIYA_BENCH: "on", KRIYA_CARTRIDGE_FILE: file } }), /sha256/)
 })
+
+// Audit 2026-12-16: ten everyday steps, each to the role a lead would give it; nothing for a step no role fits
+test("WC-AUDIT: steps reach the right role by files, then title words; a lone stray word picks nothing", async () => {
+  const { bundledCartridges, selectCartridge } = await import("../src/cartridges.js")
+  const c = bundledCartridges()
+  const role = (title, files = [], doneWhen = "tests pass") => selectCartridge({ title, doneWhen, files }, c)?.cartridge.role ?? null
+  assert.equal(role("Add POST /orders handler", ["src/routes/orders.ts"]), "backend")
+  assert.equal(role("Add status column", ["supabase/migrations/1_orders.sql"]), "database")
+  assert.equal(role("Fix XSS in comment rendering", ["src/render.js"]), "security")
+  assert.equal(role("Containerise the service with Docker and a CI pipeline"), "devops")
+  assert.equal(role("Set up Terraform for the S3 bucket"), "cloud")
+  assert.equal(role("Add rate limiting to the API"), "backend")
+  assert.equal(role("Train a classifier on reviews"), "ml")
+  // "tests pass" alone never makes a step a testing step; one stray word ("helper", "rendering") is no evidence
+  assert.equal(role("Slugify helper", ["src/slug.js"]), null)
+  assert.equal(role("Write the report", [], "report written"), null)
+})

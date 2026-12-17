@@ -71,6 +71,54 @@ select.kh-dv-input { padding-right: 6px; }
 .kh-dv-error { padding: 12px 14px; color: var(--dsw-alias-state-error-primary); }
 .kh-dv-empty { padding: 14px; color: var(--dsw-alias-label-tertiary); line-height: 1.5; }
 @media (pointer: coarse) { .kh-dv-btn, .kh-dv-input { min-height: 44px; } }
+/* The deck: one card per area, its state at a glance; the controls open in a dialog */
+.kh-dv-deck { display: grid; gap: 8px; padding: 8px 12px 4px; }
+.kh-dv-card { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1, transparent); color: inherit; font: inherit; text-align: left; cursor: pointer; transition: border-color .15s, background .15s, transform .15s; }
+.kh-dv-card:hover { border-color: color-mix(in srgb, var(--dsw-alias-link) 45%, var(--dsw-alias-border-l2)); background: var(--dsw-alias-interactive-bg-hover); }
+.kh-dv-card:active { transform: scale(.995); }
+.kh-dv-card:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
+.kh-dv-glyph { flex: none; width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; color: var(--dsw-alias-link); background: color-mix(in srgb, var(--dsw-alias-link) 12%, transparent); }
+.kh-dv-card-t { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.kh-dv-card-t > b { font-size: 13px; font-weight: 600; }
+.kh-dv-card-s { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--dsw-alias-label-tertiary); }
+.kh-dv-card-s > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kh-dv-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); }
+.kh-dv-dot.ok { background: var(--dsw-alias-state-success-primary); }
+.kh-dv-dot.bad { background: var(--dsw-alias-state-error-primary); }
+.kh-dv-dot.wait { background: var(--dsw-alias-link); }
+.kh-dv-chev { flex: none; color: var(--dsw-alias-label-tertiary); }
+.kh-dv-dlg { width: min(640px, calc(100vw - 24px)); max-width: none; max-height: min(760px, calc(100dvh - 48px)); padding: 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 20px; background: var(--dsw-alias-bg-overlay, var(--dsw-alias-bg-layer-1, Canvas)); color: var(--dsw-alias-label-primary); box-shadow: 0 24px 64px rgba(0,0,0,.35), 0 2px 8px rgba(0,0,0,.12); font-size: 13px; overflow: hidden; }
+.kh-dv-dlg[open] { display: flex; flex-direction: column; animation: kh-dv-in .18s ease-out; }
+.kh-dv-dlg::backdrop { background: rgba(8,10,14,.48); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+@keyframes kh-dv-in { from { opacity: 0; transform: translateY(8px) scale(.985); } }
+.kh-dv-dlg-h { display: flex; align-items: flex-start; gap: 12px; padding: 18px 18px 12px 20px; border-bottom: 1px solid var(--dsw-alias-border-l2); }
+.kh-dv-dlg-h > div { flex: 1; min-width: 0; }
+.kh-dv-dlg-h h2 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
+.kh-dv-dlg-h p { margin: 4px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--dsw-alias-label-tertiary); }
+.kh-dv-close { flex: none; width: 44px; height: 44px; margin: -8px -8px 0 0; border: 0; border-radius: 12px; background: transparent; color: inherit; cursor: pointer; display: grid; place-items: center; }
+.kh-dv-close:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.kh-dv-close:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
+.kh-dv-dlg-b { flex: 1; min-height: 0; overflow: auto; padding: 14px 20px 20px; overscroll-behavior: contain; }
+.kh-dv-dlg .kh-dv-sec { padding: 0; border: 0; }
+.kh-dv-dlg .kh-dv-h { justify-content: flex-end; margin: 0; min-height: 0; }
+.kh-dv-dlg .kh-dv-htext { display: none; }
+.kh-dv-dlg .kh-dv-confirm { position: static; margin: 0 0 12px; }
+.kh-dv-tabs { display: flex; gap: 4px; margin: 0 20px; padding: 4px; border-radius: 12px; background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-border-l2)); }
+.kh-dv-tabs-wrap { padding: 12px 0 0; }
+.kh-dv-tab { flex: 1; min-height: 36px; border: 0; border-radius: 9px; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.kh-dv-tab[aria-selected="true"] { background: var(--dsw-alias-bg-layer-2, Canvas); color: var(--dsw-alias-label-primary); box-shadow: 0 1px 3px rgba(0,0,0,.14); }
+.kh-dv-tab:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 1px; }
+.kh-dv-prov { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 8px 12px; margin-bottom: 8px; border-radius: 14px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1, transparent); flex-wrap: wrap; }
+.kh-dv-add { display: flex; gap: 8px; flex-wrap: wrap; }
+.kh-dv-add > select { flex: 1 1 14em; }
+@media (pointer: coarse) { .kh-dv-tab { min-height: 44px; } }
+/* A phone: the dialog is a sheet from the bottom */
+@media (max-width: 520px) {
+  .kh-dv-dlg { width: 100vw; max-height: calc(100dvh - 32px); margin: auto 0 0; border-radius: 20px 20px 0 0; border-bottom: 0; }
+  .kh-dv-dlg-b { padding: 12px 16px 20px; }
+  .kh-dv-tabs { margin: 0 16px; }
+}
+@media (prefers-reduced-motion: reduce) { .kh-dv-dlg[open] { animation: none; } .kh-dv-card { transition: none; } }
 `
 
     function installStyles() {
@@ -87,9 +135,56 @@ select.kh-dv-input { padding-right: 6px; }
       tab: ["M8 9l-4 3 4 3", "M16 9l4 3-4 3", "M13.5 5l-3 14"],
       refresh: ["M20 11a8 8 0 1 0-2.3 5.7", "M20 4v7h-7"],
       copy: ["M9 9h10v10H9z", "M5 15V5h10"],
+      close: ["M6 6l12 12", "M18 6L6 18"],
+      chevron: ["M9 6l6 6-6 6"],
+      key: ["M12 15a4 4 0 1 1-8 0 4 4 0 0 1 8 0z", "M10.8 12.2L20 3", "M16.5 6.5l2.5 2.5", "M14 9l2 2"],
+      layers: ["M12 3l9 5-9 5-9-5 9-5z", "M3 13l9 5 9-5"],
+      chip: ["M7 7h10v10H7z", "M10 3v4", "M14 3v4", "M10 17v4", "M14 17v4", "M3 10h4", "M3 14h4", "M17 10h4", "M17 14h4"],
+      branch: ["M6 3v12", "M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z", "M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z", "M18 9a9 9 0 0 1-9 9"],
+      plug: ["M9 2v6", "M15 2v6", "M6 8h12v4a6 6 0 0 1-12 0z", "M12 18v4"],
+      server: ["M4 4h16v6H4z", "M4 14h16v6H4z", "M8 7h.01", "M8 17h.01"],
+      pulse: ["M3 12h4l3-8 4 16 3-8h4"],
     }
 
-    const Section = (title, children, action) => h("section", { className: "kh-dv-sec", "aria-label": title }, h("h3", { className: "kh-dv-h" }, title, action), children)
+    // In a dialog the section's own title is hidden (the dialog's header names it); its action stays
+    const Section = (title, children, action) => h("section", { className: "kh-dv-sec", "aria-label": title }, h("h3", { className: "kh-dv-h" }, h("span", { className: "kh-dv-htext" }, title), action), children)
+
+    /** A modal dialog in the top layer (native: Esc, focus trap, inert page); a click on the backdrop closes it */
+    function Dialog({ title, subtitle, onClose, top, tabs, children }) {
+      const ref = React.useRef(null)
+      useEffect(() => {
+        const d = ref.current
+        if (d && !d.open) d.showModal()
+        return () => d?.open && d.close()
+      }, [])
+      return h(
+        "dialog",
+        { ref, className: "kh-dv-dlg", "aria-labelledby": "kh-dv-dlg-t", onCancel: (e) => (e.preventDefault(), onClose()), onClick: (e) => e.target === ref.current && onClose() },
+        h("header", { className: "kh-dv-dlg-h" }, h("div", null, h("h2", { id: "kh-dv-dlg-t" }, title), subtitle && h("p", null, subtitle)), h("button", { type: "button", className: "kh-dv-close", "aria-label": "Close", onClick: onClose }, icon(ICON.close, 18))),
+        tabs && h("div", { className: "kh-dv-tabs-wrap" }, tabs),
+        h("div", { className: "kh-dv-dlg-b" }, top, children)
+      )
+    }
+
+    /** One card of the deck: what the area is, its state in a line, and a dialog behind it */
+    function Card({ title, glyph, summary, tone, onOpen }) {
+      return h(
+        "button",
+        { type: "button", className: "kh-dv-card", onClick: onOpen, "aria-haspopup": "dialog" },
+        h("span", { className: "kh-dv-glyph" }, icon(glyph, 18)),
+        h("span", { className: "kh-dv-card-t" }, h("b", null, title), h("span", { className: "kh-dv-card-s" }, h("span", null, summary), tone !== undefined && h("i", { className: `kh-dv-dot${tone ? ` ${tone}` : ""}`, "aria-hidden": true }))),
+        h("span", { className: "kh-dv-chev" }, icon(ICON.chevron))
+      )
+    }
+
+    /** Tabs as a segmented control */
+    function Tabs({ label, tabs, value, onChange }) {
+      return h(
+        "div",
+        { className: "kh-dv-tabs", role: "tablist", "aria-label": label },
+        ...tabs.map(([id, text]) => h("button", { key: id, type: "button", role: "tab", className: "kh-dv-tab", "aria-selected": value === id, onClick: () => onChange(id) }, text))
+      )
+    }
     const Pill = (text, tone) => h("span", { className: `kh-dv-pill${tone ? ` ${tone}` : ""}` }, text)
 
     function Copy({ text, label }) {
@@ -293,15 +388,14 @@ select.kh-dv-input { padding-right: 6px; }
     function GetStarted({ mode, own }) {
       if (!mode?.standalone) return null
       const ready = (own?.models?.length ?? 0) > 0 || Boolean(mode.localModel)
+      // Ready: one line (the cards below say which models); not ready: the three ways to a model
+      if (ready) return h("p", { className: "kh-dv-note", style: { margin: "6px 14px 2px" } }, `Standalone Mode · ${WHY[mode.reason] ?? WHY.signed_out} Everything runs on this computer: pick a model, or Orchestration, in the model picker.`)
       const rows = [h("p", { key: "w", className: "kh-dv-note" }, `${WHY[mode.reason] ?? WHY.signed_out} Kriya Harness runs in Standalone Mode: every Harness 2.0 feature works on this computer, on your own models.`)]
-      if (ready)
-        rows.push(h("p", { key: "r", className: "kh-dv-note" }, `Ready: ${[...(own?.models ?? []).map((m) => m.name), ...(mode.localModel ? [mode.localModel] : [])].join(", ")}. Choose one, or Orchestration, in the model picker.`))
-      else
-        rows.push(
+      rows.push(
           h(
             "ol",
             { key: "s", className: "kh-dv-steps" },
-            h("li", null, "Add an API key under ", h("b", null, "Your models"), " below (OpenRouter, OpenAI, DeepSeek, Groq, …), load its models and add one or two; pick a head and a worker for Orchestration. Then restart kriya."),
+            h("li", null, "Add an API key in ", h("b", null, "Models & API keys"), " below (OpenRouter, OpenAI, DeepSeek, Groq, …), load its models and add one or two; pick a head and a worker for Orchestration. Then restart kriya."),
             h("li", null, "Or run a free model on this computer: start Ollama, run ", h(Copy, { text: "ollama pull qwen2.5-coder:7b" }), " and restart kriya; it's found on its own."),
             h("li", null, "Or connect a Kriya account (cloud, or your own at localhost:6796): ", h(Copy, { text: "kriya login --url https://<your Kriya address>" }))
           )
@@ -312,7 +406,8 @@ select.kh-dv-input { padding-right: 6px; }
     // Local models (Kriya-Tavi docs/kriya-harness/LOCAL_MODELS.md): what Ollama or LM Studio has on
     // this computer, whether each can call tools and how much it reads, and the person's choice
     const kilo = (n) => (n >= 1024 ? `${Math.round(n / 1024)}k` : String(n))
-    function LocalModels() {
+    /** What Ollama or LM Studio has, loaded once and shared by the card and its dialog */
+    function useLocalModels() {
       const [state, setState] = useState({ data: null, error: null, busy: false, saved: false })
       const call = useCallback(async (body) => {
         setState((s) => ({ ...s, busy: true, error: null }))
@@ -328,9 +423,23 @@ select.kh-dv-input { padding-right: 6px; }
       useEffect(() => {
         call({ action: "local.list" })
       }, [call])
-      const { data, error, busy, saved } = state
       // Not offered (a Kriya account without local models): nothing to show
-      if (error && !data && /aren't turned on/.test(error)) return null
+      const hidden = Boolean(state.error && !state.data && /aren't turned on/.test(state.error))
+      return { ...state, call, hidden }
+    }
+
+    const localSummary = (local) => {
+      if (local.hidden) return null
+      if (!local.data) return [local.error ? "Couldn't look" : "Looking for Ollama and LM Studio…", local.error ? "bad" : undefined]
+      const models = local.data.servers.flatMap((sv) => sv.models)
+      if (!local.data.servers.length) return ["No Ollama or LM Studio running", ""]
+      const usable = models.filter((m) => m.tools !== false && !m.small)
+      return [`${local.data.servers.map((sv) => sv.name).join(", ")} · ${usable.length} usable model${usable.length === 1 ? "" : "s"}${local.data.chosen ? ` · default ${local.data.chosen}` : ""}`, usable.length ? "ok" : ""]
+    }
+
+    function LocalModels({ local }) {
+      const { data, error, busy, saved, call, hidden } = local
+      if (hidden) return null
       const rows = []
       if (error) rows.push(h("div", { key: "e", className: "kh-dv-error", role: "alert" }, error))
       if (!data && !error) rows.push(h("div", { key: "l", className: "kh-dv-empty" }, "Looking for Ollama and LM Studio…"))
@@ -372,10 +481,13 @@ select.kh-dv-input { padding-right: 6px; }
       return Section("Local models", rows, data ? h("button", { type: "button", className: "kh-dv-btn", disabled: busy, onClick: () => call({ action: "local.list" }) }, "Refresh") : null)
     }
 
-    function OwnModels({ own, run, busy, changed, standalone }) {
+    const MODEL_TABS = [["keys", "API keys"], ["models", "Models"], ["orchestra", "Orchestration"]]
+
+    function OwnModels({ own, run, busy, changed, standalone, tab = "keys" }) {
       const [keyFor, setKeyFor] = useState(null)
       const [key, setKey] = useState("")
       const [url, setUrl] = useState("")
+      const [adding, setAdding] = useState("")
       const [provider, setProvider] = useState(() => own.providers.find((p) => p.saved)?.id ?? "")
       const [list, setList] = useState(null)
       const [model, setModel] = useState("")
@@ -384,6 +496,7 @@ select.kh-dv-input { padding-right: 6px; }
       // Cascade's third level: empty means two levels (Orchestration), as before
       const [coder, setCoder] = useState(own.orchestra?.coder ?? "")
       const saved = own.providers.filter((p) => p.saved)
+      const unsaved = own.providers.filter((p) => !p.saved)
       useEffect(() => {
         if (!saved.some((p) => p.id === provider)) setProvider(saved[0]?.id ?? "")
       }, [own])
@@ -391,7 +504,7 @@ select.kh-dv-input { padding-right: 6px; }
       const saveKey = async () => {
         const answer = await run({ action: "own.key.save", provider: keyFor, key, ...(keyFor === "custom" && { url }) })
         setKey("")
-        if (answer) setKeyFor(null)
+        if (answer) (setKeyFor(null), setAdding(""))
       }
       const load = async () => {
         setList(null)
@@ -401,126 +514,137 @@ select.kh-dv-input { padding-right: 6px; }
       const picked = list?.find((m) => m.id === model)
       const rows = []
       const push = (k, node) => rows.push(h(React.Fragment, { key: k }, node))
-      push("i", h("p", { className: "kh-dv-note" }, "Use your own API keys. Calls go straight from this computer to the provider; Kriya never sees your key, and counts only calls and tokens, never content."))
-      for (const p of own.providers)
-        push(
-          `p-${p.id}`,
-          h(
-            "div",
-            null,
-            h(
-              "div",
-              { className: "kh-dv-row" },
-              h("span", { className: "kh-dv-val" }, p.name, p.saved && p.url && h("span", { className: "kh-dv-dim kh-dv-mono" }, ` · ${p.url}`)),
-              p.saved ? Pill(`Key ••••${p.last4}`, "ok") : null,
-              h("button", { type: "button", className: "kh-dv-btn", disabled: busy, "aria-expanded": keyFor === p.id, onClick: () => (setKeyFor(keyFor === p.id ? null : p.id), setKey(""), setUrl(p.url ?? "")) }, p.saved ? "Replace" : "Add key"),
-              p.saved && h("button", { type: "button", className: "kh-dv-btn", disabled: busy, "aria-label": `Remove the ${p.name} key`, onClick: () => run({ action: "own.key.remove", provider: p.id }) }, "Remove")
-            ),
-            keyFor === p.id &&
-              h(
-                "form",
-                { className: "kh-dv-form", onSubmit: (e) => (e.preventDefault(), saveKey()) },
-                p.id === "custom" && h("input", { className: "kh-dv-input", value: url, onChange: (e) => setUrl(e.target.value), placeholder: "https://api.example.com/v1", "aria-label": "Custom provider address", inputMode: "url", autoComplete: "off", spellCheck: false }),
-                h(
-                  "div",
-                  { className: "kh-dv-row" },
-                  h("input", { className: "kh-dv-input", type: "password", value: key, onChange: (e) => setKey(e.target.value), placeholder: `${p.name} API key`, "aria-label": `${p.name} API key`, autoComplete: "off", spellCheck: false, autoFocus: true }),
-                  h("button", { type: "submit", className: "kh-dv-btn primary", disabled: busy || key.trim().length < 8 }, "Save")
-                ),
-                p.keysUrl && h("p", { className: "kh-dv-note" }, "Get a key at ", h("a", { className: "kh-dv-link", href: p.keysUrl, target: "_blank", rel: "noreferrer" }, new URL(p.keysUrl).host), ". It's saved on this computer only.")
-              )
-          )
-        )
-      if (saved.length) {
-        push("mh", h("h4", { className: "kh-dv-sub" }, "Models"))
-        for (const m of own.models)
-          push(`m-${m.id}`, h("div", { className: "kh-dv-row" }, h("span", { className: "kh-dv-val", title: m.name }, m.name, h("span", { className: "kh-dv-dim" }, ` · ${Math.round(m.contextWindow / 1000)}k`)), h("button", { type: "button", className: "kh-dv-btn", disabled: busy, "aria-label": `Remove ${m.name}`, onClick: () => run({ action: "own.model.remove", id: m.id }) }, "Remove")))
-        if (!own.models.length) push("mn", h("div", { className: "kh-dv-row kh-dv-dim" }, "No model added yet."))
-        push(
-          "ma",
+      const keyForm = (p) =>
+        h(
+          "form",
+          { className: "kh-dv-form", onSubmit: (e) => (e.preventDefault(), saveKey()) },
+          p.id === "custom" && h("input", { className: "kh-dv-input", value: url, onChange: (e) => setUrl(e.target.value), placeholder: "https://api.example.com/v1", "aria-label": "Custom provider address", inputMode: "url", autoComplete: "off", spellCheck: false }),
           h(
             "div",
             { className: "kh-dv-row" },
-            h("select", { className: "kh-dv-input", value: provider, onChange: (e) => (setProvider(e.target.value), setList(null), setModel("")), "aria-label": "Provider" }, ...saved.map((p) => h("option", { key: p.id, value: p.id }, p.name))),
-            h("button", { type: "button", className: "kh-dv-btn", disabled: busy || !provider, onClick: load }, "Load models")
-          )
+            h("input", { className: "kh-dv-input", type: "password", value: key, onChange: (e) => setKey(e.target.value), placeholder: `${p.name} API key`, "aria-label": `${p.name} API key`, autoComplete: "off", spellCheck: false, autoFocus: true }),
+            h("button", { type: "submit", className: "kh-dv-btn primary", disabled: busy || key.trim().length < 8 }, "Save"),
+            h("button", { type: "button", className: "kh-dv-btn", onClick: () => (setKeyFor(null), setAdding(""), setKey("")) }, "Cancel")
+          ),
+          p.keysUrl && h("p", { className: "kh-dv-note" }, "Get a key at ", h("a", { className: "kh-dv-link", href: p.keysUrl, target: "_blank", rel: "noreferrer" }, new URL(p.keysUrl).host), ". It's saved on this computer only.")
         )
-        if (list)
+
+      if (tab === "keys") {
+        push("i", h("p", { className: "kh-dv-note" }, "Calls go straight from this computer to the provider; Kriya never sees your key, and counts only calls and tokens, never content."))
+        // The keys you have, each in its own card; the rest are one choice away, not a list of buttons
+        for (const p of saved)
           push(
-            "ml",
+            `p-${p.id}`,
             h(
-              "form",
-              { className: "kh-dv-row", onSubmit: (e) => (e.preventDefault(), run({ action: "own.model.add", provider, model, ...(picked?.contextWindow && { contextWindow: picked.contextWindow }) }).then((a) => a && setModel(""))) },
-              h("input", { className: "kh-dv-input kh-dv-mono", list: "kh-dv-models", value: model, onChange: (e) => setModel(e.target.value), placeholder: `Search ${list.length} models`, "aria-label": "Model", autoComplete: "off", spellCheck: false }),
-              h("datalist", { id: "kh-dv-models" }, ...list.slice(0, 1000).map((m) => h("option", { key: m.id, value: m.id }))),
-              h("button", { type: "submit", className: "kh-dv-btn primary", disabled: busy || !list.some((m) => m.id === model) }, "Add")
+              "div",
+              { className: "kh-dv-prov" },
+              h("span", { className: "kh-dv-grow", style: { flexBasis: "9em" } }, p.name, p.url && h("span", { className: "kh-dv-dim kh-dv-mono" }, ` · ${p.url}`)),
+              Pill(`Key ••••${p.last4}`, "ok"),
+              h("button", { type: "button", className: "kh-dv-btn", disabled: busy, "aria-expanded": keyFor === p.id, onClick: () => (setKeyFor(keyFor === p.id ? null : p.id), setKey(""), setUrl(p.url ?? "")) }, "Replace"),
+              h("button", { type: "button", className: "kh-dv-btn", disabled: busy, "aria-label": `Remove the ${p.name} key`, onClick: () => run({ action: "own.key.remove", provider: p.id }) }, "Remove"),
+              keyFor === p.id && h("div", { style: { flexBasis: "100%" } }, keyForm(p))
             )
           )
-      }
-      const coderClash =
-        Boolean(coder) &&
-        (coder === head || coder === worker || coder === "local")
-      const options = (role) => [h("option", { key: "", value: "" }, role === "head" ? "Choose the head…"
-            : role === "coder"
-              ? "None (two levels)"
-              : "Choose the worker…"), ...own.choices.filter((c) => role === "worker" || c.id !== "local").map((c) => h("option", { key: c.id, value: c.id }, c.name))]
-      push("oh", h("h4", { className: "kh-dv-sub" }, "Your orchestration"))
-      push("on", h("p", { className: "kh-dv-note" }, `The head plans, reviews and takes over when the worker is stuck; the worker builds each step. Mix your models${standalone ? "" : ", Kriya's"} and a local one. Add a coder for Cascade: the head designs, the coder builds, the worker (your local model) scouts for free.`))
-      push(
-        "os",
-        h(
-          "div",
-          { className: "kh-dv-grid" },
-          h("label", { className: "kh-dv-field" }, h("span", { className: "kh-dv-dim" }, "Head"), h("select", { className: "kh-dv-input", value: head, "aria-label": "Head model", onChange: (e) => setHead(e.target.value) }, ...options("head"))),
-          h("label", { className: "kh-dv-field" }, h("span", { className: "kh-dv-dim" }, "Worker"), h("select", { className: "kh-dv-input", value: worker, "aria-label": "Worker model", onChange: (e) => setWorker(e.target.value) }, ...options("worker"))),
-          h(
-            "label",
-            { className: "kh-dv-field" },
-            h("span", { className: "kh-dv-dim" }, "Coder (Cascade, optional)"),
+        if (!saved.length) push("none", h("p", { className: "kh-dv-note" }, "No key yet. Add one to use its models, alone or in an orchestration."))
+        if (unsaved.length) {
+          const p = own.providers.find((x) => x.id === adding)
+          push("ah", h("h4", { className: "kh-dv-sub" }, saved.length ? "Add another provider" : "Add a provider"))
+          push(
+            "add",
             h(
-              "select",
-              {
-                className: "kh-dv-input",
-                value: coder,
-                "aria-label": "Coder model",
-                onChange: (e) => setCoder(e.target.value),
-              },
-              ...options("coder"),
-            ),
-          ),
-        )
-      )
-      push(
-        "ob",
-        h(
-          "div",
-          { className: "kh-dv-row" },
-          h("span", { className: "kh-dv-val kh-dv-dim kh-dv-wrap" }, own.orchestra ? own.orchestra.coder
-                ? `Saved (Cascade): ${name(own.orchestra.head)} designs, ${name(own.orchestra.coder)} builds, ${name(own.orchestra.worker)} scouts.`
-                : `Saved: ${name(own.orchestra.head)} leads, ${name(own.orchestra.worker)} builds.` : standalone ? "Not set: one model runs the whole session." : "Not set: Kriya's orchestration is used."),
-          own.orchestra && h("button", { type: "button", className: "kh-dv-btn", disabled: busy, onClick: () => run({ action: "own.orchestra", orchestra: null }).then(() => (setHead(""), setWorker(""), setCoder(""))) }, "Clear"),
-          h("button", { type: "button", className: "kh-dv-btn primary", disabled: busy || !head || !worker || head === worker ||
-                coderClash ||
-                (own.orchestra?.head === head && own.orchestra?.worker === worker &&
-                  (own.orchestra?.coder ?? "") === coder), onClick: () => run({ action: "own.orchestra", orchestra: { head, worker, ...(coder && { coder }) },
-                }) }, "Save")
-        )
-      )
-      if (head && head === worker) push("ow", h("p", { className: "kh-dv-note kh-dv-warn" }, "Choose two different models.",
-          ),
-        )
-      if (coderClash)
+              "div",
+              { className: "kh-dv-add" },
+              h("select", { className: "kh-dv-input", value: adding, "aria-label": "Provider to add", onChange: (e) => (setAdding(e.target.value), setKeyFor(e.target.value || null), setKey(""), setUrl("")) }, h("option", { value: "" }, "Choose a provider…"), ...unsaved.map((x) => h("option", { key: x.id, value: x.id }, x.name)))
+            )
+          )
+          if (p && keyFor === p.id) push("af", keyForm(p))
+        }
+      }
+
+      if (tab === "models") {
+        if (!saved.length) push("mk", h("p", { className: "kh-dv-note" }, "Add an API key first (API keys tab), then load its models here."))
+        else {
+          for (const m of own.models)
+            push(`m-${m.id}`, h("div", { className: "kh-dv-prov" }, h("span", { className: "kh-dv-val", title: m.name }, m.name, h("span", { className: "kh-dv-dim" }, ` · ${Math.round(m.contextWindow / 1000)}k`)), h("button", { type: "button", className: "kh-dv-btn", disabled: busy, "aria-label": `Remove ${m.name}`, onClick: () => run({ action: "own.model.remove", id: m.id }) }, "Remove")))
+          if (!own.models.length) push("mn", h("p", { className: "kh-dv-note" }, "No model added yet."))
+          push("mah", h("h4", { className: "kh-dv-sub" }, "Add a model"))
+          push(
+            "ma",
+            h(
+              "div",
+              { className: "kh-dv-add" },
+              h("select", { className: "kh-dv-input", value: provider, onChange: (e) => (setProvider(e.target.value), setList(null), setModel("")), "aria-label": "Provider" }, ...saved.map((p) => h("option", { key: p.id, value: p.id }, p.name))),
+              h("button", { type: "button", className: "kh-dv-btn", disabled: busy || !provider, onClick: load }, list ? "Reload" : "Load models")
+            )
+          )
+          if (list)
+            push(
+              "ml",
+              h(
+                "form",
+                { className: "kh-dv-row", style: { marginTop: 8 }, onSubmit: (e) => (e.preventDefault(), run({ action: "own.model.add", provider, model, ...(picked?.contextWindow && { contextWindow: picked.contextWindow }) }).then((a) => a && setModel(""))) },
+                h("input", { className: "kh-dv-input kh-dv-mono", list: "kh-dv-models", value: model, onChange: (e) => setModel(e.target.value), placeholder: `Search ${list.length} models`, "aria-label": "Model", autoComplete: "off", spellCheck: false }),
+                h("datalist", { id: "kh-dv-models" }, ...list.slice(0, 1000).map((m) => h("option", { key: m.id, value: m.id }))),
+                h("button", { type: "submit", className: "kh-dv-btn primary", disabled: busy || !list.some((m) => m.id === model) }, "Add")
+              )
+            )
+        }
+      }
+
+      if (tab === "orchestra") {
+        const coderClash = Boolean(coder) && (coder === head || coder === worker || coder === "local")
+        const options = (role) => [
+          h("option", { key: "", value: "" }, role === "head" ? "Choose the head…" : role === "coder" ? "None (two levels)" : "Choose the worker…"),
+          ...own.choices.filter((c) => role === "worker" || c.id !== "local").map((c) => h("option", { key: c.id, value: c.id }, c.name)),
+        ]
+        push("on", h("p", { className: "kh-dv-note" }, `The head plans, reviews and takes over when the worker is stuck; the worker builds each step. Mix your models${standalone ? "" : ", Kriya's"} and a local one. Add a coder for Cascade: the head designs, the coder builds, the worker (your local model) scouts for free.`))
         push(
-          "oc",
+          "os",
           h(
-            "p",
-            { className: "kh-dv-note kh-dv-warn" },
-            coder === "local"
-              ? "The coder writes production code: choose a paid model; the local model scouts."
-              : "The coder must differ from the head and the worker.",
-          ))
+            "div",
+            { className: "kh-dv-grid" },
+            h("label", { className: "kh-dv-field" }, h("span", { className: "kh-dv-dim" }, "Head"), h("select", { className: "kh-dv-input", value: head, "aria-label": "Head model", onChange: (e) => setHead(e.target.value) }, ...options("head"))),
+            h("label", { className: "kh-dv-field" }, h("span", { className: "kh-dv-dim" }, "Worker"), h("select", { className: "kh-dv-input", value: worker, "aria-label": "Worker model", onChange: (e) => setWorker(e.target.value) }, ...options("worker"))),
+            h("label", { className: "kh-dv-field" }, h("span", { className: "kh-dv-dim" }, "Coder (Cascade, optional)"), h("select", { className: "kh-dv-input", value: coder, "aria-label": "Coder model", onChange: (e) => setCoder(e.target.value) }, ...options("coder")))
+          )
+        )
+        push(
+          "ob",
+          h(
+            "div",
+            { className: "kh-dv-row" },
+            h("span", { className: "kh-dv-val kh-dv-dim kh-dv-wrap" }, own.orchestra ? (own.orchestra.coder ? `Saved (Cascade): ${name(own.orchestra.head)} designs, ${name(own.orchestra.coder)} builds, ${name(own.orchestra.worker)} scouts.` : `Saved: ${name(own.orchestra.head)} leads, ${name(own.orchestra.worker)} builds.`) : standalone ? "Not set: one model runs the whole session." : "Not set: Kriya's orchestration is used."),
+            own.orchestra && h("button", { type: "button", className: "kh-dv-btn", disabled: busy, onClick: () => run({ action: "own.orchestra", orchestra: null }).then(() => (setHead(""), setWorker(""), setCoder(""))) }, "Clear"),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "kh-dv-btn primary",
+                disabled: busy || !head || !worker || head === worker || coderClash || (own.orchestra?.head === head && own.orchestra?.worker === worker && (own.orchestra?.coder ?? "") === coder),
+                onClick: () => run({ action: "own.orchestra", orchestra: { head, worker, ...(coder && { coder }) } }),
+              },
+              "Save"
+            )
+          )
+        )
+        if (head && head === worker) push("ow", h("p", { className: "kh-dv-note kh-dv-warn" }, "Choose two different models."))
+        if (coderClash) push("oc", h("p", { className: "kh-dv-note kh-dv-warn" }, coder === "local" ? "The coder writes production code: choose a paid model; the local model scouts." : "The coder must differ from the head and the worker."))
+      }
       if (changed) push("rs", h("p", { className: "kh-dv-note", role: "status" }, "Saved. Restart Kriya Harness to use these changes."))
       return Section("Your models", rows)
+    }
+
+    /** One line for the models card and the orchestration card */
+    const modelsSummary = (own) => {
+      const saved = own.providers.filter((p) => p.saved)
+      if (!saved.length) return ["No API key yet", ""]
+      return [`${saved.map((p) => p.name).join(", ")} · ${own.models.length} model${own.models.length === 1 ? "" : "s"}`, "ok"]
+    }
+    const orchestraSummary = (own, standalone) => {
+      const short = (id) => String(own.choices.find((c) => c.id === id)?.name ?? id).replace(/^[^·]*·\s*/, "").replace(/^[^/]*\//, "")
+      const o = own.orchestra
+      if (!o) return [standalone ? "Not set · one model per session" : "Not set · Kriya's orchestration", ""]
+      return [o.coder ? `${short(o.head)} designs · ${short(o.coder)} builds · ${short(o.worker)} scouts` : `${short(o.head)} leads · ${short(o.worker)} builds`, "ok"]
     }
 
     // Settings → Models (in place of DSH's page, which can't save next to Kriya's own route):
@@ -530,6 +654,8 @@ select.kh-dv-input { padding-right: 6px; }
       const [error, setError] = useState(null)
       const [busy, setBusy] = useState(false)
       const [changed, setChanged] = useState(false)
+      const [tab, setTab] = useState("keys")
+      const local = useLocalModels()
       const load = useCallback(async () => {
         try {
           const response = await fetch(MODELS_API, { credentials: "same-origin" })
@@ -569,8 +695,9 @@ select.kh-dv-input { padding-right: 6px; }
         error && h("div", { className: "kh-dv-error", role: "alert" }, error),
         !data && !error && h("div", { className: "kh-dv-empty" }, "Loading…"),
         data && h(GetStarted, { mode: data.mode, own: data.own }),
-        data?.own && h(OwnModels, { own: data.own, run, busy, changed, standalone }),
-        data && h(LocalModels, null),
+        data?.own && h(Tabs, { label: "Your models", tabs: MODEL_TABS, value: tab, onChange: setTab }),
+        data?.own && h(OwnModels, { own: data.own, run, busy, changed, standalone, tab }),
+        data && h(LocalModels, { local }),
         data && !data.own && h("p", { className: "kh-dv-note" }, "Your own models aren't turned on for your Kriya account yet; ask your Kriya owner, or run kriya --standalone.")
       )
     }
@@ -633,37 +760,81 @@ select.kh-dv-input { padding-right: 6px; }
       const [changed, setChangedState] = useState(false)
       const setChanged = (v) => v && setChangedState(true)
 
+      // The open dialog: which area, and the models tab it opened on
+      const [open, setOpen] = useState(null)
+      const [modelTab, setModelTab] = useState("keys")
+      const local = useLocalModels()
+      const show = (id, tab) => (tab && setModelTab(tab), setOpen(id))
+
       if (!sessionId) return h("div", { className: "kh-dv-empty" }, "Start or open a session to see this folder's GitHub, connections, servers and health.")
       if (error && !data) return h("div", { className: "kh-dv-error", role: "alert" }, error)
       if (!data) return h("div", { className: "kh-dv-empty" }, "Loading…")
-      return h(
-        "div",
-        { className: "kh-dv" },
-        error && h("div", { className: "kh-dv-error", role: "alert" }, error),
+      const standalone = Boolean(data.mode?.standalone)
+      // The confirm, the error and a created link show where the person is looking: in the open dialog, else on top
+      const notices = [
+        error && h("div", { key: "e", className: "kh-dv-error", role: "alert" }, error),
         pending &&
           h(
             "div",
-            { className: "kh-dv-confirm", role: "alertdialog", "aria-label": "Confirm", "aria-describedby": "kh-dv-confirm-text" },
+            { key: "p", className: "kh-dv-confirm", role: "alertdialog", "aria-label": "Confirm", "aria-describedby": "kh-dv-confirm-text" },
             h("p", { id: "kh-dv-confirm-text" }, pending.text),
-            h(
-              "div",
-              { className: "kh-dv-row" },
-              h("button", { type: "button", className: "kh-dv-btn primary", autoFocus: true, onClick: () => run(pending.body) }, "Confirm"),
-              h("button", { type: "button", className: "kh-dv-btn", onClick: () => setPending(null) }, "Cancel")
-            )
+            h("div", { className: "kh-dv-row" }, h("button", { type: "button", className: "kh-dv-btn primary", autoFocus: true, onClick: () => run(pending.body) }, "Confirm"), h("button", { type: "button", className: "kh-dv-btn", onClick: () => setPending(null) }, "Cancel"))
           ),
-        done && h("div", { className: "kh-dv-empty", role: "status" }, "Created: ", h("a", { className: "kh-dv-link", href: done, target: "_blank", rel: "noreferrer" }, done)),
+        done && h("div", { key: "d", className: "kh-dv-empty", role: "status" }, "Created: ", h("a", { className: "kh-dv-link", href: done, target: "_blank", rel: "noreferrer" }, done)),
+      ]
+
+      const g = data.github
+      const githubSummary =
+        g.state === "unavailable" ? ["Git isn't available", "bad"]
+        : g.state === "not a repository" ? ["Not a git repository", ""]
+        : [`${g.branch} · ${g.changed} changed · ${g.state === "no remote" ? "not on GitHub" : g.state === "remote, signed in" ? (g.pr ? `PR #${g.pr.number}` : "no pull request") : g.state === "remote, gh signed out" ? "GitHub signed out" : "on GitHub"}`, g.exposed?.length ? "bad" : g.state === "remote, signed in" ? "ok" : ""]
+      const connSummary = data.connectionsError
+        ? ["Couldn't check", "bad"]
+        : [data.connections.map((c) => `${c.name} ${c.signedIn ? "✓" : c.installed ? "–" : "not installed"}`).join(" · "), data.connections.some((c) => c.signedIn) ? "ok" : ""]
+      const sv = data.servers
+      const serverSummary = sv.error ? ["Couldn't list", "bad"] : !sv.available ? ["Needs lsof", ""] : sv.list.length ? [`${sv.list.length} running · ${sv.list.flatMap((p) => p.ports.map((x) => `:${x}`)).join(" ")}`, "wait"] : ["None running", ""]
+      const x = data.health
+      const healthSummary = x.error ? ["Couldn't check", "bad"] : [`${x.check ? `Check: ${x.check}` : "No check confirmed"}${x.tracked.length || x.unignored.length ? " · secret files exposed" : ""}`, x.tracked.length || x.unignored.length ? "bad" : x.check ? "ok" : ""]
+      const lsum = localSummary(local)
+
+      const cards = []
+      if (data.own) {
+        const [ms, mt] = modelsSummary(data.own)
+        const [os, ot] = orchestraSummary(data.own, standalone)
+        cards.push(h(Card, { key: "models", title: "Models & API keys", glyph: ICON.key, summary: ms, tone: mt, onOpen: () => show("models", data.own.providers.some((p) => p.saved) ? "models" : "keys") }))
+        cards.push(h(Card, { key: "orch", title: "Orchestration", glyph: ICON.layers, summary: os, tone: ot, onOpen: () => show("models", "orchestra") }))
+      } else if (data.ownError) cards.push(h(Card, { key: "models", title: "Models & API keys", glyph: ICON.key, summary: data.ownError, tone: "bad", onOpen: () => show("models", "keys") }))
+      if (lsum) cards.push(h(Card, { key: "local", title: "Local models", glyph: ICON.chip, summary: lsum[0], tone: lsum[1], onOpen: () => show("local") }))
+      const project = [
+        h(Card, { key: "gh", title: "GitHub", glyph: ICON.branch, summary: githubSummary[0], tone: githubSummary[1], onOpen: () => show("github") }),
+        h(Card, { key: "conn", title: "Connections", glyph: ICON.plug, summary: connSummary[0], tone: connSummary[1], onOpen: () => show("connections") }),
+        h(Card, { key: "srv", title: "Running servers", glyph: ICON.server, summary: serverSummary[0], tone: serverSummary[1], onOpen: () => show("servers") }),
+        h(Card, { key: "hl", title: "Project health", glyph: ICON.pulse, summary: healthSummary[0], tone: healthSummary[1], onOpen: () => show("health") }),
+      ]
+      // Standalone, the models come first: nothing answers until one is set up
+      const deck = standalone ? [...cards, ...project] : [project[0], ...cards, ...project.slice(1)]
+
+      const close = () => (setOpen(null), setPending(null))
+      const DIALOGS = {
+        models: () =>
+          h(
+            Dialog,
+            { title: "Models & API keys", subtitle: standalone ? "Your own keys, models and orchestration. Everything runs from this computer." : "Your own keys and models, alone or in your orchestration, beside Kriya's.", onClose: close, top: notices, tabs: data.own && h(Tabs, { label: "Your models", tabs: MODEL_TABS, value: modelTab, onChange: setModelTab }) },
+            data.own ? h(OwnModels, { own: data.own, run, busy, changed, standalone, tab: modelTab }) : h("p", { className: "kh-dv-note kh-dv-err", role: "alert" }, data.ownError)
+          ),
+        local: () => h(Dialog, { title: "Local models", subtitle: "Free models on this computer, through Ollama or LM Studio.", onClose: close, top: notices }, h(LocalModels, { local })),
+        github: () => h(Dialog, { title: "GitHub", subtitle: data.folder, onClose: close, top: notices }, h(GitHub, { data, act, busy })),
+        connections: () => h(Dialog, { title: "Connections", subtitle: "Each provider's own CLI login; Kriya never sees the token.", onClose: close, top: notices }, h(Connections, { data, act, busy, refresh: () => load(true) })),
+        servers: () => h(Dialog, { title: "Running servers", subtitle: "Servers started in this folder.", onClose: close, top: notices }, h(Servers, { data, act, busy })),
+        health: () => h(Dialog, { title: "Project health", subtitle: "How this project is checked, and whether secrets are safe from git.", onClose: close, top: notices }, h(Health, { data, act, busy })),
+      }
+      return h(
+        "div",
+        { className: "kh-dv" },
+        !open && notices,
         h(GetStarted, { key: "gs", mode: data.mode, own: data.own }),
-        // Standalone, your models come first: nothing answers until one is set up
-        data.mode?.standalone && data.own && h(OwnModels, { key: "o", own: data.own, run, busy, changed, standalone: true }),
-        data.mode?.standalone && h(LocalModels, { key: "lm" }),
-        h(GitHub, { key: "g", data, act, busy }),
-        !data.mode?.standalone && data.own && h(OwnModels, { key: "o", own: data.own, run, busy, changed }),
-        !data.mode?.standalone && h(LocalModels, { key: "lm" }),
-        data.ownError && Section("Your models", h("p", { className: "kh-dv-note kh-dv-err", role: "alert" }, data.ownError)),
-        h(Connections, { key: "c", data, act, busy, refresh: () => load(true) }),
-        h(Servers, { key: "s", data, act, busy }),
-        h(Health, { key: "h", data, act, busy })
+        h("div", { className: "kh-dv-deck" }, ...deck),
+        open && DIALOGS[open]?.()
       )
     }
 
@@ -685,6 +856,6 @@ select.kh-dv-input { padding-right: 6px; }
       ctx.effect(() => ctx.slots.inject("settings.section", () => ctx.slots.register({ name: "settings.section", id: "models", order: 10, label: () => "Models" }, SettingsModels)), "kriya-cockpit: settings models")
     }
 
-    return { apply, inject, DeveloperBody, definition, API }
+    return { apply, inject, DeveloperBody, definition, API, OwnModels, modelsSummary, orchestraSummary, localSummary, MODEL_TABS }
   },
 })

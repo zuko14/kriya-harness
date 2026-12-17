@@ -3,12 +3,14 @@ import { defineTool } from "@deepseek-ai/dsh-tools"
 
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
-import { extname, join, resolve } from "node:path"
+import { dirname, extname, join, resolve } from "node:path"
 
 import { cartridgeSource, ROLES, selectCartridge } from "../../src/cartridges.js"
 import { pinFor } from "../../src/crew.js"
 import { checkpoint, restoreTree, trackedRoot, treeChanges, treeFileDiff } from "../../src/checkpoints.js"
 import { autoEffort, noteRequest } from "../../src/effort.js"
+import { MAX_PARTS, MIN_PARTS, runSwarm, swarmReport, SwarmError } from "../../src/swarm.js"
+import { ALL_MODE_TOOLS, leanKeepsForModes, leanModeDeny, workAllows, workDeny, workForMessage, workGuidance, workModesOn, workOf } from "../../src/work.js"
 import { architectStep,
   cascadeTierFor,
   criticTier,
@@ -42,6 +44,7 @@ import {
 import {
   cascadeLeadDeny,
   HEAVY_FAMILIES,
+  isLocalModel,
   LEAN_GUIDANCE,
   LEAN_READ_LINES,
   leanAgent,
@@ -98,6 +101,15 @@ import { confirmedCheck, currentVerdict, normalStep, readProgress, VerifyError, 
 // that fit. All off by default.
 
 export const name = "kriya-loop"
+/** Whether a folder is inside a git work tree (a .git folder or file here or above); no folder counts as yes */
+export function inGitRepo(dir) {
+  if (!dir) return true
+  for (let d = resolve(dir); ; d = dirname(d)) {
+    if (existsSync(join(d, ".git"))) return true
+    if (dirname(d) === d) return false
+  }
+}
+
 export const inject = ["tools", "shell", "workingDirectory", "shellEnv", "systemPrompt"]
 
 // Long enough for a real test suite; DSH's executor kills it after this
@@ -355,7 +367,32 @@ const renderStatus = (rows) =>
   rows.map((r) => `${r.n}. ${r.title}${r.after?.length ? ` (after ${r.after.join(", ")})` : ""}: ${r.status}${r.attempts ? ` (${r.attempts} run${r.attempts === 1 ? "" : "s"})` : ""}`).join("\n")
 
 /** @param {{ isBuilder: (exec: any) => boolean, cwd: (exec: any) => Promise<string>, v2?: unknown }} host */
+export const SWARM_NUDGE = "Swarm mode: split this now with kriya_swarm: 2 to 4 parts, each with its task, the exact files it may change and when it is done. Writing opens after it runs. If the work can't be split into 2 independent parts, say so in one line."
+
+// A blueprint's fields written on the step itself (a 9B model did, 2026-12-16): folded into the step's
+// blueprint, so the plan isn't refused for where a field sits and the model doesn't pay for a second call
+const BLUEPRINT_FIELDS = Object.keys(BLUEPRINT.properties)
+export function foldBlueprints(args) {
+  if (!Array.isArray(args?.steps)) return args
+  const steps = args.steps.map((step) => {
+    if (!step || typeof step !== "object" || Array.isArray(step)) return step
+    const loose = BLUEPRINT_FIELDS.filter((k) => k in step)
+    if (!loose.length || (step.blueprint !== undefined && (typeof step.blueprint !== "object" || Array.isArray(step.blueprint)))) return step
+    const rest = Object.fromEntries(Object.entries(step).filter(([k]) => !loose.includes(k)))
+    // A field the blueprint already has wins
+    return { ...rest, blueprint: { ...Object.fromEntries(loose.map((k) => [k, step[k]])), ...(step.blueprint ?? {}) } }
+  })
+  return { ...args, steps }
+}
+
 export function planTool(host) {
+  const tool = definePlanTool(host)
+  if (!host.blueprint) return tool
+  const run = tool.execute
+  return { ...tool, execute: (args, exec) => run(foldBlueprints(args), exec) }
+}
+
+function definePlanTool(host) {
   return defineTool({
     name: "kriya_plan",
     description: `Record the plan for a task with several parts: a goal and 1 to ${MAX_STEPS} ordered steps. Then run each with kriya_step, in order.`,
@@ -479,7 +516,8 @@ export function stepTool(host) {
           }),
         ...(host.contracts && { slices: (step) => contractSlices(projectRoot(cwd), step.contracts) }),
         ...(host.polish && { polish: host.polish(exec, cwd) }),
-        ...(host.explore && { explore: host.explore(exec, cwd) }),
+        // Work modes: takes only where the mode allows them (Boost, Marathon); the step is built once otherwise
+        ...(host.explore && workAllows(exec.agent, "explore") && { explore: host.explore(exec, cwd) }),
       }).catch((error) => {
         // An abort rejects with DSH's plain reason ({ kind: "user" }), which reads as "[object Object]"
         throw error instanceof Error ? error : new VerifyError("The step was stopped before it finished.")
@@ -847,6 +885,39 @@ export function scoutTool(host) {
   })
 }
 
+const SWARM_PART = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    title: { type: "string", required: true, description: "The part, in a few words." },
+    task: { type: "string", required: true, description: "What the part's builder does, complete on its own: it sees nothing else of this conversation." },
+    paths: { type: "array", required: true, items: { type: "string" }, description: "The files or folders, relative to the project, it may change; no other part may name the same ones or ones inside them." },
+    done_when: { type: "string", description: "What is true, and checkable by the project's check, when it is done. Default: the project's check passes." },
+  },
+}
+
+/** kriya_swarm (src/swarm.js): the Swarm work mode's parts, at once, each in its own worktree */
+export function swarmTool(host) {
+  return defineTool({
+    name: "kriya_swarm",
+    description: `Run ${MIN_PARTS} to ${MAX_PARTS} independent parts of the job at the same time, each built and checked by its own run in its own copy of the project, then apply the parts that passed and changed only their own paths. Parts must touch disjoint paths and not need each other's results. Afterwards, run kriya_verify on the whole project.`,
+    parameters: {
+      parts: { type: "array", required: true, items: SWARM_PART, description: `${MIN_PARTS} to ${MAX_PARTS} parts.` },
+    },
+    output: {
+      schema: { type: "object", additionalProperties: true, properties: { report: { type: "string", required: true } } },
+      render: (_args, value) => [{ type: "text", text: value.report }],
+    },
+    execute: async (args, exec) => ({ report: await host.swarm(exec, args.parts) }),
+    presentCall: (args) => ({
+      card: "generic",
+      title: "Swarm",
+      kind: "execute",
+      rawInput: Array.isArray(args.parts) ? args.parts.map((p) => p?.title).filter(Boolean).join(" · ").slice(0, 160) : "",
+    }),
+  })
+}
+
 const headCommit = (root) =>
   new Promise((done) =>
     execFile("git", ["rev-parse", "--verify", "-q", "HEAD"], { cwd: root, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }, (error, out) => done(error ? undefined : String(out).trim()))
@@ -1162,7 +1233,8 @@ export function apply(ctx) {
     ...(criticOn && {
       // Never in Read only: a polish changes files and a restore puts them back
       polish: (exec, cwd) =>
-        readOnly(exec)
+        // Never in Read only, nor in a work mode without the critic (Quick, Lean, Investigate)
+        readOnly(exec) || !workAllows(exec.agent, "critic")
           ? undefined
           : {
               critique: (step, n, trees) => critique(exec, cwd, step, n, trees),
@@ -1425,6 +1497,11 @@ export function apply(ctx) {
         ]
         if (deny.length) masks.set(exec.agent, deny)
       }
+      // Work modes: a builder never splits work further (no swarm, no milestones of its own)
+      if (workModesOn()) {
+        const own = ctx.tools.schemas().map((s) => s.name).filter((n) => ALL_MODE_TOOLS.includes(n))
+        if (own.length) masks.set(exec.agent, [...new Set([...(masks.get(exec.agent) ?? []), ...own])])
+      }
       const activation = await subagents.startActivation({
         provider: "spawn",
         label,
@@ -1558,7 +1635,8 @@ export function apply(ctx) {
   ctx.on("agent/created", ({ agent }) => {
     if (!leanAgent(agent)) return
     try {
-      const deny = leanDeny(ctx.tools.schemas(agent).map((s) => s.name))
+      // With work modes, /swarm and /marathon keep their tool: the per-message mask hides it in other modes
+      const deny = leanKeepsForModes(leanDeny(ctx.tools.schemas(agent).map((s) => s.name)))
       if (deny.length) agent.ctx.tools.restrict({ deny })
     } catch {
       // Every tool stays: a full belt beats a broken one
@@ -1570,6 +1648,38 @@ export function apply(ctx) {
     interpolate: false,
     text: ({ scope }) => (scope && leanAgent(scope) ? LEAN_GUIDANCE : ""),
   })
+  // Work modes (src/work.js): the lead's mode for this turn, in a late section so the cached prefix holds
+  // Swarm leads that have run kriya_swarm in this turn (their full belt is back)
+  const swarmed = new WeakSet()
+  if (workModesOn()) {
+    ctx.systemPrompt.section({
+      name: "kriya:work",
+      order: 10257,
+      interpolate: false,
+      text: ({ scope }) => (scope ? workGuidance(scope) : ""),
+    })
+    // Swarm's parts are child runs; one level deep
+    if (process.env.KRIYA_SWARM_CHILD !== "1")
+      ctx.tools.register(
+        swarmTool({
+          async swarm(exec, parts) {
+            if (builders.has(String(exec.agent?.id)) || helpers.has(String(exec.agent?.id))) throw new VerifyError("Only the lead runs a swarm.")
+            if (workOf(exec.agent) !== "swarm") throw new VerifyError("kriya_swarm runs only in the Swarm work mode (/swarm).")
+            if (readOnly(exec)) throw new VerifyError("Read only mode can't run a swarm: its parts change files.")
+            const root = projectRoot(await host.cwd(exec))
+            // Whatever the swarm says, the lead's full belt comes back so it can fix what's left
+            swarmed.add(exec.agent)
+            maskLead(exec.agent, latest.get(exec.agent)?.text)
+            try {
+              return swarmReport(await runSwarm({ root, parts, signal: exec.signal, local: isLocalModel(exec.agent?.options?.model ?? process.env.KRIYA_START_TIER) }))
+            } catch (error) {
+              if (error instanceof SwarmError) throw new VerifyError(error.message)
+              throw error
+            }
+          },
+        }),
+      )
+  }
   if (jitOn || levels || criticOn)
     ctx.on("agent/created", ({ agent }) => {
       for (const [parent, deny] of masks) if (ctx.get("agents")?.isOwnedBy(agent.id, parent)) agent.ctx.tools.restrict({ deny })
@@ -1631,6 +1741,8 @@ export function apply(ctx) {
       const stoppedBy = budgetStops.get(agent)
       if (!stoppedBy) return
       budgetStops.delete(agent)
+      // Work modes: only Boost and Marathon go on by themselves (src/work.js)
+      if (!workAllows(agent, "auto-continue")) return
       const cwd = folders.get(agent) ?? agent.session?.header?.cwd
       let rows
       try {
@@ -1713,14 +1825,7 @@ export function apply(ctx) {
   // Smart lean (src/lean.js): a lead sees a heavy tool family only when its latest message calls for it;
   // Cascade's lead sees only its planning tools. Recomputed per message, lifted before each recompute
   const leadMasks = new WeakMap()
-  ctx.on("agent/inbox/inserted", ({ agent, message }) => {
-    if (message?.source?.kind !== "user" || !isLead(agent)) return
-    const text = (Array.isArray(message.content) ? message.content : [])
-      .filter((p) => p?.type === "text")
-      .map((p) => p.text)
-      .join("\n")
-    latest.set(agent, { text })
-    if (!smartLean()) return
+  function maskLead(agent, text) {
     try {
       leadMasks.get(agent)?.dispose?.()
       leadMasks.get(agent)?.()
@@ -1730,12 +1835,42 @@ export function apply(ctx) {
     leadMasks.delete(agent)
     try {
       const names = ctx.tools.schemas(agent).map((t) => t.name)
-      const deny = cascaded(agent)
-        ? cascadeLeadDeny(names, text)
-        : smartDeny(names, text)
+      const lean = !smartLean() ? [] : cascaded(agent) ? cascadeLeadDeny(names, text) : smartDeny(names, text)
+      // Swarm's lead splits first; once kriya_swarm has answered (or where no swarm can run) it may fix what's left
+      const swarmable = !swarmed.has(agent) && inGitRepo(folders.get(agent) ?? agent.session?.header?.cwd)
+      const deny = [...new Set([...lean, ...workDeny(agent, names, process.env, { swarmable }), ...(workModesOn() && leanAgent(agent) ? leanModeDeny(agent, names) : [])])]
       if (deny.length) leadMasks.set(agent, agent.ctx.tools.restrict({ deny }))
     } catch {
       // Every tool stays: a full belt beats a broken one
+    }
+  }
+  ctx.on("agent/inbox/inserted", ({ agent, message }) => {
+    if (message?.source?.kind !== "user" || !isLead(agent)) return
+    const text = (Array.isArray(message.content) ? message.content : [])
+      .filter((p) => p?.type === "text")
+      .map((p) => p.text)
+      .join("\n")
+    latest.set(agent, { text })
+    // Work modes (src/work.js): this message's mode, by the person's command or by code
+    const working = workModesOn()
+    if (working) workForMessage(agent, text)
+    if (!smartLean() && !working) return
+    swarmed.delete(agent)
+    swarmNudged.delete(agent)
+    maskLead(agent, text)
+  })
+  // Swarm: a lead that ends its turn without splitting is told once, by code, to split or say why it can't
+  // (2026-12-16: a 9B lead, given no write tool, answered "I can't write" and stopped)
+  const swarmNudged = new WeakSet()
+  ctx.on("agent/status", ({ agent, status }) => {
+    if (status !== "idle" || !workModesOn() || !isLead(agent) || workOf(agent) !== "swarm") return
+    if (swarmed.has(agent) || swarmNudged.has(agent) || process.env.KRIYA_SWARM_CHILD === "1") return
+    if (!inGitRepo(folders.get(agent) ?? agent.session?.header?.cwd)) return
+    swarmNudged.add(agent)
+    try {
+      agent.followup(createUserMessage({ content: [{ type: "text", text: SWARM_NUDGE }], source: { kind: "kriya-loop", form: "notice", summary: "split with kriya_swarm" } }))
+    } catch (error) {
+      ctx.logger("kriya-loop").warn(`swarm: could not queue the nudge (${String(error?.message ?? error)})`)
     }
   })
   ctx.systemPrompt.section({ name: "tool:kriya_verify", order: ctx.systemPrompt.getSectionOrder("TOOL_BASH"), text: `${GUIDANCE}${v2 ? GUIDANCE_V2 : ""}${strictOn ? GUIDANCE_STRICT : ""}${defensiveOn ? GUIDANCE_DEFENSIVE : ""}${reconOn ? GUIDANCE_RECON : ""}${devenvOn ? devenvGuidance() : ""}` })

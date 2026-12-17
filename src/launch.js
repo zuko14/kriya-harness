@@ -6,7 +6,7 @@ import { broadcastRun } from "./daemon.js"
 import { BODY_ENCODING, ORCHESTRA_ALIAS, startGatewayProxy } from "./gateway-proxy.js"
 import { CASCADE_ALIAS, cascadeName, shortName } from "./orchestra.js"
 import { BASE_PATH, KriyaError, models, unreachable } from "./api.js"
-import { applyWorkforce, DEFAULT_MODE, modeEnv, SET_BY_PERSON, STANDALONE_SWITCHES } from "./modes.js"
+import { applyWorkforce, DEFAULT_MODE, modeEnv, SET_BY_PERSON, STANDALONE_SWITCHES, WORK_ENGINES } from "./modes.js"
 import { chosenLocal, LOCAL_WORKER, localPicks, localRoutes, localWorker } from "./local-model.js"
 import { launchOwn, ownFile, readOwn } from "./own-models.js"
 import { usageReporter } from "./own-usage.js"
@@ -176,6 +176,8 @@ export function launchEnv(device, base = process.env, mode = DEFAULT_MODE, tier 
     // Telemetry exporters are disabled rows in the kriya bundle; this is DSH's own switch too
     DSH_TELEMETRY_DISABLED: "1",
     KRIYA_CLIENT_VERSION: CLIENT_VERSION,
+    // The agent's shell (and the app's terminal) inherit this: `kriya mcp` there never grants trust or takes a key
+    KRIYA_AGENT_SHELL: "1",
     KRIYA_START_TIER: START_TIERS.includes(tier) ? tier : START_TIERS[0],
     // Read by the kriya provider row: the models the picker offers. Never from the shell
     // Standalone with a model of the person's own: no Kriya tier (none would answer); "none" matches no tier
@@ -462,6 +464,8 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
   const turned = applyWorkforce(process.env, tiers.workforce, standalone ? STANDALONE_SWITCHES : undefined)
   // The Developer tab from the owner's settings (standalone: always), unless the person said --no-cockpit
   if (tiers.cockpit && !(process.env[SET_BY_PERSON] ?? "").split(",").includes("cockpit")) process.env.KRIYA_COCKPIT = "on"
+  // Work modes (src/work.js) decide per session whether the critic, milestones, effort and auto-continue run
+  if (process.env.KRIYA_WORK_MODES === "on" && process.env.KRIYA_LOOP === "on") turned.push(...applyWorkforce(process.env, true, WORK_ENGINES))
   if (turned.length) say(`Harness 2.0 is on${standalone ? "" : " from your Kriya owner settings"}: ${turned.join(", ")}. Turn one off with --no-<name>, e.g. --no-${turned[0]}.`)
   // Crew (on by default, owner 2026-12-02): each step gets its role's cartridge, shipped with Kriya
   // Harness when Kriya serves none; only where the person didn't turn cartridges off themself

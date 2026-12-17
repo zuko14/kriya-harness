@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { dirname, extname, join } from "node:path"
 
 import { McpError, mcpSession, serverUrl, toolName } from "./mcp.js"
 import { CLIENT_VERSION, kriyaHome } from "./paths.js"
@@ -353,3 +353,9 @@ export async function mayRun({ server, tool, readOnlyMode, fullAccess = false, a
 /** The tools a server offers, as Kriya registers them: excluded ones left out, names namespaced. */
 export const offered = (server, tools) =>
   (tools ?? []).filter((t) => typeof t?.name === "string" && !server.exclude.includes(t.name)).map((t) => ({ name: toolName(server.id, t.name), tool: t }))
+
+/** A script given as the program runs with its interpreter: a model wrote `-- server.js` and the spawn failed (2026-12-16) */
+export function withInterpreter(command, args = []) {
+  const run = { ".js": "node", ".mjs": "node", ".cjs": "node", ".py": "python3" }[extname(String(command)).toLowerCase()]
+  return run ? { command: run, args: [command, ...args] } : { command, args }
+}

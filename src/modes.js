@@ -181,7 +181,13 @@ export const SWITCHES = [
   // Your MCP servers (plugins/my-mcp, plugins/mcp-servers; Kriya-Tavi docs/kriya-harness/MCP_SERVERS.md):
   // the servers the person adds on this computer, each call under its trust. On (owner, 2026-12-02)
   ["my-mcp", "KRIYA_MY_MCP", true],
+  // Work modes (src/work.js, Kriya-Tavi docs/kriya-harness/WORK_MODES.md): Quick, Boost, Investigate,
+  // Marathon, Swarm and Lean, chosen with /boost… or --work, else by code per message; needs the loop. Opt-in
+  ["work-modes", "KRIYA_WORK_MODES", false],
 ]
+
+/** The engines the work modes decide per session (src/work.js engines), on with them unless the person set one */
+export const WORK_ENGINES = Object.freeze(["critic", "milestones", "effort", "auto-continue"])
 
 /** Where the Editing Studio runs (src/edit/runtime/doctor.js SUPPORTED): macOS (Apple silicon, and Intel with KRIYA_EDIT=on until a real Intel Mac passes) and Windows x64. */
 export const EDIT_PLATFORMS = Object.freeze(["darwin-arm64", "win32-x64", "darwin-x64"])
@@ -274,7 +280,7 @@ export const WORKFORCE_SWITCHES = Object.freeze(["cartridges", "orchestra", "gat
 // Tiered tests and auto-continue too (owner, 2026-12-05: "everything we built on by default" in
 // Standalone): the plan's last step still runs the full check; continues stay capped (3 a session)
 // and stop at KRIYA_DAILY_CAP_USD
-export const STANDALONE_SWITCHES = Object.freeze([...WORKFORCE_SWITCHES.filter((flag) => flag !== "mcp"), "loop-v2", "anchor", "repo-tools", "provider-tools", "deploy", "tiered-tests", "auto-continue", "auto-check", "effort"])
+export const STANDALONE_SWITCHES = Object.freeze([...WORKFORCE_SWITCHES.filter((flag) => flag !== "mcp"), "loop-v2", "anchor", "repo-tools", "provider-tools", "deploy", "tiered-tests", "auto-continue", "auto-check", "effort", "work-modes"])
 
 /**
  * Turns on the owner's Harness 2.0 switches the person didn't set, when Kriya

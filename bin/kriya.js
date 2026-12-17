@@ -20,6 +20,7 @@ import { login } from "../src/login.js"
 import { setShare, shareStatus } from "../src/outcomes.js"
 import { latestSession, makeReceipt, makeReport, ReceiptError, verifyReceipt } from "../src/receipts.js"
 import { readRelease, ReleaseError, useRelease } from "../src/release.js"
+import { parseWork, WORK_MODES, WorkError } from "../src/work.js"
 import { APP_MODES, editDefault, editSupported, FULL_ACCESS_WARNING, MODES, ModeError, parseMode, planJob, SWITCHES, switchEnv, WORKFORCE_SWITCHES } from "../src/modes.js"
 import { CLIENT_VERSION, DSH_VERSION, kriyaHome } from "../src/paths.js"
 import { deleteDevice, ensureHome, kriyaUrl, readDevice } from "../src/store.js"
@@ -33,7 +34,7 @@ Usage:
   kriya login [--url <your Kriya address>] [--no-browser]
   kriya [--mode <mode>] [--no-loop] [--loop-v2] [--loop-guard] [--strict-loop] [--defensive] [--recon] [--jit-tools] [--no-browser-tools] [--router] [--no-budget] [--anchor] [--no-open] [--port <n>]
                         [--local-model [<url>]] [--local-model-name <name>]
-                        [--standalone] [--workforce] [--<switch> | --no-<switch>]
+                        [--standalone] [--workforce] [--work <work mode>] [--<switch> | --no-<switch>]
                         open the agent in your browser (local, 127.0.0.1)
                         --standalone: no Kriya account needed (also what happens when
                         you're signed out or Kriya is unreachable): your own API keys
@@ -42,7 +43,7 @@ Usage:
                         --local-model: a model on this computer (Ollama or LM Studio, found
                         by itself, or <url> on your network) builds; Kriya's model plans
                         and reviews. Needs the orchestra and your Kriya owner's switch
-  kriya run [--mode <mode>] [--no-loop] [--loop-v2] [--loop-guard] [--strict-loop] [--defensive] [--recon] [--jit-tools] [--no-browser-tools] [--router] [--no-budget] [--anchor] "<job>"
+  kriya run [--mode <mode>] [--work <work mode>] [--no-loop] [--loop-v2] [--loop-guard] [--strict-loop] [--defensive] [--recon] [--jit-tools] [--no-browser-tools] [--router] [--no-budget] [--anchor] "<job>"
                         run one job and print the answer (--json for events)
   kriya run --standalone "<job>"   the same, without a Kriya account
   kriya acp [--standalone]   the agent for editors: an ACP server on stdin/stdout
@@ -143,6 +144,13 @@ ${Object.entries(MODES)
   In the app, switch with the Permissions control or /permission, and type
   /plan to plan first. plan as a --mode is for kriya run.
 
+Work modes (--work; default auto, with --work-modes): how the agent works,
+  apart from what it may do. In the app, type /<name> [task]; /work auto
+  lets Kriya pick per message again, by code.
+${Object.entries(WORK_MODES)
+  .map(([name, mode]) => `  ${name.padEnd(12)}${mode.what}`)
+  .join("\n")}
+
 The Kriya loop (on; --no-loop turns it off): the agent checks its own work
   with kriya_verify, which runs the check you confirmed (kriya verify use)
   and reports pass, fail, or blocked after ${MAX_ATTEMPTS} failed runs, from the exit
@@ -236,7 +244,15 @@ function workforceArg(args, env = process.env) {
 
 // The loop, budget and kept-request switches (src/modes.js switchEnv), --workforce,
 // and --local-model [url] / --local-model-name <name> (S-1, src/local-model.js)
-const useLoop = (args) => (workforceArg(args), switchEnv(args), editDefault(), localModelArgs(args))
+// --work <mode>: the work mode when the person names none in the app (src/work.js); naming one turns work modes on
+function workArg(args, env = process.env) {
+  const value = parseWork(option(args, "--work"))
+  if (value === undefined) return
+  env.KRIYA_WORK = value
+  env.KRIYA_WORK_MODES ??= "on"
+}
+
+const useLoop = (args) => (workforceArg(args), workArg(args), switchEnv(args), editDefault(), localModelArgs(args))
 
 
 /** One line from the terminal without echoing it, or the first line of a pipe. Never an argument. */
@@ -453,18 +469,25 @@ async function main(argv) {
     }
     // Your MCP servers (src/my-mcp.js): the same file the Web UI's MCP page writes
     case "mcp": {
-      const { addServer, keysOf, PRESETS, readServers, removeServer, ServersError, sessionFor, setServerKey, updateServer } = await import("../src/my-mcp.js")
+      const { addServer, keysOf, PRESETS, readServers, removeServer, ServersError, sessionFor, setServerKey, updateServer, withInterpreter } = await import("../src/my-mcp.js")
       const [action, target] = args
+      // Inside a Kriya session (the agent's shell, with the person's approval of the command): adding a
+      // server is fine, but only the person grants it trust or types its key, in their own terminal or the MCP page
+      const agentShell = process.env.KRIYA_AGENT_SHELL === "1"
+      const yours = "only you can do that: in your own terminal, or on the MCP page of Kriya Harness"
       try {
+        if (agentShell && (action === "key" || (action === "trust" && args[2] === "allow"))) throw new ServersError(`From inside a Kriya session, ${action === "key" ? "a key isn't typed here" : "trust stays ask"}: ${yours}.`)
         if (action === "add") {
           const dash = args.indexOf("--")
-          const allow = args.includes("--allow") && (dash === -1 || args.indexOf("--allow") < dash)
+          const allow = !agentShell && args.includes("--allow") && (dash === -1 || args.indexOf("--allow") < dash)
           const url = option(args, "--url")
           if (PRESETS[target] && dash === -1 && !url) addServer({ preset: target, trust: allow ? "allow" : "ask" })
           else if (url) addServer({ id: target, transport: "http", url, trust: allow ? "allow" : "ask" })
-          else if (dash !== -1 && args[dash + 1]) addServer({ id: target, transport: "stdio", command: args[dash + 1], args: args.slice(dash + 2), trust: allow ? "allow" : "ask" })
+          else if (dash !== -1 && args[dash + 1]) addServer({ id: target, transport: "stdio", ...withInterpreter(args[dash + 1], args.slice(dash + 2)), trust: allow ? "allow" : "ask" })
           else throw new ServersError("kriya mcp add playwright | <name> -- <program> [args…] | <name> --url https://…")
-          say(`Added ${target}. Its tools are in every new session; check it with kriya mcp.`)
+          // In a session the agent reads this: name its tools, or a small model drives the server by hand (2026-12-16)
+          const named = agentShell ? ` In this session they're tools named mcp__${readServers().find((x) => x.id === target || x.name === target)?.id ?? target}__<tool>: call them directly, never the server by hand.` : ""
+          say(`Added ${target}. Its tools join running sessions on their next step, and every new one; check it with kriya mcp.${named}${agentShell && args.includes("--allow") ? ` Its actions ask first: allowing them is the person's (${yours}).` : ""}`)
           return 0
         }
         if (action === "key") {
@@ -493,7 +516,13 @@ async function main(argv) {
           say(`Removed ${target}.`)
           return 0
         }
-        if (action !== undefined) throw new ServersError(`Unknown mcp command ${action}.`)
+        // A guessing agent (`show`, `--help`) gets the commands in one reply, not a second guess (2026-12-17)
+        const usage = "kriya mcp (list, with each server's tools) | add playwright | add <name> -- <program> [args…] | add <name> --url https://… | on|off|remove <name> | trust <name> ask|allow | key <name>"
+        if (["help", "--help", "-h"].includes(action)) {
+          say(usage)
+          return 0
+        }
+        if (action !== undefined) throw new ServersError(`Unknown mcp command ${action}. ${usage}`)
       } catch (error) {
         if (error instanceof ServersError) {
           say(error.message)
@@ -822,7 +851,8 @@ async function main(argv) {
     case "run": {
       useLoop(args)
       const standalone = flag(args, "--standalone")
-      const mode = parseMode(option(args, "--mode"))
+      // Investigate changes nothing: with no --mode of the person's, it runs in Read only
+      const mode = parseMode(option(args, "--mode") ?? (process.env.KRIYA_WORK === "investigate" ? "read" : undefined))
       const device = readDevice()
       if (mode === "full") process.stderr.write(`${FULL_ACCESS_WARNING}\n`)
       // The job is the first argument that isn't a flag; plan asks for a plan
@@ -906,6 +936,7 @@ main(process.argv.slice(2)).then(
       error instanceof HandoffError ||
       error instanceof ServeError ||
       error instanceof ModeError ||
+      error instanceof WorkError ||
       error instanceof SkillsError ||
       error instanceof VerifyError ||
       error instanceof CheckpointError ||

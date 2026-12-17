@@ -50,6 +50,7 @@ export const LINKED = {
   "@kriya-ai/harness-sessions": join(PACKAGE_ROOT, "plugins", "sessions"),
   "@kriya-ai/harness-rea": join(PACKAGE_ROOT, "plugins", "rea"),
   "@kriya-ai/harness-router": join(PACKAGE_ROOT, "plugins", "router"),
+  "@kriya-ai/harness-work": join(PACKAGE_ROOT, "plugins", "work"),
   "@kriya-ai/harness-projects": join(PACKAGE_ROOT, "plugins", "projects"),
   "@kriya-ai/harness-fs-freshness": join(PACKAGE_ROOT, "plugins", "fs-freshness"),
   "@kriya-ai/harness-directory-picker": join(PACKAGE_ROOT, "plugins", "directory-picker"),

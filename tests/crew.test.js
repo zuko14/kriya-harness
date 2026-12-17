@@ -119,8 +119,11 @@ test("CR-05: a lane comes from the ledger: the builder's role, then the plan's, 
     ["data", "passed", false],
     ["ml", "failed", false],
     ["backend", "waiting", false],
-    [idle.steps[3].role, "waiting", true],
+    // No role's words describe a report: no guess (it used to say devops, from one stray word)
+    [null, "waiting", false],
   ])
+  const docker = lane({ progress: { ...progress, plan: { ...PLAN, steps: [...PLAN.steps.slice(0, 3), { title: "Package the service in a Docker container", doneWhen: "the image builds", files: [] }] } } })
+  assert.deepEqual([docker.steps[3].role, docker.steps[3].predicted], ["devops", true])
   assert.equal(idle.done, 1)
   assert.equal(idle.steps[1].gates[0].text, "EVAL · failed: below the baseline")
   assert.equal(idle.steps[0].detail.cartridge, "kriya-role-data@1.0.0")

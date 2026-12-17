@@ -274,14 +274,13 @@
       name: '@kriya-ai/harness-repo'
       disabled: !!js process.env.KRIYA_REPO_TOOLS !== 'on'
 
-# Own models (plugins/keyguard; Kriya-Tavi docs/kriya-harness/OWN_MODELS.md):
-# the person's API keys never reach a model. Redacted by hash from every tool
-# result, and the key file refused to tools. Only with saved keys
-# (KRIYA_KEY_HASHES from the launcher); otherwise it registers nothing
+# Keyguard (plugins/keyguard; Kriya-Tavi docs/kriya-harness/OWN_MODELS.md):
+# the person's API keys, MCP keys, web search key and Kriya sign-in never reach
+# a model. Redacted by hash from every tool result, and Kriya's secret files
+# refused to tools. Always on (2026-12-16: MCP and search keys were readable)
 - insert:
     - id: kriya-keyguard
       name: '@kriya-ai/harness-keyguard'
-      disabled: !!js (process.env.KRIYA_KEY_HASHES || '') === ''
 
 # Supabase and Render tools (plugins/providers; Kriya-Tavi docs/kriya-harness/
 # DEVELOPER_COCKPIT.md §4): reads through the person's own CLIs run freely; the
@@ -499,6 +498,15 @@
     - id: kriya-router
       name: '@kriya-ai/harness-router'
       disabled: !!js process.env.KRIYA_ROUTER !== 'on'
+
+# Work modes (plugins/work, src/work.js; Kriya-Tavi docs/kriya-harness/WORK_MODES.md):
+# /quick, /boost, /investigate, /marathon, /swarm, /lean and /work in the app.
+# The Kriya loop applies the choice. Off unless kriya was started with
+# --work-modes (KRIYA_WORK_MODES=on) and the loop; headless runs take --work
+- insert:
+    - id: kriya-work
+      name: '@kriya-ai/harness-work'
+      disabled: !!js process.env.KRIYA_WORK_MODES !== 'on' || process.env.KRIYA_LOOP !== 'on' || ctx.get('profileContext')?.name !== 'kriya'
 
 # Kriya modes (src/modes.js): the launcher sets KRIYA_SANDBOX,
 # KRIYA_APPROVAL and KRIYA_PRESET from `--mode`; anything else falls back

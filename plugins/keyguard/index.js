@@ -1,14 +1,21 @@
 import { createHash } from "node:crypto"
+import { readFileSync, statSync } from "node:fs"
+import { join } from "node:path"
+
+import { kriyaHome } from "../../src/paths.js"
 
 // Own models (Kriya-Tavi docs/kriya-harness/OWN_MODELS.md): the person's API
 // keys never reach a model. DSH's sandbox limits writes, not reads, so a tool
 // could print ~/.kriya/own-models.json. Two layers:
 // - every tool result passes through here last: any word whose sha256 is one
 //   of the saved keys' is replaced before the model sees it. This process holds
-//   only the hashes (KRIYA_KEY_HASHES, from the launcher), never a key;
+//   only hashes (KRIYA_KEY_HASHES from the launcher, and the ones secretHashes reads below);
 // - a tool call that names the key file is refused.
-// No saved key, no hashes: this registers nothing.
 
+// 2026-12-16 (owner's forensic pass): the same two layers for every secret Kriya keeps in its
+// home, not only own-model keys: MCP server keys, the web search key and the Kriya device token.
+// Their values are read from those files here (re-read when a file changes) and kept as hashes;
+// the file guard is registered always, not only when an own-model key exists.
 export const name = "kriya-keyguard"
 export const inject = ["tools"]
 
@@ -43,9 +50,11 @@ export function redactKeys(text, hashes) {
 }
 
 /** tools/post-execute (outermost): the model-facing content, keys replaced */
-export function redactHook(hashes) {
+export function redactHook(source) {
+  const current = typeof source === "function" ? source : () => source
   return async (_exec, result, next) => {
     const decision = await next()
+    const hashes = current()
     if (decision?.kind !== "accept") return decision
     if (Object.hasOwn(decision, "value")) {
       const text = JSON.stringify(decision.value)
@@ -64,13 +73,60 @@ export function redactHook(hashes) {
   }
 }
 
-/** A tool call that names the key file: refused */
-export const fileGuard = (exec) => (JSON.stringify(exec?.arguments ?? "").includes(KEY_FILE) ? "Kriya keeps your API keys out of the agent's reach: no tool reads or changes that file." : undefined)
+// Kriya's secret files: their names are Kriya's own, so naming one anywhere is refused
+export const SECRET_FILES = Object.freeze([KEY_FILE, "mcp-secrets.json", "web-search.json"])
+// The sign-in file's name is common in projects: refused only with Kriya's home in the call
+export const DEVICE_FILE = "device.json"
+
+/** A tool call that names one of Kriya's secret files: refused */
+export function fileGuard(exec, home = kriyaHome()) {
+  const args = JSON.stringify(exec?.arguments ?? "")
+  const named = SECRET_FILES.some((f) => args.includes(f)) || (args.includes(DEVICE_FILE) && (args.includes(".kriya") || args.includes(JSON.stringify(home).slice(1, -1))))
+  return named ? "Kriya keeps your API keys and sign-in out of the agent's reach: no tool reads or changes that file." : undefined
+}
+
+// Where each secret file keeps its values
+const SOURCES = [
+  [KEY_FILE, (v) => Object.values(v?.keys ?? {}).map((k) => k?.key)],
+  ["mcp-secrets.json", (v) => Object.values(v ?? {}).flatMap((server) => (server && typeof server === "object" ? Object.values(server) : []))],
+  ["web-search.json", (v) => [v?.key]],
+  [DEVICE_FILE, (v) => [v?.token]],
+]
+
+/**
+ * The hashes of every secret in Kriya's home (plus `base`), re-read only when a file changed.
+ * @returns {() => Set<string>}
+ */
+export function secretHashes(home = kriyaHome(), base = []) {
+  let seen = null
+  let hashes = new Set(base)
+  return () => {
+    const stamp = SOURCES.map(([f]) => {
+      try {
+        const st = statSync(join(home, f))
+        return `${st.mtimeMs}:${st.size}`
+      } catch {
+        return "-"
+      }
+    }).join("|")
+    if (stamp === seen) return hashes
+    seen = stamp
+    const next = new Set(base)
+    for (const [f, values] of SOURCES) {
+      try {
+        for (const value of values(JSON.parse(readFileSync(join(home, f), "utf8")))) if (typeof value === "string" && value.length >= 8) next.add(sha(value))
+      } catch {
+        // No file, or a broken one: nothing to hide from it
+      }
+    }
+    hashes = next
+    return hashes
+  }
+}
 
 export function apply(ctx) {
-  const hashes = new Set(String(process.env.KRIYA_KEY_HASHES ?? "").split(",").filter((h) => /^[0-9a-f]{64}$/.test(h)))
-  if (!hashes.size) return
+  const base = String(process.env.KRIYA_KEY_HASHES ?? "").split(",").filter((h) => /^[0-9a-f]{64}$/.test(h))
   // First in line, so it wraps every other listener and sees the final result
-  ctx.on("tools/post-execute", redactHook(hashes), true)
-  ctx.tools.guard(fileGuard)
+  ctx.on("tools/post-execute", redactHook(secretHashes(kriyaHome(), base)), true)
+  ctx.tools.guard((exec) => fileGuard(exec))
 }

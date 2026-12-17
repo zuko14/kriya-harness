@@ -48,8 +48,11 @@ test("ST-RUN-04: a fix with no red phase isn't verified", { timeout: 200_000 }, 
 test("ST-RUN-05: every strict scenario has a fixture", () => assert.equal(Object.keys(STRICT_SCENARIOS).length, 5))
 
 test("ST-RUN-06: recon and the syntax hook on a builder's real calls; JIT takes heavy tools from that builder only", { timeout: 200_000 }, async () => {
+  // On: JIT and smart lean (the defaults). Off: neither. Smart lean also hides heavy tools from a builder
+  // whose briefing names no UI work (2026-12-16: the off arm used to keep them only because "tests pass"
+  // wrongly gave this step the qa role, whose guidance talks about pages)
   const on = await runScenario("builder-tools", { flags: ["--strict-loop", "--recon", "--jit-tools"] })
-  const off = await runScenario("builder-tools", { flags: ["--strict-loop", "--recon"] })
+  const off = await runScenario("builder-tools", { flags: ["--strict-loop", "--recon"], env: { KRIYA_LEAN: "off" } })
   const report = JSON.stringify({ tools: on.builderTools, results: on.builderResults, off: off.builderToolChars, on: on.builderToolChars, stderr: on.stderr }).slice(0, 2500)
   const [read, outline, impact, broken, fixed] = on.builderResults
   assert.match(read, /Showing lines 1-400 of \d+\. Use offset=401/, report)

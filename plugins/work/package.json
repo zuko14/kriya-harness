@@ -1,0 +1,13 @@
+{
+  "name": "@kriya-ai/harness-work",
+  "description": "Work modes for Kriya Harness: /quick, /boost, /investigate, /marathon, /swarm, /lean and /work",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "license": "UNLICENSED"
+}

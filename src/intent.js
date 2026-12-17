@@ -1,4 +1,7 @@
 import { createRequire } from "node:module"
+import { join } from "node:path"
+
+import { PACKAGE_ROOT } from "./paths.js"
 
 // The intent router's brief (plugins/router; Kriya-Tavi
 // docs/kriya-harness/INTENT_ROUTER_AND_LONG_HORIZON.md): from the person's
@@ -110,11 +113,18 @@ export function pickSkills(request, skills, intents = classify(request)) {
   const usable = skills.filter((s) => s.invocation?.modelInvocable !== false && gateOpen(s.name, said))
   // The intents' own words join the query, so "it crashes" finds debugging skills
   const query = [request, ...intents.map((i) => i.label)].join(" ")
-  return rankSkills(query, usable)
-    .filter((r) => r.matched >= MIN_MATCHED)
-    .slice(0, MAX_SKILLS)
-    .map((r) => r.name)
+  // A skill whose own name the request says ("security", "review", "git") is offered first: the most deliberate signal
+  const named = usable.filter((s) => {
+    const phrase = s.name.replace(/^kriya-/, "").replace(/-/g, " ")
+    return phrase.length >= 3 && new RegExp(`\\b${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(said)
+  }).map((s) => s.name)
+  const ranked = rankSkills(query, usable).filter((r) => r.matched >= MIN_MATCHED).map((r) => r.name)
+  return [...new Set([...named, ...ranked])].slice(0, MAX_SKILLS)
 }
+
+// Web and visual skills are for UI work only, gated the same way (2026-12-16: "write unit tests" and a REST
+// endpoint were offered the browser-test skill)
+const DOMAIN_GATED = ["kriya-browser-test", "kriya-visual"]
 
 // Kriya's editing skills (kriya-skills/index.json, editing: true) are for video work only: one is offered
 // only when the request says one of its own keywords (owner, 2026-12-05: the Context tab showed captions
@@ -122,7 +132,7 @@ export function pickSkills(request, skills, intents = classify(request)) {
 const GATES = (() => {
   try {
     const { items } = createRequire(import.meta.url)("../kriya-skills/index.json")
-    return new Map(items.filter((s) => s.editing && Array.isArray(s.keywords) && s.keywords.length).map((s) => [s.id, s.keywords.map((k) => String(k).toLowerCase())]))
+    return new Map(items.filter((s) => (s.editing || DOMAIN_GATED.includes(s.id)) && Array.isArray(s.keywords) && s.keywords.length).map((s) => [s.id, s.keywords.map((k) => String(k).toLowerCase())]))
   } catch {
     // No index (a trimmed install): nothing gated
     return new Map()
@@ -148,6 +158,27 @@ export function inlineSkills(bodies) {
   return kept.map((b) => `\n\n<skill_content name="${String(b.name).replace(/[^\w.:-]/g, "")}">\n${b.content.trim()}\n</skill_content>`).join("")
 }
 
+// A request to give the agent itself a server, skill or plugin (the way Claude Code installs one):
+// "mcp" anywhere, or install/add… skill|plugin|server… for yourself / Kriya
+const MCP = /\b(mcp|model context protocol)\b/i
+const SETUP_VERB = /\b(install|add|set ?up|connect|link|enable|give)\b/i
+const SETUP_THING = /\b(skills?|plugins?|servers?|tools?)\b/i
+const SETUP_FOR = /\b(yourself|for you|to you|your own|kriya|harness)\b/i
+
+/** Whether the request asks to set up Kriya Harness itself (an MCP server, skills): in one sentence, any order */
+export const isSetup = (request) => {
+  const text = String(request ?? "")
+  return MCP.test(text) || text.split(/[.!?\n]+/).some((part) => SETUP_VERB.test(part) && SETUP_THING.test(part) && SETUP_FOR.test(part))
+}
+
+const CLI = `"${process.execPath}" "${join(PACKAGE_ROOT, "bin", "kriya.js")}"`
+export const SETUP_BRIEF = [
+  "Setting up Kriya Harness itself: add an MCP server with `kriya mcp add playwright`, `kriya mcp add <name> -- <program> [args…]` or `kriya mcp add <name> --url https://…`, and skills with `kriya skills link <folder>`, in the shell (the person approves the command).",
+  "A new server's tools join on your next step; `kriya mcp` and `kriya skills` show what's there.",
+  `If \`kriya\` isn't found, run ${CLI} in its place.`,
+  "Keys and trust are the person's: never ask for, read or type a key.",
+].join(" ")
+
 /**
  * The brief for one request, or "" when nothing is worth saying.
  * @param {string} request the person's latest message
@@ -164,8 +195,10 @@ export function brief(request, skills, toolNames, loaded = []) {
     .flatMap((i) => i.tools)
     .filter(([name]) => have.has(name) && !seen.has(name) && seen.add(name))
     .slice(0, 5)
-  if (!picked.length && !tools.length) return ""
+  const setup = (have.has("bash") || have.has("pwsh")) && isSetup(request)
+  if (!picked.length && !tools.length && !setup) return ""
   const lines = ["Routing for this request, chosen by Kriya Harness from its words (a hint, not a rule):"]
+  if (setup) lines.push(SETUP_BRIEF)
   if (intents.length) lines.push(`Intent: ${intents.map((i) => i.label).join("; ")}.`)
   if (intents[0]?.loop) lines.push(`Way of working: ${intents[0].loop}.`)
   if (have.has("kriya_plan") && intents.length && request.length <= SMALL && !request.includes("\n")) lines.push("This reads as one small change: do it directly; kriya_plan is for several parts.")

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { call, deviceFromEnv } from "./api.js"
-import { rankSkills } from "./intent.js"
+import { classify, rankSkills } from "./intent.js"
 import { PACKAGE_ROOT } from "./paths.js"
 
 // Harness 2.0 role cartridges (Kriya-Tavi docs/kriya-harness/upgrade_2.0/
@@ -73,9 +73,61 @@ export function selectCartridge(step, cartridges, { prefer } = {}) {
     const pinned = cartridges.find((c) => c.cartridge.role === prefer)
     if (pinned) return pinned
   }
-  const [best] = rankSkills(`${step.title} ${step.doneWhen}`, cartridges.map((c) => ({ name: c.id, description: c.description })))
-  return best ? cartridges.find((c) => c.id === best.name) : undefined
+  // By words: the title says the discipline; "done when" nearly always says "tests pass", so on its own it
+  // never picks a testing role (2026-12-16: a slug helper and an XSS fix both went to qa/sdet)
+  const docs = cartridges.map((c) => ({ name: c.id, description: c.description, whenToUse: roleWords(c.cartridge) }))
+  const testing = new Set(cartridges.filter((c) => TESTING_ROLES.includes(c.cartridge.role)).map((c) => c.id))
+  // Two shared words at least, as for skills: one word alone ("rendering", "helper") picked the wrong role
+  // A title in the security vocabulary (xss, csrf, injection, auth…) is a security step
+  const security = cartridges.find((c) => c.cartridge.role === "security")
+  if (security && classify(step.title).some((i) => i.id === "security")) return security
+  // The words people write for each discipline, in the title: most distinct hits wins, ties in ROLE_WORDS order
+  const said = String(step.title ?? "").toLowerCase()
+  const hits = Object.entries(ROLE_WORDS)
+    .map(([role, words]) => ({ role, n: words.filter((w) => wordRe(w).test(said)).length }))
+    .filter((r) => r.n > 0)
+    .sort((a, b) => b.n - a.n)
+  for (const { role } of hits) {
+    const c = cartridges.find((x) => x.cartridge.role === role)
+    if (c) return c
+  }
+  const title = String(step.title ?? "").replace(GENERIC, " ")
+  const [best] = rankSkills(title, docs).filter((r) => r.matched >= 2)
+  const [fallback] = best ? [] : rankSkills(`${title} ${String(step.doneWhen ?? "").replace(GENERIC, " ")}`, docs).filter((r) => r.matched >= 2 && !testing.has(r.name))
+  const pick = best ?? fallback
+  return pick ? cartridges.find((c) => c.id === pick.name) : undefined
 }
+
+const TESTING_ROLES = ["qa", "sdet"]
+
+// Each role's everyday words in step titles (whole words, an optional plural). The synced descriptions are
+// written for builders, not routing: "Containerise the service with Docker" found no role by them
+export const ROLE_WORDS = Object.freeze({
+  mobile: ["ios", "android", "swift", "kotlin", "flutter", "react native", "expo", "app store", "play store"],
+  graphics: ["shader", "webgl", "three.js", "gltf", "glsl", "particle"],
+  game: ["game", "player", "sprite", "enemy", "godot", "unity", "gameplay"],
+  ml: ["train", "training", "inference", "embedding", "llm", "classifier", "fine-tune", "fine tune", "rag", "evaluation", "eval", "machine learning", "dataset"],
+  database: ["database", "sql", "migration", "schema", "column", "postgres", "mysql", "sqlite", "prisma", "drizzle", "foreign key", "slow query"],
+  data: ["etl", "data pipeline", "dbt", "airflow", "warehouse", "ingestion", "ingest", "dag", "analytics"],
+  devops: ["docker", "dockerfile", "container", "containerise", "containerize", "ci", "ci pipeline", "deploy pipeline", "build pipeline", "github actions", "kubernetes", "k8s", "helm", "release"],
+  cloud: ["terraform", "aws", "gcp", "azure", "s3", "iam", "vpc", "lambda", "pulumi", "cdk", "infrastructure"],
+  systems: ["rust", "c++", "kernel", "allocator", "ffi", "embedded", "low-level", "syscall"],
+  designer: ["design system", "design token", "theme", "typography", "palette", "brand"],
+  frontend: ["page", "screen", "component", "ui", "form", "button", "modal", "navbar", "css", "react", "vue", "svelte"],
+  backend: ["api", "endpoint", "route", "handler", "server", "service", "controller", "webhook", "queue", "worker", "graphql", "rest"],
+  sdet: ["test harness", "test framework", "fixture", "factory", "flaky"],
+  qa: ["test plan", "test case", "acceptance test", "e2e", "end-to-end", "regression suite"],
+})
+const wordRe = (w) => new RegExp(`(?<![\\w.+-])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}s?(?![\\w+-])`, "i")
+// Verbs every step has: they say nothing about the discipline ("fix" matched game's "fixed-timestep")
+const GENERIC = /\b(fix\w*|add\w*|make|mak\w+|updat\w*|build\w*|creat\w*|implement\w*|writ\w*|chang\w*|new|support\w*|handl\w*|improv\w*)\b/gi
+
+/** A role's own vocabulary, from its synced contract: what it owns and reads, its detectors (SEC-XSS) and review questions */
+const roleWords = (c) =>
+  [...(c?.owns ?? []), ...(c?.reads ?? []), ...(c?.detectors ?? []).map((d) => d?.id), ...(c?.judgement ?? []).map((j) => j?.ask)]
+    .filter((x) => typeof x === "string")
+    .join(" ")
+    .replace(/[_-]/g, " ")
 
 /** The first lines of a builder's prompt with a cartridge: stable text only, so the cached prefix holds across builders of one role. */
 // The protocol every role shares, once in the harness instead of in all sixteen

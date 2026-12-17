@@ -172,7 +172,7 @@ function record(home, dir) {
  * @param {string} name a key of SCENARIOS
  * @param {{ client?: string, guard?: boolean, flags?: string[] }} [options]
  */
-export async function runScenario(name, { client: checkout = ROOT, guard = false, flags = [], defaults = false } = {}) {
+export async function runScenario(name, { client: checkout = ROOT, guard = false, flags = [], defaults = false, env = {} } = {}) {
   const client = resolve(checkout)
   const scenario = SCENARIOS[name] ?? STRICT_SCENARIOS[name] ?? TOOL_SCENARIOS[name] ?? DEFENSIVE_SCENARIOS[name]
   const home = freshHome()
@@ -225,7 +225,7 @@ export async function runScenario(name, { client: checkout = ROOT, guard = false
   } else {
     // defaults: the switches as a person gets them, none pinned
     const unset = Object.fromEntries(["GUARD", "STRICT", "DEF", "RECON", "JIT", "ROUTER", "LOOP"].map((k) => [{ GUARD: "KRIYA_LOOP_GUARD", STRICT: "KRIYA_STRICT_LOOP", DEF: "KRIYA_DEFENSIVE", RECON: "KRIYA_RECON", JIT: "KRIYA_JIT_TOOLS", ROUTER: "KRIYA_ROUTER", LOOP: "KRIYA_LOOP" }[k], ""]))
-    run = await start(client, [...args, "Finish the work"], dir, defaults ? unset : {}).done
+    run = await start(client, [...args, "Finish the work"], dir, { ...(defaults ? unset : {}), ...env }).done
   }
   const durationMs = Date.now() - started
   await fake.close()

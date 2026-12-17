@@ -196,3 +196,23 @@ test("IR-10: Kriya's video-editing skills are offered only when the request name
   assert.equal(gateOpen("kriya-debug", "anything"), true, "ungated")
   assert.ok(pickSkills("add burned in captions and subtitles to the video", catalog).includes("kriya-edit-captions"))
 })
+
+test("IR-SETUP: a request to set up Kriya itself names the commands; other plugins and servers don't", async () => {
+  const { brief, isSetup, SETUP_BRIEF } = await import("../src/intent.js")
+  for (const ask of ["install the playwright mcp server", "add an MCP server for GitHub", "link my skills folder to kriya", "install this plugin yourself", "give yourself a browser tool"]) assert.equal(isSetup(ask), true, ask)
+  for (const ask of ["add the eslint plugin to your config", "start the dev server", "install express", "fix the server crash"]) assert.equal(isSetup(ask), false, ask)
+  assert.ok(brief("install the playwright mcp server", [], ["bash", "read"]).includes(SETUP_BRIEF))
+  // No shell, no commands to name
+  assert.equal(brief("install the playwright mcp server", [], ["read"]), "")
+  assert.ok(!brief("install express", [], ["bash", "read"]).includes("kriya mcp"))
+})
+
+test("IR-AUDIT: web skills only for UI work; a skill the request names comes first", async () => {
+  const { shippedSkills } = await import("../plugins/kriya-tools/index.js")
+  const sk = shippedSkills({}).map((s) => ({ name: s.id, description: s.description, whenToUse: (s.keywords ?? []).join(", ") }))
+  assert.deepEqual(pickSkills("Write unit tests for src/money.js", sk), ["kriya-tdd"])
+  assert.ok(!pickSkills("Add a REST endpoint POST /orders with validation and tests", sk).includes("kriya-browser-test"))
+  assert.ok(pickSkills("Build a landing page with a responsive hero", sk).includes("kriya-browser-test"))
+  assert.equal(pickSkills("Review my last commit for security issues", sk)[0], "kriya-review")
+  assert.ok(pickSkills("Review my last commit for security issues", sk).includes("kriya-security"))
+})

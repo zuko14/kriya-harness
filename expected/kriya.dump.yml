@@ -1462,7 +1462,6 @@
   disabled: !!js process.env.KRIYA_REPO_TOOLS !== 'on'
 - id: kriya-keyguard
   name: '@kriya-ai/harness-keyguard'
-  disabled: !!js (process.env.KRIYA_KEY_HASHES || '') === ''
 - id: kriya-providers
   name: '@kriya-ai/harness-providers'
   disabled: !!js process.env.KRIYA_PROVIDER_TOOLS !== 'on'
@@ -1529,6 +1528,11 @@
 - id: kriya-router
   name: '@kriya-ai/harness-router'
   disabled: !!js process.env.KRIYA_ROUTER !== 'on'
+- id: kriya-work
+  name: '@kriya-ai/harness-work'
+  disabled: !!js >-
+    process.env.KRIYA_WORK_MODES !== 'on' || process.env.KRIYA_LOOP !== 'on' ||
+    ctx.get('profileContext')?.name !== 'kriya'
 - id: kriya-approvals
   name: '@kriya-ai/harness-approvals'
 - id: kriya-mirror
