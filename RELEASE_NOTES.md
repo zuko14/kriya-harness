@@ -1,5 +1,18 @@
 # Kriya Harness release notes
 
+## 2.6.0
+
+- **Added:** **Work modes & Swarm** (`src/swarm.js`), agent self-install of
+  MCP servers (asking to run `kriya mcp add` outside the sandbox), plus
+  routing and cartridge fixes.
+- **Added:** **Editing Studio** Media, Styles, Graphics, Thumbnail, Motion,
+  trim and mix, and a Tools dock; standalone media search, Intel Mac support,
+  intros, scenes, audio roles, NASA clips, caption proofreading, and
+  alternating cut sounds.
+- **Added:** **Windows x64 Editing Studio** support (on by default) with
+  AppContainer sandbox, `whisper.cpp` speech-to-text, signed `2026.11.4`
+  Media Runtime manifest, and long filtergraph file handling.
+
 ## 2.5.0
 
 - **Added:** **Cascade mode**, lean toolsets, local lead, auto-continue,
