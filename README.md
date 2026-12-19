@@ -307,17 +307,20 @@ carry over, and a skill never adds a tool or skips an approval. Skills in a
 project's `.dsh/skills` or `.agents/skills`, and in `~/.agents/skills`, are
 read too; your Kriya agent's own skills come on top.
 
-### Harness 3.0 (beta): everything off by default
+### Harness 3.0 (beta): on by default in Standalone, off by default signed in
 
-Kriya Harness 3.0 adds 27 switches on top of 2.6.0. Every one is **off** until
-you turn it on, and with all of them off Kriya behaves as 2.6.0 did. Turn one
-on with its flag (`kriya --side`, `kriya run --best-of-n "…"`), or all of them
-with `--harness3`. `kriya doctor --features` prints each switch, whether it's
-on and whether its self-check passes. In the browser, the **Kriya features**
-page shows the same list (with `--steer`), how often each switch ran this
-week, and lets you keep a few of them on for this computer (`side`, `agents`,
-`commands`, `diagnostics`, `context-engine`, `tool-search`, `local-memory`,
-`recall`, saved in `~/.kriya/switches.json`; a flag you pass still wins).
+Kriya Harness 3.0 adds 28 switches on top of 2.6.0. In **Standalone Mode**
+(`--standalone` or signed out), all 28 are **on by default** (override any
+with `--no-<name>` or `KRIYA_<NAME>=off`). When signed in, every 3.0 switch
+stays **off** until offered by Kriya or enabled explicitly (`kriya --side`,
+`kriya run --best-of-n "…"`, or `--harness3` for all of them); with all of
+them off Kriya behaves as 2.6.0 did. `kriya doctor --features` prints each
+switch, whether it's on and whether its self-check passes. In the browser, the
+**Kriya features** page shows the same list (with `--steer`), how often each
+switch ran this week, and lets you keep a few of them on for this computer
+(`side`, `agents`, `commands`, `diagnostics`, `context-engine`, `tool-search`,
+`local-memory`, `recall`, saved in `~/.kriya/switches.json`; a flag you pass
+still wins).
 
 | Area | Switches |
 | --- | --- |
@@ -326,7 +329,7 @@ week, and lets you keep a few of them on for this computer (`side`, `agents`,
 | Context and tools | `context-engine`, `tool-search`, `tool-repair`, `route-policy`, `diagnostics` |
 | Memory and learning | `local-memory`, `recall`, `skill-drafts`, `rules2` |
 | Connectivity | `automations`, `hooks`, `cc-compat`, `mcp-oauth`, `review-loop` |
-| Records and the interface | `run-record`, `steer` |
+| Records and the interface | `run-record`, `steer`, `activity-ui` |
 
 With `--steer` (3.2.0 interface): a running session's composer says
 "Enter queues · ⌘↵/Ctrl+Enter steers"; a Design session's plan opens in a

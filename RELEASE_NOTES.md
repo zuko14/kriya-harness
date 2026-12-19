@@ -1,12 +1,25 @@
 # Kriya Harness release notes
 
-## Unreleased: Harness 3.0 (beta, every switch off)
+## 3.0.0
 
-- **Added:** 27 Harness 3.0 switches, all off by default; with them off,
-  Kriya behaves as 2.6.0. `--harness3` turns them all on;
+- **Added:** 28 Harness 3.0 switches (`modes3`, `verify-at-end`, `custom-modes`,
+  `kriya-presets`, `commands`, `side`, `agents`, `best-of-n`, `swarm2`,
+  `governor`, `mission`, `context-engine`, `tool-search`, `tool-repair`,
+  `route-policy`, `diagnostics`, `local-memory`, `recall`, `skill-drafts`,
+  `rules2`, `automations`, `hooks`, `cc-compat`, `mcp-oauth`, `review-loop`,
+  `run-record`, `steer`, and `activity-ui`). In **Standalone Mode**
+  (`--standalone` or signed out), all 28 switches are now **on by default**
+  (`--no-<name>` / `KRIYA_<NAME>=off` disables any individual switch). Signed-in
+  defaults stay off unless offered by Kriya or enabled with `--harness3` /
+  per-switch flags; with all 3.0 switches off, Kriya behaves as 2.6.0.
   `kriya doctor --features` and the Kriya features page show each switch's
   state, self-check and this week's activations. Eight of them can be kept on
   per computer (`~/.kriya/switches.json`); a flag you pass still wins.
+- **Added:** **Live Step Checklist & Collapsible Activity UI**
+  (`activity-ui`, on by default in Standalone): proof-backed step checklist,
+  single collapsed live activity bar/drawer with elapsed timer and telemetry,
+  redacted failure drill-down, subagent status chips, and Option 1A active-turn
+  duplicate-process hiding with a `Show raw steps` / `Hide raw steps` toggle.
 - **Added:** the 3.2.0 interface behind `--steer`: the steer label on a
   running composer, the Design plan tab (comments per section and step,
   versions, Approve and build), the Findings tab (invalid findings dropped
@@ -23,6 +36,16 @@
   never one whose run is still going.
 - **Fixed:** `kriya doctor --features` on a signed-out computer reported
   `local-memory` as unavailable; signed out is Standalone.
+- **Fixed:** **Run board** sidebar label disambiguated from Harness 2.0's
+  **Missions** (`HXR-35`); concurrent session-delete guard prevents racing
+  into HTTP 400 (`HXR-60`); `plugins/work/client.js` stops polling after
+  HTTP `404` when `modes3` is off (`HXR-64`); headless `preset-kriya-*`
+  activation warnings eliminated outside the `kriya` web profile.
+- **Fixed:** cross-platform Linux & Windows compatibility (`HXR-65`):
+  inline stdin piping for hooks (works inside Linux `bwrap --tmpfs /tmp` and
+  Windows `pwsh`), PowerShell quoting and `.cmd`/`.exe` shim preference in
+  diagnostics, and canonical `safeRealpath` handling for Windows 8.3 short
+  paths in run records, diagnostics, rules, and workspace skills.
 
 ## 2.6.0
 
