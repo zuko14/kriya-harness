@@ -63,7 +63,8 @@ export function ruleText(command, failure) {
  * @returns {undefined | { text: string }} the new proposal, if this made one
  */
 export function noteFailure(root, command, failure, now = () => new Date()) {
-  const value = load(root)
+  const key = projectRoot(root)
+  const value = load(key)
   const sig = signature(command, failure)
   const count = (value.seen[sig]?.count ?? 0) + 1
   value.seen[sig] = { count, at: now().toISOString() }
@@ -75,7 +76,7 @@ export function noteFailure(root, command, failure, now = () => new Date()) {
     made = { sig, kind: failure.kind, text: ruleText(command, failure), at: now().toISOString() }
     value.proposed.push(made)
   }
-  store(root, value)
+  store(key, value)
   return made && { text: made.text }
 }
 
@@ -185,7 +186,8 @@ export function fixText({ command, kind, step, files = [] }) {
  * its fix, once per (command, class, step). @returns {{ text: string }[]} the new proposals
  */
 export function proposeFromProgress(root, progress, now = () => new Date()) {
-  const value = load(root)
+  const key = projectRoot(root)
+  const value = load(key)
   const made = []
   const failed = new Map()
   for (const run of progress?.runs ?? []) {
@@ -200,7 +202,7 @@ export function proposeFromProgress(root, progress, now = () => new Date()) {
       made.push({ text: rule.text })
     }
   }
-  if (made.length) store(root, value)
+  if (made.length) store(key, value)
   return made
 }
 

@@ -6,14 +6,14 @@ import { test } from "node:test"
 
 import { apply as applyRouter } from "../plugins/router/index.js"
 import { answer, apply as applySkills, ROUTES } from "../plugins/skills/index.js"
-import { setSkillSwitch, switchProvider } from "../src/skill-switches.js"
+import { safeRealpath, setSkillSwitch, switchProvider } from "../src/skill-switches.js"
 import { freshHome } from "./helpers.js"
 
 // Harness 3.0 HX1 (HXF-01…03): one Web UI holds sessions in several folders, so
 // skills and skill switches follow the session's folder, not the folder Kriya was
 // started in. process.cwd() stays only as the fallback when there is no session.
 
-const folder = (prefix) => realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+const folder = (prefix) => safeRealpath(mkdtempSync(join(tmpdir(), prefix)))
 const agentIn = (cwd) => ({ id: `agent-${cwd}`, session: { header: { cwd } } })
 
 /** The router on a fake DSH that records what it was asked */

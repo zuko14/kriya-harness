@@ -51,9 +51,9 @@ test("HXT-REG-01: every profile keeps 2.6.0's composed config; new rows only, ea
   }
 })
 
-// The real pinned DSH with a scripted model; not part of the Windows job (tmp folders, symlinks)
+// The real pinned DSH with a scripted model; 2.6.0 snapshots were recorded on macOS (bash vs pwsh on Windows)
 for (const name of Object.keys(SESSIONS)) {
-  test(`HXT-REG-02: ${name}: the first two agent requests equal 2.6.0's`, { timeout: 240000 }, async () => {
+  test(`HXT-REG-02: ${name}: the first two agent requests equal 2.6.0's`, { timeout: 240000, skip: process.platform === "win32" && "2.6.0 snapshots were recorded on macOS (bash vs pwsh); HXT-REG-03 verifies modes3 parity on Windows" }, async () => {
     assert.deepEqual(await snapshot(name), json(join(HX, "snapshots", `${name}.json`)))
   })
 }

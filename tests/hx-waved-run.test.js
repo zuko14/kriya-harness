@@ -229,6 +229,7 @@ test("HXT-SIL-diagnostics: unconfirmed → a skip; confirmed → the checker run
     const tsc = join(dir, "node_modules", ".bin", "tsc")
     writeFileSync(tsc, "#!/bin/sh\necho \"src/a.ts(1,7): error TS2322: Type 'string' is not assignable to type 'number'.\"\nexit 2\n")
     chmodSync(tsc, 0o755)
+    if (process.platform === "win32") writeFileSync(`${tsc}.cmd`, "@echo off\r\necho src/a.ts(1,7): error TS2322: Type 'string' is not assignable to type 'number'.\r\nexit /b 2\r\n")
     return dir
   }
   const script = () => {

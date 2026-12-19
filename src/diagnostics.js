@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve, sep } from "node:path"
 
 import { kriyaHome } from "./paths.js"
-import { projectRoot } from "./skill-switches.js"
+import { projectRoot, safeRealpath } from "./skill-switches.js"
 
 // Diagnostics after edits (Harness 3.0 HX12, switch diagnostics; Kriya-Tavi
 // docs/kriya-harness/upgrade_3.0/PERFORMANCE_ENGINE.md §6, REAUDIT HXR-10, spike HXS-8): after an
@@ -21,29 +21,33 @@ export const BUDGET_MS = 20_000
 export const MAX_CHARS = 1500
 export const HEADING = "Diagnostics after this edit"
 
-const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
+const q = (s, platform = process.platform) => (platform === "win32" ? `'${String(s).replace(/'/g, "''")}'` : `'${String(s).replace(/'/g, `'\\''`)}'`)
+const callBin = (bin, args, platform = process.platform) => (platform === "win32" ? `& ${q(bin, platform)} ${args}` : `${q(bin, platform)} ${args}`)
 const onPath = (bin) => spawnSync(process.platform === "win32" ? "where" : "which", [bin], { stdio: "ignore" }).status === 0
 const has = (root, ...names) => names.some((n) => existsSync(join(root, n)))
-const firstBin = (root, ...names) => names.map((n) => join(root, n)).find((p) => existsSync(p))
-const rel = (root, file) => relative(root, resolve(root, file)).split(sep).join("/")
+const firstBin = (root, names, platform = process.platform) => {
+  const candidates = platform === "win32" ? names.flatMap((n) => (/\.(?:cmd|exe|bat|ps1)$/i.test(n) ? [n] : [`${n}.cmd`, `${n}.exe`, n])) : names
+  return candidates.map((n) => join(root, n)).find((p) => existsSync(p))
+}
+const rel = (root, file) => relative(root, safeRealpath(resolve(root, file))).split(sep).join("/")
 
 /** The checkers this project already has, from its own files only; nothing is installed */
-export function detectCheckers(cwd, { path = onPath } = {}) {
+export function detectCheckers(cwd, { path = onPath, platform = process.platform } = {}) {
   const root = projectRoot(cwd)
   const out = []
-  const tsc = firstBin(root, "node_modules/.bin/tsc")
+  const tsc = firstBin(root, ["node_modules/.bin/tsc"], platform)
   if (tsc && has(root, "tsconfig.json")) {
     // Incremental, with the build info in the OS temp folder (allowed by the folder sandbox; HXR-10)
     const info = join(tmpdir(), `kriya-tsc-${createHash("sha256").update(root).digest("hex").slice(0, 12)}.tsbuildinfo`)
-    out.push({ id: "tsc", label: "TypeScript (tsc --noEmit)", files: /\.[cm]?tsx?$/, scope: "file", command: () => `${q(tsc)} --noEmit --incremental --tsBuildInfoFile ${q(info)} -p tsconfig.json --pretty false` })
+    out.push({ id: "tsc", label: "TypeScript (tsc --noEmit)", files: /\.[cm]?tsx?$/, scope: "file", command: () => callBin(tsc, `--noEmit --incremental --tsBuildInfoFile ${q(info, platform)} -p tsconfig.json --pretty false`, platform) })
   }
-  const eslint = firstBin(root, "node_modules/.bin/eslint")
+  const eslint = firstBin(root, ["node_modules/.bin/eslint"], platform)
   if (eslint && has(root, "eslint.config.js", "eslint.config.mjs", "eslint.config.cjs", "eslint.config.ts", ".eslintrc", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.json", ".eslintrc.yml", ".eslintrc.yaml"))
-    out.push({ id: "eslint", label: "ESLint", files: /\.[cm]?[jt]sx?$/, scope: "file", command: (file) => `${q(eslint)} --format unix ${q(file)}` })
-  const pyright = firstBin(root, "node_modules/.bin/pyright", ".venv/bin/pyright", "venv/bin/pyright")
-  const mypy = firstBin(root, ".venv/bin/mypy", "venv/bin/mypy")
-  if (pyright) out.push({ id: "pyright", label: "Pyright", files: /\.pyi?$/, scope: "file", command: (file) => `${q(pyright)} ${q(file)}` })
-  else if (mypy) out.push({ id: "mypy", label: "mypy", files: /\.pyi?$/, scope: "file", command: (file) => `${q(mypy)} --no-error-summary --show-column-numbers ${q(file)}` })
+    out.push({ id: "eslint", label: "ESLint", files: /\.[cm]?[jt]sx?$/, scope: "file", command: (file) => callBin(eslint, `--format unix ${q(file, platform)}`, platform) })
+  const pyright = firstBin(root, platform === "win32" ? ["node_modules/.bin/pyright", ".venv/Scripts/pyright", "venv/Scripts/pyright", ".venv/bin/pyright", "venv/bin/pyright"] : ["node_modules/.bin/pyright", ".venv/bin/pyright", "venv/bin/pyright"], platform)
+  const mypy = firstBin(root, platform === "win32" ? [".venv/Scripts/mypy", "venv/Scripts/mypy", ".venv/bin/mypy", "venv/bin/mypy"] : [".venv/bin/mypy", "venv/bin/mypy"], platform)
+  if (pyright) out.push({ id: "pyright", label: "Pyright", files: /\.pyi?$/, scope: "file", command: (file) => callBin(pyright, q(file, platform), platform) })
+  else if (mypy) out.push({ id: "mypy", label: "mypy", files: /\.pyi?$/, scope: "file", command: (file) => callBin(mypy, `--no-error-summary --show-column-numbers ${q(file, platform)}`, platform) })
   if (has(root, "go.mod") && path("go")) out.push({ id: "go-vet", label: "go vet", files: /\.go$/, scope: "package", command: (file) => `go vet ./${dirname(file) === "." ? "" : `${dirname(file)}/`}` })
   if (has(root, "Cargo.toml") && path("cargo")) out.push({ id: "cargo-check", label: "cargo check", files: /\.rs$/, scope: "crate", command: () => "cargo check --message-format short --quiet" })
   return out

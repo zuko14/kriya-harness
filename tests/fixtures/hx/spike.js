@@ -5,6 +5,7 @@ import { join } from "node:path"
 
 import { startFakeKriya } from "../../fake-kriya.js"
 import { freshHome, ROOT } from "../../helpers.js"
+import { safeRealpath } from "../../../src/skill-switches.js"
 
 // Harness 3.0 HX0 spikes and regression snapshots on the real, pinned DSH with
 // a scripted model (the fake Kriya gateway). A throwaway Kriya home per run;
@@ -34,7 +35,7 @@ export function kriya(args, cwd, env = {}) {
 }
 
 export function folder(files = {}) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "kriya-hx-")))
+  const dir = safeRealpath(mkdtempSync(join(tmpdir(), "kriya-hx-")))
   mkdirSync(join(dir, ".git"))
   for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, name), body)
   return dir
@@ -80,7 +81,7 @@ export function filesContaining(root, needle) {
       if (!stat) continue
       if (stat.isDirectory()) {
         if (name !== "node_modules") walk(path)
-      } else if (stat.size < 20_000_000 && readFileSync(path, "utf8").includes(needle)) found.push(path.slice(root.length + 1))
+      } else if (stat.size < 20_000_000 && readFileSync(path, "utf8").includes(needle)) found.push(path.slice(root.length + 1).replace(/\\/g, "/"))
     }
   }
   walk(root)
@@ -91,11 +92,16 @@ export const toolNames = (body) => (body?.tools ?? []).map((t) => t.function?.na
 export const lastUser = (body) => JSON.stringify(body?.messages?.findLast((m) => m.role === "user")?.content ?? "")
 
 /** A request body with this run's folder, home, ids and call ids replaced, so two runs compare byte for byte. */
-export const normalized = (run, body) =>
-  JSON.stringify(body)
-    .split(run.dir)
-    .join("<dir>")
-    .split(run.home)
-    .join("<home>")
+export const normalized = (run, body) => {
+  const variants = (value) => {
+    const once = JSON.stringify(value).slice(1, -1)
+    const twice = JSON.stringify(once).slice(1, -1)
+    return [...new Set([twice, once, value])].sort((a, b) => b.length - a.length)
+  }
+  let out = JSON.stringify(body)
+  for (const v of variants(run.dir)) out = out.split(v).join("<dir>")
+  for (const v of variants(run.home)) out = out.split(v).join("<home>")
+  return out
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<id>")
     .replace(/call_[A-Za-z0-9_-]+/g, "<call>")
+}

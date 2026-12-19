@@ -26,11 +26,13 @@ test("HXS-10: name pattern, duplicate throw, list(agent), and per-agent commands
   assert.match(tried["global btw+"].error, /must match \/\^\[a-z\]\[a-z0-9_-\]\*\$\/u/)
   assert.match(tried["global mcp:x:y"].error, /must match/)
   assert.equal(tried["global btw-read"].ok, true)
-  // In kriya-run, `plan` and `compact` registered from a Kriya plugin did NOT throw: DSH's own aren't in
-  // that layer when Kriya's plugins apply. The registry is no guard against taking a DSH name, so the
-  // reserved list (MODES §8 rule 2) is required, not optional
-  assert.equal(tried["global plan"].ok, true)
-  assert.equal(tried["global compact"].ok, true)
+  // In kriya-run, dsh-plan-mode and dsh-command-compact register via ctx.inject asynchronously, so
+  // depending on load order they either haven't registered yet (ok: true — proving the reserved list
+  // in MODES §8 rule 2 is required) or already registered (ok: false, "already registered").
+  for (const name of ["plan", "compact"]) {
+    const t = tried[`global ${name}`]
+    if (!t.ok) assert.match(t.error, new RegExp(`command "${name}" is already registered`))
+  }
   // list(agent) answers before registering: effective names, sorted, one per name
   assert.deepEqual(seen.names, [...seen.names].sort())
   for (const name of ["btw-read", "compact", "feedback", "goal", "hxdup", "permission", "plan"]) assert.ok(seen.names.includes(name), name)

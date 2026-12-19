@@ -121,12 +121,25 @@ export function hooksFor(files, event, tool = "") {
 }
 
 const quote = (text) => `'${String(text).replace(/'/g, `'\\''`)}'`
+const psQuote = (text) => `'${String(text).replace(/'/g, "''")}'`
 
 /**
- * The command line the session's shell runs: the payload file on stdin, the hook's variables set.
+ * The command line the session's shell runs: the payload on stdin, the hook's variables set.
  * The payload's tool input is redacted.
+ * With `inline: true`, returns `{ line, stdin, cleanup }` so the shell pipes stdin directly without
+ * writing to /tmp (Linux bwrap mounts a fresh tmpfs over /tmp in workspace-write mode) and uses
+ * PowerShell variable syntax on Windows.
  */
-export function hookCommand({ command, payload, path, dir = tmpdir() }) {
+export function hookCommand({ command, payload, path, dir = tmpdir(), platform = process.platform, inline = false }) {
+  if (inline) {
+    const stdin = JSON.stringify(payload)
+    if (platform === "win32") {
+      const vars = [`$env:KRIYA_HOOK_EVENT=${psQuote(payload.hook_event_name)}`, `$env:CLAUDE_PROJECT_DIR=${psQuote(payload.cwd)}`, ...(path ? [`$env:KRIYA_HOOK_PATH=${psQuote(path)}`] : [])]
+      return { line: `${vars.join("; ")}; ${command}`, stdin, cleanup: () => {} }
+    }
+    const vars = [`export KRIYA_HOOK_EVENT=${quote(payload.hook_event_name)}`, `export CLAUDE_PROJECT_DIR=${quote(payload.cwd)}`, ...(path ? [`export KRIYA_HOOK_PATH=${quote(path)}`] : [])]
+    return { line: `${vars.join("; ")}; ( ${command}\n)`, stdin, cleanup: () => {} }
+  }
   mkdirSync(dir, { recursive: true })
   const file = join(dir, `kriya-hook-${randomUUID()}.json`)
   writeFileSync(file, JSON.stringify(payload), { mode: 0o600 })
@@ -161,10 +174,10 @@ export async function runHooks(list, { payload, path, run, limit }) {
   const failed = []
   let ran = 0
   for (const h of list) {
-    const { line, cleanup } = hookCommand({ command: h.command, payload, path })
+    const { line, stdin, cleanup } = hookCommand({ command: h.command, payload, path, inline: true })
     let result
     try {
-      result = await run(line, { timeoutMs: h.timeout * 1000 })
+      result = await run(line, { timeoutMs: h.timeout * 1000, stdin })
     } catch (error) {
       result = { exitCode: null, stdout: "", stderr: String(error?.message ?? error) }
     } finally {

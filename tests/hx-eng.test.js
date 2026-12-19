@@ -7,7 +7,7 @@ import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { zstdDecompressSync } from "node:zlib"
 
 import { readRecord, recordFile } from "../src/runrecord.js"
@@ -26,10 +26,52 @@ function repo() {
   return { root, worktrees: () => g("worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).length }
 }
 
+// Node 24.9.0's zstdDecompressSync stops after the first frame of a concatenated Zstd log;
+// walk complete RFC 8878 frame boundaries and decompress each frame so every event is read.
+const ZSTD_MAGIC = 0xfd2fb528
+function decompressZstdFrames(buffer) {
+  const parts = []
+  let offset = 0
+  while (offset < buffer.length) {
+    const start = offset
+    if (buffer.length - offset < 4 || buffer.readUInt32LE(offset) !== ZSTD_MAGIC) break
+    offset += 4
+    if (offset >= buffer.length) break
+    const descriptor = buffer.readUInt8(offset++)
+    const contentSizeFlag = descriptor >>> 6
+    const singleSegment = (descriptor & 32) !== 0
+    const checksum = (descriptor & 4) !== 0
+    const dictFlag = descriptor & 3
+    const dictBytes = dictFlag === 3 ? 4 : dictFlag
+    const sizeBytes = contentSizeFlag === 0 ? (singleSegment ? 1 : 0) : 1 << contentSizeFlag
+    offset += (singleSegment ? 0 : 1) + dictBytes + sizeBytes
+    let ok = offset <= buffer.length
+    while (ok) {
+      if (buffer.length - offset < 3) { ok = false; break }
+      const header = buffer.readUIntLE(offset, 3)
+      offset += 3
+      const last = (header & 1) !== 0
+      const type = (header >>> 1) & 3
+      const size = header >>> 3
+      if (type === 3) { ok = false; break }
+      offset += type === 1 ? 1 : size
+      if (offset > buffer.length) { ok = false; break }
+      if (last) break
+    }
+    if (!ok) break
+    if (checksum) {
+      if (buffer.length - offset < 4) break
+      offset += 4
+    }
+    parts.push(zstdDecompressSync(buffer.subarray(start, offset)))
+  }
+  return Buffer.concat(parts)
+}
+
 // A child that makes a claimed run folder with two worktrees, says so, then hangs mid-step
 function crashingRun(home, root, kind) {
   const dir = kind === "swarm" ? join(home, "swarm", "abcd", "run1") : join(home, "bon", "sess", "3")
-  const code = `import { addWorktree, claimRunDir } from ${JSON.stringify(SWARM)}
+  const code = `import { addWorktree, claimRunDir } from ${JSON.stringify(pathToFileURL(SWARM).href)}
 import { mkdirSync } from "node:fs"
 mkdirSync(${JSON.stringify(dir)}, { recursive: true })
 claimRunDir(${JSON.stringify(dir)})
@@ -37,8 +79,24 @@ await addWorktree(${JSON.stringify(root)}, ${JSON.stringify(join(dir, "1"))}, "H
 await addWorktree(${JSON.stringify(root)}, ${JSON.stringify(join(dir, "2"))}, "HEAD")
 console.log("mid-step")
 setInterval(() => {}, 1000)`
-  const child = spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "inherit"] })
-  return new Promise((resolve) => child.stdout.on("data", (b) => /mid-step/.test(b) && resolve({ child, dir })))
+  const child = spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "pipe"] })
+  let err = ""
+  child.stderr.on("data", (d) => (err += d))
+  return new Promise((resolve, reject) => {
+    let settled = false
+    child.stdout.on("data", (b) => {
+      if (!settled && /mid-step/.test(b)) {
+        settled = true
+        resolve({ child, dir })
+      }
+    })
+    child.once("exit", (code, sig) => {
+      if (!settled) {
+        settled = true
+        reject(new Error(`crashingRun exited early (code=${code}, sig=${sig}): ${err.slice(-800)}`))
+      }
+    })
+  })
 }
 
 test("HXT-ENG-04a: SIGKILL mid-step, then the sweep removes the worktrees and folders; a live owner's are kept", async () => {
@@ -268,7 +326,7 @@ test("HXT-ENG-04d (PT-ENG-04): SIGKILL mid-step then resume on the same KRIYA_HO
     // DSH's persisted session log closed the interrupted turn with an interrupted turn/end
     const sessionFiles = readdirSync(home, { recursive: true }).map(String).filter((f) => f.includes(sessionId) && f.endsWith("session.v4.jsonl.zstd"))
     assert.ok(sessionFiles.length >= 1, `no session log found for ${sessionId} in ${readdirSync(home, { recursive: true }).slice(0, 30).join(", ")}`)
-    const events = zstdDecompressSync(readFileSync(join(home, sessionFiles[0]))).toString("utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
+    const events = decompressZstdFrames(readFileSync(join(home, sessionFiles[0]))).toString("utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
     assert.ok(events.some((e) => e.type === "turn/end" && e.data?.reason?.kind === "interrupted"), `no interrupted turn/end in ${JSON.stringify(events.filter((e) => e.type === "turn/end"))}`)
     const closed = events.find((e) => e.type === "tool/result" && e.data?.message?.toolCallId === "call_hang")
     assert.ok(closed, `interrupted tool call was never closed on resume: ${JSON.stringify(events.filter((e) => e.type === "tool/result"))}`)

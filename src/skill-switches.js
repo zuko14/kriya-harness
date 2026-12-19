@@ -27,7 +27,7 @@ export function projectRoot(cwd) {
 // Windows: one folder has several spellings (8.3 short names such as RUNNER~1,
 // any letter case). The native resolver gives the one canonical spelling, so the
 // CLI and the agent's process key a project the same way. Elsewhere: as before
-function safeRealpath(path) {
+export function safeRealpath(path) {
   try {
     return process.platform === "win32" ? realpathSync.native(path) : realpathSync(path)
   } catch {

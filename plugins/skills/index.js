@@ -7,8 +7,7 @@ import {
   SkillsError,
   unlinkSkill,
 } from "../../src/local-skills.js"
-import { offFor, setSkillSwitch, SwitchError } from "../../src/skill-switches.js"
-import { realpathSync } from "node:fs"
+import { offFor, safeRealpath, setSkillSwitch, SwitchError } from "../../src/skill-switches.js"
 
 import { kriyaSkills } from "../kriya-tools/index.js"
 
@@ -159,13 +158,8 @@ export async function answer(handler, request, log = () => {}) {
 export function workspaceOf(registry, request) {
   const named = new URL(request.url).searchParams.get("workspace")
   if (!named) return process.cwd()
-  let path
-  try {
-    path = realpathSync(named)
-  } catch {
-    path = undefined
-  }
-  const found = path && registry?.list().find((w) => w.path === path)
+  const path = safeRealpath(named)
+  const found = path && registry?.list().find((w) => safeRealpath(w.path) === path)
   if (!found) throw new SkillsError("That folder isn't a project open in Kriya Harness.")
   return found.path
 }

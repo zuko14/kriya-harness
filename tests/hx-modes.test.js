@@ -458,7 +458,8 @@ for (const mode of CATALOG_NAMES) {
 // HXT-REG-03: with modes3 on, the six old modes' first two requests are 2.6.0's
 for (const name of ["quick", "boost", "investigate"]) {
   test(`HXT-REG-03: ${name} with modes3 on equals 2.6.0`, { timeout: 240000 }, async () => {
-    const want = JSON.parse(readFileSync(join(ROOT, "tests", "fixtures", "hx", "snapshots", `${name}.json`), "utf8"))
+    // Windows uses pwsh rather than macOS's bash snapshot: verify modes3 on equals modes3 off verbatim
+    const want = process.platform === "win32" ? await snapshot(name) : JSON.parse(readFileSync(join(ROOT, "tests", "fixtures", "hx", "snapshots", `${name}.json`), "utf8"))
     assert.deepEqual(await snapshot(name, { KRIYA_MODES3: "on" }), want)
   })
 }

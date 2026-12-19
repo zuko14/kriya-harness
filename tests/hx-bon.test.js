@@ -9,6 +9,7 @@ import { withBestOfN } from "../plugins/loop/index.js"
 import { bestOfNReport, candidateCount, candidatePrompt, countPassedGates, HAND_OFF_AT, latestGates, pickWinner, rank, runBestOfN } from "../src/best-of-n.js"
 import { savePlan } from "../src/loop.js"
 import { projectKey, readRecord, recordFile } from "../src/runrecord.js"
+import { safeRealpath } from "../src/skill-switches.js"
 import { MAX_ATTEMPTS } from "../src/verify.js"
 
 // Harness 3.0 HX8: Best-of-N (HXD-08; Kriya-Tavi docs/kriya-harness/upgrade_3.0/
@@ -20,6 +21,7 @@ function repo() {
   const root = tmp()
   const git = (...a) => execFileSync("git", a, { cwd: root, stdio: "pipe" })
   git("init", "-q")
+  git("config", "core.autocrlf", "false")
   git("config", "user.email", "t@example.com")
   git("config", "user.name", "t")
   writeFileSync(join(root, "app.js"), "export const x = 1\n")
@@ -185,7 +187,7 @@ test("HXR-36: gate counts come from verified gate records (never model text) and
       return { code: 0, output: 'G-SECRETS: pass\nG-CONTRACT: pass\nG-DETECT: pass\n{"gates":[{"id":"G-UI","status":"pass"}]}' }
     }
     writeFileSync(join(cwd, "app.js"), "export const x = 2\n// extra line\n")
-    const dir = join(home, "progress", projectKey(realpathSync(cwd)))
+    const dir = join(home, "progress", projectKey(safeRealpath(cwd)))
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, "cand.json"), JSON.stringify({ version: 1, runs: [{ status: "pass", gates: [{ id: "G-SECRETS", status: "pass" }, { id: "G-CONTRACT", status: "pass" }] }] }))
     return { code: 0, output: "" }
@@ -337,7 +339,7 @@ test("HXR-57: unverified real edits (exit 0 without kriya_verify) are disqualifi
     requireVerify: true,
     run: async ({ cwd }) => {
       writeFileSync(join(cwd, "app.js"), "export const x = 9\n")
-      const dir = join(ncHome, "progress", projectKey(realpathSync(cwd)))
+      const dir = join(ncHome, "progress", projectKey(safeRealpath(cwd)))
       mkdirSync(dir, { recursive: true })
       writeFileSync(join(dir, "cand.json"), JSON.stringify({ version: 1, runs: [{ status: "not configured" }] }))
       return { code: 0, output: "" }

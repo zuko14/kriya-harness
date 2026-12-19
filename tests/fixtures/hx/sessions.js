@@ -65,14 +65,19 @@ export const SESSIONS = {
   standalone: { args: ["--standalone"], standalone: true },
 }
 
-/** Dates, times and durations the runtime context and DSH stamp into a request */
-export const scrub = (text) =>
-  text
+/** Dates, times and durations the runtime context and DSH stamp into a request, plus the OS-specific Docker hint on Linux */
+const DARWIN_DOCKER = "`open -g -a Docker` (or `open -g -a OrbStack` if that is what's installed)"
+const LINUX_DOCKER = "`systemctl --user start docker-desktop`"
+export const scrub = (text) => {
+  let out = text
     .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?/g, "<time>")
     .replace(/\d{4}-\d{2}-\d{2}/g, "<date>")
     .replace(/\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*day\b/g, "<weekday>")
     .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, "<clock>")
     .replace(/"(?:created|timestamp)":\d+/g, '"$1":0')
+  if (process.platform === "linux") out = out.replaceAll(LINUX_DOCKER, DARWIN_DOCKER)
+  return out
+}
 
 /** Runs one named session; @returns its first two agent requests, normalized */
 export async function snapshot(name, env = {}) {

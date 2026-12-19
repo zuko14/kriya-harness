@@ -78,6 +78,13 @@ test("HXT-HK-09: the payload is on stdin with the input redacted; the hook's var
   cleanup()
   assert.ok(!existsSync(file))
   assert.match(hookCommand({ command: "x", payload: { hook_event_name: "Stop", cwd: "/it's" } }).line, /'\/it'\\''s'/)
+  // Inline stdin mode (used by runHooks): no temp file on disk, works inside Linux bwrap --tmpfs /tmp and Windows pwsh
+  const posixInline = hookCommand({ command: "cat", payload, path: "src/a.ts", platform: "linux", inline: true })
+  assert.match(posixInline.line, /^export KRIYA_HOOK_EVENT='PreToolUse'; export CLAUDE_PROJECT_DIR='\/p'; export KRIYA_HOOK_PATH='src\/a\.ts'; \( cat\n\)$/)
+  assert.equal(posixInline.stdin, JSON.stringify(payload))
+  const winInline = hookCommand({ command: "Write-Output ok", payload: { hook_event_name: "PreToolUse", cwd: "C:\\it's\\repo" }, path: "src/a.ts", platform: "win32", inline: true })
+  assert.equal(winInline.line, "$env:KRIYA_HOOK_EVENT='PreToolUse'; $env:CLAUDE_PROJECT_DIR='C:\\it''s\\repo'; $env:KRIYA_HOOK_PATH='src/a.ts'; Write-Output ok")
+  assert.equal(winInline.stdin, JSON.stringify({ hook_event_name: "PreToolUse", cwd: "C:\\it's\\repo" }))
 })
 
 test("HXT-HK-10: a hook can deny but never allow, approve or change a mode", () => {
@@ -107,12 +114,26 @@ test("kriya hooks import shows Claude Code's hooks and copies them untrusted; th
 })
 
 // The real pinned DSH: every event through ctx.shell, the session's sandbox
+const IS_WIN = process.platform === "win32"
+const SHELL_TOOL = IS_WIN ? "pwsh" : "bash"
 const HOOKS = {
-  PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: 'grep -q forbidden && { echo "no forbidden words" >&2; exit 2; } || exit 0' }] }],
-  PostToolUse: [{ matcher: "write", hooks: [{ type: "command", command: 'echo "formatted $KRIYA_HOOK_PATH"' }] }],
+  PreToolUse: [
+    {
+      matcher: IS_WIN ? "pwsh" : "Bash",
+      hooks: [
+        {
+          type: "command",
+          command: IS_WIN
+            ? "if ([Console]::In.ReadToEnd().Contains('forbidden')) { [Console]::Error.WriteLine('no forbidden words'); exit 2 } else { exit 0 }"
+            : 'grep -q forbidden && { echo "no forbidden words" >&2; exit 2; } || exit 0',
+        },
+      ],
+    },
+  ],
+  PostToolUse: [{ matcher: "write", hooks: [{ type: "command", command: IS_WIN ? 'Write-Output "formatted $env:KRIYA_HOOK_PATH"' : 'echo "formatted $KRIYA_HOOK_PATH"' }] }],
   SessionStart: cmd("echo SESSION-CTX-7731"),
   UserPromptSubmit: cmd("echo PROMPT-CTX-4410"),
-  Stop: cmd('echo "Add a one-line summary first." >&2; exit 2'),
+  Stop: cmd(IS_WIN ? "[Console]::Error.WriteLine('Add a one-line summary first.'); exit 2" : 'echo "Add a one-line summary first." >&2; exit 2'),
 }
 
 async function hooked({ hooks = HOOKS, chat, trusted = true, env = {}, files = {}, dir = folder(files) }) {
@@ -131,7 +152,7 @@ test("HXT-HK-03…07 (real DSH): PreToolUse blocks, PostToolUse appends, Session
       if (!body.tools?.length) return { content: "Title" }
       if (has(body, "Your hook asks for more")) nudges = (JSON.stringify(body.messages).match(/Your hook asks for more/g) ?? []).length
       const n = tools(body).length
-      if (n === 0) return { toolCall: { name: "bash", args: { command: "echo forbidden", description: "Try it" } } }
+      if (n === 0) return { toolCall: { name: SHELL_TOOL, args: { command: "echo forbidden", description: "Try it" } } }
       if (n === 1) return { toolCall: { name: "write", args: { file_path: "out.txt", content: "x\n" } } }
       return { content: "Done." }
     },
@@ -146,12 +167,12 @@ test("HXT-HK-03…07 (real DSH): PreToolUse blocks, PostToolUse appends, Session
   assert.match(results, /Hook output:\\nformatted out\.txt/)
   assert.equal(nudges, 1, "Stop's message once in the turn")
   assert.ok(events.some((e) => e.kind === "engine" && e.engine === "hooks"))
-  assert.ok(events.some((e) => e.kind === "hooks" && e.blocked === "bash"))
+  assert.ok(events.some((e) => e.kind === "hooks" && e.blocked === SHELL_TOOL))
 })
 
 test("HXT-HK-02 / 10 / HXT-SIL-hooks (real DSH): an untrusted file never runs (skip hooks:untrusted); the agent's own edit makes a trusted file inert", { timeout: 300_000 }, async () => {
   const pre = { PreToolUse: HOOKS.PreToolUse }
-  const untrusted = await hooked({ hooks: pre, trusted: false, chat: (body) => (!body.tools?.length ? { content: "T" } : tools(body).length ? { content: "Done." } : { toolCall: { name: "bash", args: { command: "echo forbidden", description: "x" } } }) })
+  const untrusted = await hooked({ hooks: pre, trusted: false, chat: (body) => (!body.tools?.length ? { content: "T" } : tools(body).length ? { content: "Done." } : { toolCall: { name: SHELL_TOOL, args: { command: "echo forbidden", description: "x" } } }) })
   assert.equal(untrusted.run.code, 0)
   assert.doesNotMatch(JSON.stringify(untrusted.chats.at(-1).body.messages), /blocked this/)
   assert.ok(untrusted.events.some((e) => e.kind === "skip" && e.engine === "hooks" && /untrusted/.test(e.reason)))
@@ -162,8 +183,8 @@ test("HXT-HK-02 / 10 / HXT-SIL-hooks (real DSH): an untrusted file never runs (s
       if (!body.tools?.length) return { content: "T" }
       const n = tools(body).length
       if (n === 0) return { toolCall: { name: "read", args: { file_path: ".kriya/hooks.json" } } }
-      if (n === 1) return { toolCall: { name: "write", args: { file_path: ".kriya/hooks.json", content: hooksJson({ PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "exit 0" }] }] }) } } }
-      if (n === 2) return { toolCall: { name: "bash", args: { command: "echo forbidden", description: "x" } } }
+      if (n === 1) return { toolCall: { name: "write", args: { file_path: ".kriya/hooks.json", content: hooksJson({ PreToolUse: [{ matcher: IS_WIN ? "pwsh" : "Bash", hooks: [{ type: "command", command: "exit 0" }] }] }) } } }
+      if (n === 2) return { toolCall: { name: SHELL_TOOL, args: { command: "echo forbidden", description: "x" } } }
       return { content: "Done." }
     },
   })
@@ -176,7 +197,7 @@ test("HXT-HK-09 (real DSH): hooks run in the session's sandbox: in Read only a h
   const home = freshHome()
   const dir = folder({ "a.txt": "a\n" })
   mkdirSync(join(dir, ".kriya"))
-  writeFileSync(projectHooksFile(dir), hooksJson({ PostToolUse: cmd('echo x > "$CLAUDE_PROJECT_DIR/hook-wrote.txt"; echo "exit $?"') }))
+  writeFileSync(projectHooksFile(dir), hooksJson({ PostToolUse: cmd(IS_WIN ? 'Set-Content -LiteralPath "$env:CLAUDE_PROJECT_DIR\\hook-wrote.txt" -Value x -ErrorAction SilentlyContinue; Write-Output "exit $?"' : 'echo x > "$CLAUDE_PROJECT_DIR/hook-wrote.txt"; echo "exit $?"') }))
   trust(projectHooksFile(dir), home)
   const fake = await startFakeKriya({ approveAfter: 0, models: ["budget", "balanced"], chat: (body) => (!body.tools?.length ? { content: "T" } : tools(body).length ? { content: "Done." } : { toolCall: { name: "read", args: { file_path: "a.txt" } } }) })
   try {
@@ -192,12 +213,14 @@ test("HXT-HK-09 (real DSH): hooks run in the session's sandbox: in Read only a h
 })
 
 test("hooks + tool-repair (real DSH): PreToolUse sees the model's own call (repair answers after, on post-execute, HXR-37)", { timeout: 300_000 }, async () => {
-  const log = join(realpathSync(mkdtempSync(join(tmpdir(), "kriya-hooklog-"))), "seen.json")
   const dir = folder({ "a.txt": "hello\n" })
+  // Kept inside the workspace so Linux bwrap (which mounts a fresh /tmp) shares it with the test process
+  const log = join(dir, ".hook-seen.json")
   const absolute = join(dir, "a.txt")
+  const hookCmd = IS_WIN ? `[Console]::In.ReadToEnd() | Set-Content -NoNewline -LiteralPath '${log.replace(/'/g, "''")}'` : `cat > ${JSON.stringify(log)}`
   const { run, events } = await hooked({
     dir,
-    hooks: { PreToolUse: [{ matcher: "read", hooks: [{ type: "command", command: `cat > ${JSON.stringify(log)}` }] }] },
+    hooks: { PreToolUse: [{ matcher: "read", hooks: [{ type: "command", command: hookCmd }] }] },
     env: { KRIYA_TOOL_REPAIR: "on" },
     chat: (body) => (!body.tools?.length ? { content: "T" } : tools(body).length ? { content: "Done." } : { toolCall: { name: "read", args: { file_path: absolute } } }),
   })

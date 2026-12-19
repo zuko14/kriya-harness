@@ -9,13 +9,14 @@ import { BUDGET_MS, confirmChecker, confirmedCheckers, detectCheckers, diagnosti
 import { importGraph } from "../src/recon.js"
 import { CHARS_PER_TOKEN, mapWanted, MAX_TOKENS, rankedMap, repoMaps } from "../src/repo-map.js"
 import { freshHome, ROOT } from "./helpers.js"
+import { safeRealpath } from "../src/skill-switches.js"
 
 // HXT-DIAG-01…07 and HXT-MAP-01…03 (Harness 3.0 HX12, PERFORMANCE_ENGINE §6–§7, REAUDIT HXR-10).
 // Checkers come from fixture projects; runs go through a stub of the host's ctx.shell run, so no
 // checker is installed or downloaded and no real project code runs here.
 
 const project = (files) => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "kriya-diag-")))
+  const dir = safeRealpath(mkdtempSync(join(tmpdir(), "kriya-diag-")))
   mkdirSync(join(dir, ".git"))
   for (const [name, body] of Object.entries(files)) {
     mkdirSync(join(dir, name, ".."), { recursive: true })
@@ -50,6 +51,11 @@ test("HXT-DIAG-01: checkers are detected from each language fixture's own files;
   assert.deepEqual(ids(FIXTURES.go, noPath), [])
   assert.deepEqual(ids(FIXTURES.rust, noPath), [])
   for (const files of Object.values(FIXTURES)) for (const c of detectCheckers(project(files), withPath)) assert.doesNotMatch(c.command("src/a.x"), /\b(npx|pnpx|bunx|uvx|pip|npm i|install)\b/)
+  // Windows PowerShell syntax: call operator `&` and doubled single-quote escaping, preferring .cmd shims
+  const winDir = project({ "tsconfig.json": "{}", "node_modules/.bin/tsc": BIN, "node_modules/.bin/tsc.cmd": "@echo off\r\n" })
+  const winTsc = detectCheckers(winDir, { ...withPath, platform: "win32" })
+  assert.equal(winTsc.length, 1)
+  assert.match(winTsc[0].command("src/a.ts"), /^& '.*tsc\.cmd' --noEmit --incremental --tsBuildInfoFile '/)
 })
 
 const stubHost = (dir, over = {}) => {

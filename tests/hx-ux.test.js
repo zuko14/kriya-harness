@@ -23,6 +23,7 @@ const git = (cwd, ...args) => spawnSync("git", args, { cwd, encoding: "utf8", en
 const repo = (files) => {
   const dir = tmp("repo")
   git(dir, "init", "-q")
+  git(dir, "config", "core.autocrlf", "false")
   for (const [f, text] of Object.entries(files)) writeFileSync(join(dir, f), text)
   git(dir, "add", "-A")
   git(dir, "commit", "-qm", "init")

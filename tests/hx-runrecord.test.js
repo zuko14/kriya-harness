@@ -4,7 +4,7 @@ import { createServer } from "node:http"
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 
 import { recorder, toolEvent } from "../plugins/features/index.js"
@@ -108,7 +108,7 @@ test("HXT-RR-04: crash-safe: concurrent appends stay whole lines; a torn last li
   const file = recordFile(dir, "s-4", home)
   mkdirSync(join(file, ".."), { recursive: true })
   // Four processes appending at once
-  const script = `import { record } from ${JSON.stringify(join(ROOT, "src", "runrecord.js"))}
+  const script = `import { record } from ${JSON.stringify(pathToFileURL(join(ROOT, "src", "runrecord.js")).href)}
 for (let i = 0; i < 250; i++) record(${JSON.stringify(dir)}, "s-4", "tool", { name: "w" + process.argv[1], i, pad: "y".repeat(120) }, { home: ${JSON.stringify(home)} })`
   await Promise.all([1, 2, 3, 4].map((n) => promisify(execFile)(process.execPath, ["--input-type=module", "-e", script, String(n)])))
   let events = readRecord(file)

@@ -13,6 +13,7 @@ import { insights } from "../src/mission.js"
 import { isRecallTool, labelRecall, RECALL_GUIDANCE, RECALL_LABEL } from "../src/recall.js"
 import { confirmedRules, confirmRule, dismissRule, fixText, listRules, noteFailure, promptRules, proposeFromProgress, reviewRules, ruleText } from "../src/rules.js"
 import { stepLabel } from "../src/verify.js"
+import { safeRealpath } from "../src/skill-switches.js"
 import { approveDraft, draftFromProgress, draftsDir, listDrafts, noteDelivered, saveDraft } from "../src/skill-drafts.js"
 import { switchedRun } from "./fixtures/hx/silent.js"
 import { freshHome, ROOT } from "./helpers.js"
@@ -20,7 +21,7 @@ import { freshHome, ROOT } from "./helpers.js"
 // Harness 3.0 HX13 (HXD-11, HXD-24): HXT-MEM-01…10, HXT-KG-04, HXT-REC-01…04, HXT-RUL-01…05,
 // HXT-SD-01…04, HXT-SIL for local-memory, recall, rules2 and skill-drafts, the Insights card.
 
-const project = () => realpathSync(mkdtempSync(join(tmpdir(), "kriya-mem-")))
+const project = () => safeRealpath(mkdtempSync(join(tmpdir(), "kriya-mem-")))
 const withEnv = async (vars, fn) => {
   const old = {}
   for (const [k, v] of Object.entries(vars)) ((old[k] = process.env[k]), v === undefined ? delete process.env[k] : (process.env[k] = v))

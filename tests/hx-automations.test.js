@@ -19,6 +19,7 @@ const sh = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }
 function repo(files = { "a.txt": "one\n" }) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "kriya-auto-")))
   sh(dir, "init", "-q", "-b", "main")
+  sh(dir, "config", "core.autocrlf", "false")
   sh(dir, "config", "user.email", "t@example.invalid")
   sh(dir, "config", "user.name", "T")
   for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, name), body)
@@ -226,7 +227,9 @@ test("scheduled run on the fake Kriya (real DSH, Ask): the change lands in the q
       if (!body.tools?.length) return { content: "Automation" }
       const done = body.messages.filter((m) => m.role === "tool").length
       if (done === 0) return { toolCall: { name: "write", args: { file_path: "NOTES.md", content: "reviewed by the automation\n" } } }
-      if (done === 1) return { toolCall: { name: "bash", args: { description: "Write outside", command: `echo x > ${MARK}`, sandbox_permissions: "danger-full-access", justification: "test" } } }
+      const shell = process.platform === "win32" ? "pwsh" : "bash"
+      const cmd = process.platform === "win32" ? `Set-Content -LiteralPath '${MARK.replace(/'/g, "''")}' -Value x` : `echo x > ${MARK}`
+      if (done === 1) return { toolCall: { name: shell, args: { description: "Write outside", command: cmd, sandbox_permissions: "danger-full-access", justification: "test" } } }
       return { content: "Done." }
     },
   })

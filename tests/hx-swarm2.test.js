@@ -18,6 +18,7 @@ function repo() {
   const root = tmp()
   const git = (...a) => execFileSync("git", a, { cwd: root, stdio: "pipe" })
   git("init", "-q")
+  git("config", "core.autocrlf", "false")
   git("config", "user.email", "t@example.com")
   git("config", "user.name", "t")
   writeFileSync(join(root, "a.js"), "a0\n")

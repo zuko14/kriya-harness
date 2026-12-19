@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
+import { join, sep } from "node:path"
 import { test } from "node:test"
 
 import { cacheTracker, engineView, handler, skillSavings } from "../plugins/context/index.js"
@@ -103,7 +104,7 @@ test("HXT-CTX-05: failing runs of the six runners are shaped; the full output is
     assert.ok(s.text.includes(`✖ ${name}`), `${runner}: ${s.text}`)
     assert.ok(s.text.includes(at), `${runner}: ${s.text}`)
     assert.ok(s.text.length < output.length + 200)
-    assert.ok(existsSync(s.path) && s.path.startsWith(`${home}/out/sess-1/`) && s.path.endsWith(".log"))
+    assert.ok(existsSync(s.path) && s.path.startsWith(join(home, "out", "sess-1") + sep) && s.path.endsWith(".log"))
     assert.equal(readFileSync(s.path, "utf8"), output)
     assert.ok(s.text.includes(s.path))
   }

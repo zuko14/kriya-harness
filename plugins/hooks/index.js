@@ -60,9 +60,9 @@ export function apply(ctx, env = process.env) {
   const sandboxPolicy = ctx.shell.sandboxMode === undefined ? undefined : ctx.get("sandboxPolicy")
   const cwdOf = (agent) => agent?.session?.header?.cwd
   // Exactly as kriya_verify and diagnostics run a command: ctx.shell, the session's folder and sandbox policy
-  const runner = (agent, exec) => async (line, { timeoutMs }) => {
+  const runner = (agent, exec) => async (line, { timeoutMs, stdin }) => {
     const policy = sandboxPolicy?.resolve({ session: agent.session })
-    const spec = ctx.shell.resolve({ command: line, workdir: cwdOf(agent), timeoutMs, dshEnv: ctx.shellEnv.collect(exec ?? { agent }), ...(policy !== undefined && { sandboxPolicy: policy }) })
+    const spec = ctx.shell.resolve({ command: line, workdir: cwdOf(agent), timeoutMs, ...(stdin !== undefined && { stdin }), dshEnv: ctx.shellEnv.collect(exec ?? { agent }), ...(policy !== undefined && { sandboxPolicy: policy }) })
     const result = await (await ctx.shell.execute(spec)).result()
     return { exitCode: result.timedOut ? null : result.exitCode, timedOut: result.timedOut, stdout: result.stdout.text, stderr: result.stderr.text }
   }
