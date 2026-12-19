@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve, sep } from "node:path"
 
 import { kriyaHome } from "./paths.js"
-import { projectRoot, safeRealpath } from "./skill-switches.js"
+import { canonicalPath, projectRoot } from "./skill-switches.js"
 
 // Diagnostics after edits (Harness 3.0 HX12, switch diagnostics; Kriya-Tavi
 // docs/kriya-harness/upgrade_3.0/PERFORMANCE_ENGINE.md §6, REAUDIT HXR-10, spike HXS-8): after an
@@ -29,7 +29,7 @@ const firstBin = (root, names, platform = process.platform) => {
   const candidates = platform === "win32" ? names.flatMap((n) => (/\.(?:cmd|exe|bat|ps1)$/i.test(n) ? [n] : [`${n}.cmd`, `${n}.exe`, n])) : names
   return candidates.map((n) => join(root, n)).find((p) => existsSync(p))
 }
-const rel = (root, file) => relative(root, safeRealpath(resolve(root, file))).split(sep).join("/")
+const rel = (root, file) => relative(root, canonicalPath(resolve(root, file))).split(sep).join("/")
 
 /** The checkers this project already has, from its own files only; nothing is installed */
 export function detectCheckers(cwd, { path = onPath, platform = process.platform } = {}) {

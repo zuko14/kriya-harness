@@ -35,6 +35,24 @@ export function safeRealpath(path) {
   }
 }
 
+/**
+ * Resolves `target` canonically even when the leaf (or tail directories) don't exist yet,
+ * by canonicalizing the nearest existing ancestor and re-joining the missing tail.
+ * Ensures Windows 8.3 short paths (e.g. `RUNNER~1`) and symlinks match `projectRoot(cwd)`.
+ */
+export function canonicalPath(target) {
+  const abs = resolve(target)
+  const tail = []
+  let cur = abs
+  while (!existsSync(cur)) {
+    const parent = dirname(cur)
+    if (parent === cur) return abs
+    tail.unshift(cur.slice(parent.length + (parent.endsWith("/") || parent.endsWith("\\") ? 0 : 1)))
+    cur = parent
+  }
+  return tail.length ? join(safeRealpath(cur), ...tail) : safeRealpath(cur)
+}
+
 /** The saved key for `root`: on Windows, one that differs only in letter case counts as the same folder. */
 const keyFor = (projects, root) => (process.platform === "win32" ? (Object.keys(projects).find((k) => k.toLowerCase() === root.toLowerCase()) ?? root) : root)
 

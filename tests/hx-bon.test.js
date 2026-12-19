@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -84,7 +84,7 @@ test("HXT-BON-05: sequential by default: stops at the first candidate that passe
   assert.equal(result.applied, true)
   assert.equal(readFileSync(join(root, "app.js"), "utf8"), "export const x = 2\n")
   assert.equal(worktrees(root), 1)
-  assert.ok(!existsSync(join(home, "bon")) || execFileSync("find", [join(home, "bon"), "-type", "f"]).toString() === "")
+  assert.ok(!existsSync(join(home, "bon")) || readdirSync(join(home, "bon"), { recursive: true, withFileTypes: true }).every((e) => !e.isFile()))
   assert.match(bestOfNReport(result), /kept candidate 1/)
 })
 

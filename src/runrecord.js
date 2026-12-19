@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkS
 import { isAbsolute, join, relative, sep } from "node:path"
 
 import { kriyaHome } from "./paths.js"
-import { projectRoot, safeRealpath } from "./skill-switches.js"
+import { canonicalPath, projectRoot } from "./skill-switches.js"
 
 // Run record v3 (Harness 3.0 HX2, switch run-record; Kriya-Tavi
 // docs/kriya-harness/upgrade_3.0/ARCHITECTURE.md §5): one append-only JSON-lines
@@ -63,7 +63,7 @@ function clean(value, depth = 0) {
 export function recordedPath(cwd, path) {
   if (typeof path !== "string" || !path) return undefined
   const root = projectRoot(cwd)
-  const rel = isAbsolute(path) ? relative(root, safeRealpath(path)) : path
+  const rel = isAbsolute(path) ? relative(root, canonicalPath(path)) : path
   if (!rel || rel.startsWith("..") || isAbsolute(rel)) return "<outside the project>"
   return rel.split(sep).join("/")
 }
