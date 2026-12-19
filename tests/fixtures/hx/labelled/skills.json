@@ -1,0 +1,605 @@
+{
+  "about": "PT-SKL-01 (Harness 3.0 HX3): 150 requests labelled with the shipped skill that should be offered in the router's top three (src/intent.js pickSkills over the shipped catalogue), or null when no skill should be offered. Written before tuning.",
+  "items": [
+    [
+      "The build fails with a TypeError, fix it",
+      "kriya-debug"
+    ],
+    [
+      "Tests are failing after the merge",
+      "kriya-debug"
+    ],
+    [
+      "The app crashes when I click save",
+      "kriya-debug"
+    ],
+    [
+      "Fix the bug where totals are wrong",
+      "kriya-debug"
+    ],
+    [
+      "I get an exception on startup",
+      "kriya-debug"
+    ],
+    [
+      "The login page is broken since yesterday",
+      "kriya-debug"
+    ],
+    [
+      "Debug why the worker stops processing",
+      "kriya-debug"
+    ],
+    [
+      "This function returns the wrong output for negative numbers",
+      "kriya-debug"
+    ],
+    [
+      "There's a regression in the parser",
+      "kriya-debug"
+    ],
+    [
+      "The CLI is not working on Windows",
+      "kriya-debug"
+    ],
+    [
+      "Fix the error in the payment webhook",
+      "kriya-debug"
+    ],
+    [
+      "Stack trace in the logs when uploading a file",
+      "kriya-debug"
+    ],
+    [
+      "Write unit tests for src/money.js",
+      "kriya-tdd"
+    ],
+    [
+      "Add tests for the date parser",
+      "kriya-tdd"
+    ],
+    [
+      "Use TDD to add a discount feature",
+      "kriya-tdd"
+    ],
+    [
+      "Add a failing test for the rounding bug, then fix it",
+      "kriya-tdd"
+    ],
+    [
+      "Write tests first for the new slug function",
+      "kriya-tdd"
+    ],
+    [
+      "Increase unit test coverage for utils",
+      "kriya-tdd"
+    ],
+    [
+      "Add a regression test for the empty cart case",
+      "kriya-tdd"
+    ],
+    [
+      "Write tests for the CSV importer",
+      "kriya-tdd"
+    ],
+    [
+      "Test the retry helper",
+      "kriya-tdd"
+    ],
+    [
+      "Add unit tests to the tokenizer",
+      "kriya-tdd"
+    ],
+    [
+      "Review my last commit",
+      "kriya-review"
+    ],
+    [
+      "Review the diff before I open a pull request",
+      "kriya-review"
+    ],
+    [
+      "Do a code review of my changes",
+      "kriya-review"
+    ],
+    [
+      "Check my changes before merge",
+      "kriya-review"
+    ],
+    [
+      "Review this PR for problems",
+      "kriya-review"
+    ],
+    [
+      "Can you review the code I wrote today?",
+      "kriya-review"
+    ],
+    [
+      "Review the pull request for the cache layer",
+      "kriya-review"
+    ],
+    [
+      "Give my diff a skeptical review",
+      "kriya-review"
+    ],
+    [
+      "Review my branch before merge",
+      "kriya-review"
+    ],
+    [
+      "Review the changes in src/api",
+      "kriya-review"
+    ],
+    [
+      "Is the login code safe?",
+      "kriya-security"
+    ],
+    [
+      "Check the auth flow for security issues",
+      "kriya-security"
+    ],
+    [
+      "Look for SQL injection in the queries",
+      "kriya-security"
+    ],
+    [
+      "Are we storing the API key safely?",
+      "kriya-security"
+    ],
+    [
+      "Check the file upload handling for security problems",
+      "kriya-security"
+    ],
+    [
+      "Review the password reset for security",
+      "kriya-security"
+    ],
+    [
+      "Make sure user input is validated before the shell exec",
+      "kriya-security"
+    ],
+    [
+      "Check permissions on the admin endpoints",
+      "kriya-security"
+    ],
+    [
+      "Audit secrets handling in the config",
+      "kriya-security"
+    ],
+    [
+      "Is the token stored securely?",
+      "kriya-security"
+    ],
+    [
+      "Commit these changes with a good message",
+      "kriya-git"
+    ],
+    [
+      "Create a branch for this work",
+      "kriya-git"
+    ],
+    [
+      "Push my branch",
+      "kriya-git"
+    ],
+    [
+      "Open a pull request for this branch",
+      "kriya-git"
+    ],
+    [
+      "Rebase my branch on main",
+      "kriya-git"
+    ],
+    [
+      "Write a commit message for the staged changes",
+      "kriya-git"
+    ],
+    [
+      "Merge the feature branch",
+      "kriya-git"
+    ],
+    [
+      "Stash my changes and switch branch",
+      "kriya-git"
+    ],
+    [
+      "Handover: commit and push what we did",
+      "kriya-git"
+    ],
+    [
+      "Squash my commits before the PR",
+      "kriya-git"
+    ],
+    [
+      "Write a database migration that adds a status column",
+      "kriya-migrate"
+    ],
+    [
+      "Backfill the new column for existing rows",
+      "kriya-migrate"
+    ],
+    [
+      "Migrate the schema to add tenants",
+      "kriya-migrate"
+    ],
+    [
+      "Make the migration reversible with a rollback",
+      "kriya-migrate"
+    ],
+    [
+      "Deploy the schema change safely",
+      "kriya-migrate"
+    ],
+    [
+      "Add a migration to rename the users table",
+      "kriya-migrate"
+    ],
+    [
+      "Validate the data after the migration",
+      "kriya-migrate"
+    ],
+    [
+      "Plan a rollback for the schema change",
+      "kriya-migrate"
+    ],
+    [
+      "Migrate the integration to the new webhook format",
+      "kriya-migrate"
+    ],
+    [
+      "Write the migration for the orders schema",
+      "kriya-migrate"
+    ],
+    [
+      "Plan this multi-step refactor",
+      "kriya-plan"
+    ],
+    [
+      "Break down the feature into steps",
+      "kriya-plan"
+    ],
+    [
+      "Make an implementation plan for the export feature",
+      "kriya-plan"
+    ],
+    [
+      "Split this task into several steps across files",
+      "kriya-plan"
+    ],
+    [
+      "This touches several files, plan it first",
+      "kriya-plan"
+    ],
+    [
+      "Plan the steps to migrate the auth module",
+      "kriya-plan"
+    ],
+    [
+      "Write an implementation plan for search",
+      "kriya-plan"
+    ],
+    [
+      "Break down the onboarding work into a plan",
+      "kriya-plan"
+    ],
+    [
+      "Plan how to refactor the billing module in steps",
+      "kriya-plan"
+    ],
+    [
+      "Multi-step change: plan it with kriya_plan",
+      "kriya-plan"
+    ],
+    [
+      "Research which charting library we should use",
+      "kriya-research"
+    ],
+    [
+      "Compare Postgres and MySQL for our use case",
+      "kriya-research"
+    ],
+    [
+      "Investigate the state of the art for vector search",
+      "kriya-research"
+    ],
+    [
+      "Find sources on rate limiting algorithms",
+      "kriya-research"
+    ],
+    [
+      "Write a report comparing three auth providers",
+      "kriya-research"
+    ],
+    [
+      "Survey the options for background jobs in Node",
+      "kriya-research"
+    ],
+    [
+      "Which library is best for PDF generation? research it",
+      "kriya-research"
+    ],
+    [
+      "Research the evidence on monorepo tooling",
+      "kriya-research"
+    ],
+    [
+      "Compare hosting providers with sources",
+      "kriya-research"
+    ],
+    [
+      "Investigate and compare queue systems",
+      "kriya-research"
+    ],
+    [
+      "Build a landing page with a responsive hero",
+      "kriya-browser-test"
+    ],
+    [
+      "Check the signup form works in the browser",
+      "kriya-browser-test"
+    ],
+    [
+      "The button on the dashboard page doesn't respond, fix it",
+      "kriya-browser-test"
+    ],
+    [
+      "Run the web app on localhost and test the checkout",
+      "kriya-browser-test"
+    ],
+    [
+      "Fix the layout of the settings page",
+      "kriya-browser-test"
+    ],
+    [
+      "Add a form to the frontend and test it",
+      "kriya-browser-test"
+    ],
+    [
+      "The React page shows a blank screen",
+      "kriya-browser-test"
+    ],
+    [
+      "Make sure the dev server page loads without console errors",
+      "kriya-browser-test"
+    ],
+    [
+      "Test the UI of the new modal",
+      "kriya-browser-test"
+    ],
+    [
+      "Build a page with a contact form",
+      "kriya-browser-test"
+    ],
+    [
+      "The chart looks wrong, fix how it renders",
+      "kriya-visual"
+    ],
+    [
+      "Polish the typography on the homepage",
+      "kriya-visual"
+    ],
+    [
+      "Make the animation smoother and check it visually",
+      "kriya-visual"
+    ],
+    [
+      "The 3D scene lighting looks off",
+      "kriya-visual"
+    ],
+    [
+      "Fix the visual design of the pricing cards",
+      "kriya-visual"
+    ],
+    [
+      "The responsive layout looks wrong on mobile",
+      "kriya-visual"
+    ],
+    [
+      "Take a screenshot and fix the styling issues",
+      "kriya-visual"
+    ],
+    [
+      "Make the hero section look polished",
+      "kriya-visual"
+    ],
+    [
+      "Check the design matches visually",
+      "kriya-visual"
+    ],
+    [
+      "The scene in three.js renders too dark",
+      "kriya-visual"
+    ],
+    [
+      "I have an idea for a new app, help me shape it",
+      "kriya-brainstorm"
+    ],
+    [
+      "Design a feature for team invites before we build",
+      "kriya-brainstorm"
+    ],
+    [
+      "Prototype an idea for offline notes",
+      "kriya-brainstorm"
+    ],
+    [
+      "Help me design the new feature before implementing",
+      "kriya-brainstorm"
+    ],
+    [
+      "Let's brainstorm how to add support for plugins",
+      "kriya-brainstorm"
+    ],
+    [
+      "I want to build a new app for habit tracking, what should it be?",
+      "kriya-brainstorm"
+    ],
+    [
+      "Help me figure out what to build for the onboarding idea",
+      "kriya-brainstorm"
+    ],
+    [
+      "Design the idea for a recommendations feature",
+      "kriya-brainstorm"
+    ],
+    [
+      "Shape the feature before we implement it",
+      "kriya-brainstorm"
+    ],
+    [
+      "New app idea: a recipe planner. Where do we start?",
+      "kriya-brainstorm"
+    ],
+    [
+      "Is the work done? check it",
+      "kriya-verify"
+    ],
+    [
+      "Make sure everything is passing before we finish",
+      "kriya-verify"
+    ],
+    [
+      "Verify the fix works",
+      "kriya-verify"
+    ],
+    [
+      "Check that the tests pass now",
+      "kriya-verify"
+    ],
+    [
+      "Confirm it's ready to ship",
+      "kriya-verify"
+    ],
+    [
+      "Is it finished and working?",
+      "kriya-verify"
+    ],
+    [
+      "Prove the change works",
+      "kriya-verify"
+    ],
+    [
+      "Before I commit, make sure it works",
+      "kriya-verify"
+    ],
+    [
+      "Check that everything is complete",
+      "kriya-verify"
+    ],
+    [
+      "Is the build passing now?",
+      "kriya-verify"
+    ],
+    [
+      "Implement this with the least new code",
+      "kriya-lean"
+    ],
+    [
+      "Refactor this function to reuse the existing helper",
+      "kriya-lean"
+    ],
+    [
+      "Add the feature without adding new modules",
+      "kriya-lean"
+    ],
+    [
+      "Change the module with minimal code",
+      "kriya-lean"
+    ],
+    [
+      "Fix it with the smallest change",
+      "kriya-lean"
+    ],
+    [
+      "Implement the function reusing what's in the codebase",
+      "kriya-lean"
+    ],
+    [
+      "Refactor to remove duplicated code",
+      "kriya-lean"
+    ],
+    [
+      "Add this option but keep the code lean",
+      "kriya-lean"
+    ],
+    [
+      "Implement the change without speculative options",
+      "kriya-lean"
+    ],
+    [
+      "Change the function with the least code possible",
+      "kriya-lean"
+    ],
+    [
+      "What does package.json define?",
+      null
+    ],
+    [
+      "Hello",
+      null
+    ],
+    [
+      "What time is it?",
+      null
+    ],
+    [
+      "Thanks!",
+      null
+    ],
+    [
+      "Who wrote this project?",
+      null
+    ],
+    [
+      "Translate this sentence to French",
+      null
+    ],
+    [
+      "What's 2+2?",
+      null
+    ],
+    [
+      "Summarise the README in one line",
+      null
+    ],
+    [
+      "Tell me a joke",
+      null
+    ],
+    [
+      "Which Node version is installed?",
+      null
+    ],
+    [
+      "The import script throws on empty files, fix it",
+      "kriya-debug"
+    ],
+    [
+      "Write tests for the pagination helper",
+      "kriya-tdd"
+    ],
+    [
+      "Look at my diff and review it before I merge",
+      "kriya-review"
+    ],
+    [
+      "Could user input reach the SQL query unescaped?",
+      "kriya-security"
+    ],
+    [
+      "Commit the work on a new branch",
+      "kriya-git"
+    ],
+    [
+      "Compare three logging libraries and recommend one with sources",
+      "kriya-research"
+    ],
+    [
+      "What is in the src folder?",
+      null
+    ],
+    [
+      "Rename this variable",
+      null
+    ]
+  ]
+}

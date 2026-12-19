@@ -124,6 +124,8 @@ export function mcpSession(address, { fetchImpl = fetch, timeoutMs = 30_000, bea
       return all
     },
     call: (name, args, signal) => request("tools/call", { name, arguments: args ?? {} }, signal),
+    // Harness 3.0 HX15: any other request (resources, prompts) for the person's own servers (src/my-mcp.js)
+    rpc: (method, params, signal) => request(method, params, signal),
   }
 }
 

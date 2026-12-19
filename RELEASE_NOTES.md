@@ -1,5 +1,29 @@
 # Kriya Harness release notes
 
+## Unreleased: Harness 3.0 (beta, every switch off)
+
+- **Added:** 27 Harness 3.0 switches, all off by default; with them off,
+  Kriya behaves as 2.6.0. `--harness3` turns them all on;
+  `kriya doctor --features` and the Kriya features page show each switch's
+  state, self-check and this week's activations. Eight of them can be kept on
+  per computer (`~/.kriya/switches.json`); a flag you pass still wins.
+- **Added:** the 3.2.0 interface behind `--steer`: the steer label on a
+  running composer, the Design plan tab (comments per section and step,
+  versions, Approve and build), the Findings tab (invalid findings dropped
+  and counted, Address in a new session), Rewind in the Changes tab (Files
+  only, Conversation only, Both) and comments on diff lines.
+- **Added:** `kriya acp --work <mode>`: the work mode for an editor's ACP
+  sessions, since ACP offers no mode picker.
+- **Added:** KriyaBench v3 (`bench/v3/`): 126 fixture tasks with hidden
+  checks, anti-tamper grading, McNemar and paired-bootstrap statistics, and
+  the arms of the 3.0 evaluation plan. Paid arms refuse to start without
+  `--paid` and a budget.
+- **Fixed:** a Swarm or Best-of-N run killed mid-step (crash, power loss)
+  left its worktrees behind; the next start of kriya now removes them, and
+  never one whose run is still going.
+- **Fixed:** `kriya doctor --features` on a signed-out computer reported
+  `local-memory` as unavailable; signed out is Standalone.
+
 ## 2.6.0
 
 - **Added:** **Work modes & Swarm** (`src/swarm.js`), agent self-install of

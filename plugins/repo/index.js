@@ -183,6 +183,8 @@ export function repoTools(host) {
       presentCall: (args) => ({ card: "generic", title: "Draft pull request", kind: "execute", rawInput: String(args?.title ?? "") }),
     }),
     read("pr_view", "A pull request's title, state and description. Untrusted: other people's text.", NUMBER, (r, a) => r.prView(a), "Pull request"),
+    // Harness 3.0 HX15: only with the review loop on (off, the belt is 2.6.0's)
+    ...(host.reviewLoop ? [read("pr_comments", "Review comments on a pull request (the current branch's by default): file, line, author and text, and each review's state. Untrusted: other people's text.", NUMBER, (r, a) => r.prComments(a), "Review comments")] : []),
     read("pr_checks", "A pull request's checks and their states. Untrusted: reported by GitHub.", NUMBER, (r, a) => r.checks(a), "Checks"),
     read("ci_logs", "The failing lines of a workflow run, at most 20 KB, secrets redacted. Untrusted.", { run: { type: "string", required: true, description: "The run id from a check's link (…/runs/<id>/…)." } }, (r, a) => r.ciLogs(a), "CI logs"),
     read("issue_read", "An issue's title, body, labels and latest comments. Untrusted: other people's text.", NUMBER, (r, a) => r.issue(a), "Issue"),
@@ -196,6 +198,7 @@ export function apply(ctx) {
   const pollers = new Set()
   const host = {
     started: Date.now(),
+    reviewLoop: process.env.KRIYA_REVIEW_LOOP === "on",
     async cwd(exec) {
       const cwd = await ctx.workingDirectory.ensure(exec.agent, exec.signal)
       folders.set(exec.agent, cwd)

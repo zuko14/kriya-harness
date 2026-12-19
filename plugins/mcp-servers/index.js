@@ -1,3 +1,4 @@
+import { oauthStatus, signIn, signOut } from "../../src/mcp-oauth.js"
 import { addServer, keyStatus, PRESETS, readServers, removeServer, ServersError, setServerKey, updateServer } from "../../src/my-mcp.js"
 import { clearSearchKey, saveSearchKey, SEARCH_PROVIDERS, SearchError, searchStatus } from "../../src/web-search.js"
 import { serverStatus, syncServers } from "../my-mcp/index.js"
@@ -11,6 +12,8 @@ export const name = "kriya-mcp-servers"
 export const inject = ["connection"]
 
 export const ROUTES = { list: "/api/kriya.mcp.servers", add: "/api/kriya.mcp.add", update: "/api/kriya.mcp.update", remove: "/api/kriya.mcp.remove", searchKey: "/api/kriya.search.key", searchClear: "/api/kriya.search.clear", serverKey: "/api/kriya.mcp.key" }
+// HX15 (mcp-oauth): registered only with the switch on, so the routes above stay as they were off
+export const OAUTH_ROUTES = { login: "/api/kriya.mcp.login", logout: "/api/kriya.mcp.logout" }
 
 const json = async (request) => {
   if (!/^application\/json\b/i.test(request.headers.get("content-type") ?? "")) throw new ServersError("Send JSON.")
@@ -31,7 +34,7 @@ export function handlers(host = {}) {
   function list() {
     const live = new Map(status().map((s) => [s.id, s]))
     // Keys: names, whether set and the last four characters; never a value
-    const servers = readServers(host.home).map((s) => ({ ...s, keys: keyStatus(s, host.home), keysHelp: PRESETS[s.preset]?.keys ?? null, status: live.get(s.id) ?? { state: s.enabled ? "waiting" : "off", tools: 0, error: null, names: [] } }))
+    const servers = readServers(host.home).map((s) => ({ ...s, keys: keyStatus(s, host.home), keysHelp: PRESETS[s.preset]?.keys ?? null, status: live.get(s.id) ?? { state: s.enabled ? "waiting" : "off", tools: 0, error: null, names: [] }, ...(s.oauth && { oauth: oauthStatus(s.id, host.home) }) }))
     return {
       servers,
       presets: Object.values(PRESETS).map((p) => ({ id: p.id, name: p.name, about: p.about, needsKey: Boolean(p.bearer || p.env?.length), added: servers.some((s) => s.id === p.id) })),
@@ -66,6 +69,22 @@ export function handlers(host = {}) {
       clearSearchKey(host.home)
       return list()
     },
+    // HX15 (mcp-oauth): the person's click; the browser flow finishes in the background (≤ 5 minutes)
+    login: async (request) => {
+      if (process.env.KRIYA_MCP_OAUTH !== "on") throw new ServersError("Signing in with OAuth needs mcp-oauth.")
+      const id = String((await json(request)).id ?? "")
+      const server = readServers(host.home).find((s) => s.id === id && s.oauth)
+      if (!server) throw new ServersError("No such OAuth server.")
+      Promise.resolve((host.signIn ?? signIn)(server, { home: host.home })).then(() => sync(), () => {})
+      return { ...list(), started: server.id }
+    },
+    logout: async (request) => {
+      const id = String((await json(request)).id ?? "")
+      const server = readServers(host.home).find((s) => s.id === id && s.oauth)
+      if (!server) throw new ServersError("No such OAuth server.")
+      signOut(server.id, host.home)
+      return changed()
+    },
     remove: async (request) => {
       removeServer(String((await json(request)).id ?? ""), host.home)
       return changed()
@@ -96,4 +115,8 @@ export function apply(ctx) {
   register(ROUTES.serverKey, "POST", routes.serverKey)
   register(ROUTES.searchKey, "POST", routes.searchKey)
   register(ROUTES.searchClear, "POST", routes.searchClear)
+  if (process.env.KRIYA_MCP_OAUTH === "on") {
+    register(OAUTH_ROUTES.login, "POST", routes.login)
+    register(OAUTH_ROUTES.logout, "POST", routes.logout)
+  }
 }

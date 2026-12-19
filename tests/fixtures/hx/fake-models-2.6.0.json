@@ -1,0 +1,20 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "budget",
+      "object": "model",
+      "owned_by": "kriya"
+    },
+    {
+      "id": "balanced",
+      "object": "model",
+      "owned_by": "kriya"
+    },
+    {
+      "id": "escalation",
+      "object": "model",
+      "owned_by": "kriya"
+    }
+  ]
+}

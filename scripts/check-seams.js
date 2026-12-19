@@ -1,6 +1,8 @@
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+
+import { registeredNames, RESERVED_COMMANDS } from "../src/commands.js"
 
 // HU-SEAM-01 (harness upgrade U5): the DeepSeek Harness seams Kriya's
 // plugins and rows depend on, checked in the installed DSH. A DSH bump that
@@ -135,6 +137,208 @@ export const SEAMS = [
     must: [/export \{ BACKEND_PACKAGES, SURFACE_PACKAGES, apply, canExecute, hasLinuxChooserBinary, inject, name, resolveDirectoryPickerBackend \}/],
     users: "plugins/directory-picker",
   },
+  // Kriya Harness 3.0 (Kriya-Tavi docs/kriya-harness/upgrade_3.0/FORENSIC_AUDIT.md §1.3): each proven
+  // on this pin by its HX0 spike (tests/hx-spike-*.test.js), listed with the 3.0 phase that builds on it
+  {
+    seam: "subagents.startActivation with caller delivery",
+    file: "dsh-subagent/lib/types/index.d.ts",
+    must: [/startActivation\(spec: SubagentActivationSpec\): Promise<SubagentActivation>;/],
+    users: "plugins/loop (advisor, scout, builders); 3.0 side questions (HX6), named subagents (HX7), Best-of-N (HX8); HXS-1",
+  },
+  {
+    seam: "an activation's delivery is 'parent' or 'caller'",
+    file: "dsh-subagent/lib/types/activation.d.ts",
+    must: [/readonly delivery: 'parent' \| 'caller';/],
+    users: "3.0 side questions (HX6): caller delivery keeps the answer out of the parent's history; HXS-1",
+  },
+  {
+    seam: "the fork and spawn in-process providers register as 'fork' and 'spawn'",
+    file: "dsh-subagent-fork-in-process/lib/index.js",
+    must: [/providerName: z\.string\(\)\.default\("fork"\)/, /ctx\.subagents\.registerProvider\(new ForkInProcessProvider\(config\.providerName\)\)/],
+    users: "3.0 side questions (HX6); HXS-1",
+  },
+  {
+    seam: "the spawn in-process provider registers as 'spawn'",
+    file: "dsh-subagent-spawn-in-process/lib/index.js",
+    must: [/providerName: z\.string\(\)\.default\("spawn"\)/],
+    users: "plugins/loop builders; 3.0 named subagents (HX7), Best-of-N (HX8); HXS-5",
+  },
+  {
+    seam: "a fork child's seed ends at the parent's last completed turn",
+    file: "dsh-subagent-fork-in-process/README.md",
+    must: [/The seed ends at the parent's last completed turn/],
+    users: "3.0 side questions (HX6): the live digest carries the in-flight turn; HXS-1",
+  },
+  {
+    seam: "Agent.followup, Agent.steer and Agent.inject",
+    file: "dsh-agent/lib/types/runtime-types.d.ts",
+    must: [/followup\(message: UserMessage\): void;/, /steer\(message: UserMessage\): void;/, /inject\(message: UserMessage\): void;/],
+    users: "plugins/work (followup); 3.0 steering (HX16), Side panel send to main (HX6); HXS-2",
+  },
+  {
+    seam: "agent/created, agent/status and agent/request events (agent/pre-step: the first seam)",
+    file: "dsh-agent/lib/types/runtime-types.d.ts",
+    must: [/'agent\/created'\(this: Scoped<Agent>, payload: \{/, /'agent\/status'\(this: Scoped<Agent>, payload: \{/, /'agent\/request'\(this: Scoped<Agent>, payload: \{/],
+    users: "plugins/loop, plugins/budget; 3.0 run record (HX2), mode application (HX3), Mission Control (HX9); HXS-5",
+  },
+  {
+    seam: "agent/request returns an LlmCallConfig (provider, model, controls; no headers)",
+    file: "dsh-llm/lib/types/call-config.d.ts",
+    must: [/export interface LlmCallConfig extends LlmCallControls \{\s*provider: string;\s*model: string;\s*\}/],
+    users: "3.0 governor identity (HX9): a role travels as a per-role model entry, not a header; HXS-5",
+  },
+  {
+    seam: "session/event feed",
+    file: "dsh-session/lib/types/index.d.ts",
+    must: [/'session\/event'\(this: Scoped<Session>, session: Session, event: SessionEvent\): void;/],
+    users: "plugins/mirror, plugins/remote; 3.0 run record (HX2)",
+  },
+  {
+    seam: "system-prompt/assemble and llm/stream waterfalls",
+    file: "dsh-system-prompt/lib/types/index.d.ts",
+    must: [/'system-prompt\/assemble'\(this: Scoped<SystemPrompt>, assembly: PromptAssembly/],
+    users: "plugins/context; 3.0 cache meter and forecast (HX11)",
+  },
+  {
+    seam: "llm/stream waterfall",
+    file: "dsh-llm/lib/types/index.d.ts",
+    must: [/'llm\/stream'\(this: LlmRuntime, options: GenerateOptions, next: \(\) => AsyncIterable<StreamChunk>\): AsyncIterable<StreamChunk>;/],
+    users: "plugins/context (src/context-meter.js); 3.0 run record costs (HX2), cache meter (HX11)",
+  },
+  {
+    seam: "agent presets: a registry default, and a stored preset id needs its definition",
+    file: "dsh-agent-preset-registry/README.md",
+    must: [/\| `default` \| required \| Preset ID used when none is requested \|/, /recovery after restart uses the current definition of that ID and rejects a missing definition/],
+    users: "3.0 Kriya presets (HX4): DSH's preset rows stay defined; HXS-3",
+  },
+  {
+    seam: "tool presentation 'native' or 'ptc' per preset, and the deployment mode on the tools row",
+    file: "dsh-agent-tool-presentation/lib/index.js",
+    must: [/mode: z\.union\(\["native", "ptc"\]\)\.required\(\)/],
+    users: "3.0 Kriya Turbo (HX4); HXS-4",
+  },
+  {
+    seam: "the headless deployment's tool mode comes from DSH_TOOLS_MODE",
+    file: "dsh-headless/cordis.patch.yml",
+    must: [/DSH_TOOLS_MODE/],
+    users: "3.0 Turbo qualification runs (HX4); HXS-4",
+  },
+  {
+    seam: "a session's sandbox root is its own immutable cwd",
+    file: "dsh-sandbox-policy/README.md",
+    must: [/Normal agent calls use the session's immutable cwd/],
+    users: "3.0 Mission Control (HX9), HXF-04",
+  },
+  {
+    seam: "background jobs owned by the agent session",
+    file: "dsh-jobs/README.md",
+    must: [/Ownership is scoped to the agent session/],
+    users: "3.0 background jobs in Kriya Standard (HX4, HX10)",
+  },
+  {
+    seam: "dsh-schedule delivers reminders into their original Session",
+    file: "dsh-schedule/README.md",
+    must: [/reminders as follow-up messages in their original Session/],
+    users: "3.0 automations use Kriya's own timer instead (HX10, HXR-11)",
+  },
+  {
+    seam: "session search: the experimental group and its workspace rule",
+    file: "dsh-experimental-session-search/cordis.patch.yml",
+    must: [/id: optional-session-search/, /name: '@deepseek-ai\/dsh-tool-session-query'/],
+    users: "3.0 session recall (HX13, HXD-24); HXS-7",
+  },
+  {
+    seam: "session-query tools authorize only an exactly matching cwd",
+    file: "dsh-tool-session-query/README.md",
+    must: [/authorize cross-session access only when the target session's `cwd` exactly matches the caller's/],
+    users: "3.0 session recall (HX13); HXS-7",
+  },
+  {
+    seam: "command names and one registration per name in a layer",
+    file: "dsh-commands/lib/index.js",
+    must: [/const COMMAND_NAME = \/\^\[a-z\]\[a-z0-9_-\]\*\$\/u;/, /is already registered \(for a per-agent variant/, /list\(agent\) \{/],
+    users: "plugins/work; 3.0 custom commands (HX5, MODES §8), /btw (HX6); HXS-10",
+  },
+  {
+    seam: "agent-instructions loads AGENTS.md and CLAUDE.md by default",
+    file: "dsh-agent-instructions/README.md",
+    must: [/\| `instructionFileCandidates` \| `\['AGENTS\.md', 'CLAUDE\.md'\]` \|/],
+    users: "3.0 Claude Code compatibility (HX14): no Kriya change needed for CLAUDE.md; HXS-9",
+  },
+  {
+    seam: "the composer's Busy-Enter setting offers queue and steer",
+    file: "dsh-client-ui-conversation/lib/types/submission-settings.d.ts",
+    must: [/BUSY_ENTER_BEHAVIORS: readonly \["queue", "steer"\];/],
+    users: "3.0 steering (HX16): DSH's composer already steers; Kriya only labels it; HXS-2",
+  },
+  // Harness 3.0 HX16 (the --steer interface)
+  {
+    seam: "session fork at a seq (Rewind: Conversation only / Both)",
+    file: "dsh-api-session-controller/lib/types/client/contract/sessions.d.ts",
+    must: [/fork\(opts: \{\s*sessionId: SessionId;\s*atSeq\?: number;/],
+    users: "plugins/changes Rewind (HX16)",
+  },
+  {
+    seam: "session prompt delivery mode queue or steer",
+    file: "dsh-api-session-controller/lib/types/client/contract/session.d.ts",
+    must: [/readonly mode: 'queue' \| 'steer';/],
+    users: "plugins/ux (plan comments while running, HXS-2), plugins/changes diff comments",
+  },
+  {
+    seam: "session follow by address with maxMessages and turnWindow",
+    file: "dsh-api-session-controller/lib/types/types.d.ts",
+    must: [/interface SessionFollowRequest extends Pick<SessionPageRequest, 'maxMessages' \| 'turnWindow'> \{\s*readonly address: SessionAddress;/],
+    users: "plugins/changes Rewind timeline (HX16)",
+  },
+  // Live step checklist and collapsible activity bar (activity-ui)
+  {
+    seam: "conversation.input.dock list slot above the composer",
+    file: "dsh-client-ui-conversation/lib/types/client/contract/slots.d.ts",
+    must: [/'conversation\.input\.dock': \{\s*kind: 'list';\s*scope: 'session';\s*owner: InputZone;/],
+    users: "plugins/activity-ui (live step checklist and activity bar)",
+  },
+  {
+    seam: "agent/assistant-stream event carrying frame",
+    file: "dsh-agent/lib/types/runtime-types.d.ts",
+    must: [/'agent\/assistant-stream'\(this: Scoped<Agent>, payload: \{\s*agent: Agent;\s*frame: AssistantStreamFrame;/],
+    users: "plugins/activity-ui (thinking state), plugins/ux (plan and findings capture)",
+  },
+  {
+    seam: "tools/result event for final tool outcome",
+    file: "dsh-tools/lib/types/index.d.ts",
+    must: [/'tools\/result'\(this: Scoped<ToolRuntime>, exec: Readonly</],
+    users: "plugins/activity-ui, plugins/features, plugins/agents",
+  },
+  {
+    seam: "session/disposed event for bounded state cleanup",
+    file: "dsh-session/lib/types/index.d.ts",
+    must: [/'session\/disposed'\(this: Scoped<Session>, session: Session\): void;/],
+    users: "plugins/activity-ui (per-session state cleanup)",
+  },
+  {
+    seam: "conversation content root attribute for pane-scoped quiet mode",
+    file: "dsh-client-ui-conversation/lib/client.js",
+    must: [/"data-conversation-content":/],
+    users: "plugins/activity-ui (Option 1A active-turn quiet mode scoping)",
+  },
+  {
+    seam: "chat flow semantic row and running attributes",
+    file: "dsh-client-ui-chat/lib/client.js",
+    must: [/"data-chat-running":/, /"data-chat-turn":/, /"data-chat-flow-kind":/, /"data-chat-group-part":/],
+    users: "plugins/activity-ui (Option 1A active-turn deduplication, zero hashed classes)",
+  },
+  {
+    seam: "step-process and closed turn-process attributes",
+    file: "dsh-client-ui-chat/lib/client.js",
+    must: [/"data-step-process":/, /"data-step-process-content":/, /"data-turn-process":/],
+    users: "plugins/activity-ui (Option 1A guards completed turns and interactive rows)",
+  },
+  {
+    seam: "ask_user_question tool semantic attribute",
+    file: "dsh-client-ui-tool/lib/client.js",
+    must: [/"data-tool": "ask_user_question"/],
+    users: "plugins/activity-ui (never hides interactive user questions)",
+  },
 ]
 
 /**
@@ -151,6 +355,27 @@ export function seamProblems(read, seams = SEAMS) {
   return problems
 }
 
+/**
+ * Harness 3.0 HX5 (MODES §8, HXT-CMD-05): every command name the pinned DSH registers must be on
+ * src/commands.js's reserved list, so a DSH bump can't let a custom command take one silently.
+ * @param {{ name: string, code: string }[]} files DSH's built files
+ */
+export function commandProblems(files, reserved = RESERVED_COMMANDS) {
+  const found = new Set(files.flatMap((f) => registeredNames(f.code)))
+  return [...found].filter((name) => !reserved.includes(name)).map((name) => `DSH registers /${name}, which isn't in src/commands.js RESERVED_COMMANDS: add it so a custom command can't take it`)
+}
+
+export function dshBuiltFiles() {
+  const files = []
+  for (const pkg of readdirSync(DSH))
+    try {
+      for (const f of readdirSync(join(DSH, pkg, "lib"))) if (f.endsWith(".js")) files.push({ name: `${pkg}/lib/${f}`, code: readFileSync(join(DSH, pkg, "lib", f), "utf8") })
+    } catch {
+      // A package without lib/ registers no command
+    }
+  return files
+}
+
 export const readInstalled = (file) => {
   try {
     return readFileSync(join(DSH, file), "utf8")
@@ -160,7 +385,7 @@ export const readInstalled = (file) => {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const problems = seamProblems(readInstalled)
+  const problems = [...seamProblems(readInstalled), ...commandProblems(dshBuiltFiles())]
   for (const problem of problems) console.error(`seams: ${problem}`)
   if (problems.length) process.exit(1)
   console.log(`seams: all ${SEAMS.length} DSH seams Kriya depends on are present`)

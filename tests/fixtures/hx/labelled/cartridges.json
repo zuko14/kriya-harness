@@ -1,0 +1,855 @@
+{
+  "about": "PT-CART-01 (Harness 3.0 HX3): 150 plan-step titles (with the files the step names, when a lead would name them) labelled with the role a tech lead would give the builder, or null when no role fits. 'No role' is preferred to a wrong one: a null pick for a labelled step counts as a miss, not a wrong role.",
+  "items": [
+    [
+      "Add POST /orders handler",
+      [
+        "src/routes/orders.ts"
+      ],
+      "backend"
+    ],
+    [
+      "Add a GET /users/:id endpoint with validation",
+      [],
+      "backend"
+    ],
+    [
+      "Implement the webhook receiver for Stripe events",
+      [],
+      "backend"
+    ],
+    [
+      "Add rate limiting to the API",
+      [],
+      "backend"
+    ],
+    [
+      "Create the job queue worker that sends emails",
+      [],
+      "backend"
+    ],
+    [
+      "Add pagination to the list endpoint",
+      [
+        "server/handlers/list.js"
+      ],
+      "backend"
+    ],
+    [
+      "Return 404 instead of 500 when the record is missing",
+      [
+        "src/api/records.ts"
+      ],
+      "backend"
+    ],
+    [
+      "Add a GraphQL resolver for invoices",
+      [],
+      "backend"
+    ],
+    [
+      "Write the service that computes shipping cost",
+      [
+        "src/services/shipping.ts"
+      ],
+      "backend"
+    ],
+    [
+      "Add request logging middleware to the server",
+      [],
+      "backend"
+    ],
+    [
+      "Expose a REST route for exporting reports",
+      [],
+      "backend"
+    ],
+    [
+      "Add retries with backoff to the outbound HTTP client in the service",
+      [],
+      "backend"
+    ],
+    [
+      "Add status column",
+      [
+        "supabase/migrations/1_orders.sql"
+      ],
+      "database"
+    ],
+    [
+      "Create the orders table with a foreign key to users",
+      [],
+      "database"
+    ],
+    [
+      "Add an index for the slow query on events",
+      [],
+      "database"
+    ],
+    [
+      "Write a migration to rename the column email_address",
+      [],
+      "database"
+    ],
+    [
+      "Add the Prisma schema for comments",
+      [
+        "prisma/schema.prisma"
+      ],
+      "database"
+    ],
+    [
+      "Backfill the new created_by column",
+      [
+        "db/migrations/0042_backfill.sql"
+      ],
+      "database"
+    ],
+    [
+      "Define the Drizzle schema for subscriptions",
+      [
+        "db/schema/subscriptions.ts"
+      ],
+      "database"
+    ],
+    [
+      "Add a unique constraint on slug in Postgres",
+      [],
+      "database"
+    ],
+    [
+      "Write the SQL view for monthly revenue",
+      [
+        "db/views/revenue.sql"
+      ],
+      "database"
+    ],
+    [
+      "Add row level security policies to the projects table",
+      [
+        "supabase/migrations/7_rls.sql"
+      ],
+      "database"
+    ],
+    [
+      "Fix XSS in comment rendering",
+      [
+        "src/render.js"
+      ],
+      "security"
+    ],
+    [
+      "Fix the authorization holes between tenants",
+      [],
+      "security"
+    ],
+    [
+      "Hash passwords with argon2 instead of md5",
+      [],
+      "security"
+    ],
+    [
+      "Validate the redirect URL to stop open redirects",
+      [],
+      "security"
+    ],
+    [
+      "Add CSRF tokens to the forms",
+      [],
+      "security"
+    ],
+    [
+      "Escape user input before building the SQL query to stop injection",
+      [],
+      "security"
+    ],
+    [
+      "Check the webhook signature before trusting the payload",
+      [
+        "src/webhooks/stripe.ts"
+      ],
+      "security"
+    ],
+    [
+      "Move the API key out of the source into an environment variable",
+      [],
+      "security"
+    ],
+    [
+      "Add permission checks to the admin routes",
+      [
+        "src/middleware.ts"
+      ],
+      "security"
+    ],
+    [
+      "Block SSRF in the image proxy by refusing private addresses",
+      [],
+      "security"
+    ],
+    [
+      "Rotate session tokens on login",
+      [
+        "src/auth/session.ts"
+      ],
+      "security"
+    ],
+    [
+      "Containerise the service with Docker and a CI pipeline",
+      [],
+      "devops"
+    ],
+    [
+      "Write a Dockerfile for the API",
+      [],
+      "devops"
+    ],
+    [
+      "Add a GitHub Actions workflow that runs the tests",
+      [
+        ".github/workflows/test.yml"
+      ],
+      "devops"
+    ],
+    [
+      "Add a docker-compose file for local Postgres and Redis",
+      [],
+      "devops"
+    ],
+    [
+      "Set up the release pipeline that publishes to npm",
+      [],
+      "devops"
+    ],
+    [
+      "Add a Kubernetes deployment and service for the worker",
+      [],
+      "devops"
+    ],
+    [
+      "Cache node_modules in the CI pipeline",
+      [],
+      "devops"
+    ],
+    [
+      "Add a Helm chart for the web app",
+      [],
+      "devops"
+    ],
+    [
+      "Configure the Render blueprint for the worker",
+      [
+        "render.yaml"
+      ],
+      "devops"
+    ],
+    [
+      "Set up Terraform for the S3 bucket",
+      [],
+      "cloud"
+    ],
+    [
+      "Create the IAM role the Lambda needs",
+      [],
+      "cloud"
+    ],
+    [
+      "Add a VPC with private subnets in Terraform",
+      [
+        "infra/network.tf"
+      ],
+      "cloud"
+    ],
+    [
+      "Provision the Cloud Run service with Pulumi",
+      [],
+      "cloud"
+    ],
+    [
+      "Write the AWS CDK stack for the queue",
+      [],
+      "cloud"
+    ],
+    [
+      "Add an Azure storage account for uploads",
+      [],
+      "cloud"
+    ],
+    [
+      "Move the bucket policy into infrastructure as code",
+      [],
+      "cloud"
+    ],
+    [
+      "Train a classifier on reviews",
+      [],
+      "ml"
+    ],
+    [
+      "Add an evaluation script for the summariser prompts",
+      [],
+      "ml"
+    ],
+    [
+      "Build the RAG retrieval step over the docs",
+      [],
+      "ml"
+    ],
+    [
+      "Fine-tune the small model on support tickets",
+      [],
+      "ml"
+    ],
+    [
+      "Compute embeddings for every product description",
+      [],
+      "ml"
+    ],
+    [
+      "Add an LLM-as-judge eval for answer quality",
+      [
+        "evals/judge.py"
+      ],
+      "ml"
+    ],
+    [
+      "Split the dataset into train and test sets",
+      [],
+      "ml"
+    ],
+    [
+      "Write the inference endpoint for the sentiment model",
+      [
+        "ml/train_sentiment.py"
+      ],
+      "ml"
+    ],
+    [
+      "Build the ETL job that loads orders into the warehouse",
+      [],
+      "data"
+    ],
+    [
+      "Write the Airflow DAG for the nightly export",
+      [],
+      "data"
+    ],
+    [
+      "Add a dbt model for active users",
+      [
+        "models/marts/active_users.sql"
+      ],
+      "data"
+    ],
+    [
+      "Ingest the CSV feed into the data pipeline",
+      [],
+      "data"
+    ],
+    [
+      "Add an analytics event pipeline from the app to BigQuery",
+      [],
+      "data"
+    ],
+    [
+      "Deduplicate records in the ingestion step",
+      [
+        "pipelines/ingest.py"
+      ],
+      "data"
+    ],
+    [
+      "Build the settings page",
+      [
+        "src/pages/Settings.tsx"
+      ],
+      "frontend"
+    ],
+    [
+      "Add a modal to confirm deletion",
+      [],
+      "frontend"
+    ],
+    [
+      "Make the navbar responsive",
+      [],
+      "frontend"
+    ],
+    [
+      "Create the pricing table component",
+      [],
+      "frontend"
+    ],
+    [
+      "Fix the button alignment on the checkout page",
+      [],
+      "frontend"
+    ],
+    [
+      "Add form validation messages to the signup form",
+      [],
+      "frontend"
+    ],
+    [
+      "Render the chart on the dashboard screen",
+      [
+        "src/components/Chart.vue"
+      ],
+      "frontend"
+    ],
+    [
+      "Add a loading skeleton to the list",
+      [
+        "src/List.jsx"
+      ],
+      "frontend"
+    ],
+    [
+      "Style the sidebar with CSS grid",
+      [
+        "app/sidebar.css"
+      ],
+      "frontend"
+    ],
+    [
+      "Add keyboard navigation to the dropdown component",
+      [],
+      "frontend"
+    ],
+    [
+      "Build the onboarding screen in React",
+      [],
+      "frontend"
+    ],
+    [
+      "Show an error toast in the UI when saving fails",
+      [],
+      "frontend"
+    ],
+    [
+      "Create the design tokens for spacing and colour",
+      [
+        "styles/tokens.json"
+      ],
+      "designer"
+    ],
+    [
+      "Define the typography scale for the brand",
+      [],
+      "designer"
+    ],
+    [
+      "Add a dark theme to the design system",
+      [],
+      "designer"
+    ],
+    [
+      "Pick a palette that passes contrast for the brand",
+      [],
+      "designer"
+    ],
+    [
+      "Update the theme file with the new brand colours",
+      [
+        "src/theme.ts"
+      ],
+      "designer"
+    ],
+    [
+      "Build the login screen in SwiftUI",
+      [],
+      "mobile"
+    ],
+    [
+      "Add push notifications to the Android app",
+      [],
+      "mobile"
+    ],
+    [
+      "Create the Flutter widget for the cart",
+      [
+        "lib/cart.dart"
+      ],
+      "mobile"
+    ],
+    [
+      "Fix the crash on iOS when the camera opens",
+      [],
+      "mobile"
+    ],
+    [
+      "Add deep links to the React Native app",
+      [],
+      "mobile"
+    ],
+    [
+      "Prepare the build for the App Store",
+      [],
+      "mobile"
+    ],
+    [
+      "Add offline storage to the Kotlin app",
+      [
+        "android/app/src/main/Store.kt"
+      ],
+      "mobile"
+    ],
+    [
+      "Add the player jump and gravity",
+      [],
+      "game"
+    ],
+    [
+      "Spawn enemies in waves",
+      [],
+      "game"
+    ],
+    [
+      "Add sprite animation for the hero",
+      [],
+      "game"
+    ],
+    [
+      "Write the Godot scene for the main menu",
+      [
+        "scenes/menu.gd"
+      ],
+      "game"
+    ],
+    [
+      "Add collision between the player and walls",
+      [],
+      "game"
+    ],
+    [
+      "Write the fragment shader for the water",
+      [],
+      "graphics"
+    ],
+    [
+      "Load the glTF model into the three.js scene",
+      [],
+      "graphics"
+    ],
+    [
+      "Add a particle system for sparks in WebGL",
+      [],
+      "graphics"
+    ],
+    [
+      "Fix the lighting in the GLSL shader",
+      [
+        "shaders/light.frag"
+      ],
+      "graphics"
+    ],
+    [
+      "Write the custom allocator in Rust",
+      [],
+      "systems"
+    ],
+    [
+      "Add FFI bindings for the C library",
+      [],
+      "systems"
+    ],
+    [
+      "Fix the buffer overflow in the C++ parser",
+      [
+        "src/parser.cpp"
+      ],
+      "systems"
+    ],
+    [
+      "Port the hot loop to Rust",
+      [],
+      "systems"
+    ],
+    [
+      "Write the embedded driver for the sensor",
+      [],
+      "systems"
+    ],
+    [
+      "Write the test plan for checkout",
+      [],
+      "qa"
+    ],
+    [
+      "Add e2e tests for signup",
+      [],
+      "qa"
+    ],
+    [
+      "Write acceptance tests for the refund rules",
+      [],
+      "qa"
+    ],
+    [
+      "Add test cases for the edge cases of the date parser",
+      [
+        "tests/date.test.js"
+      ],
+      "qa"
+    ],
+    [
+      "Write unit tests for the money helpers",
+      [
+        "src/money.test.ts"
+      ],
+      "qa"
+    ],
+    [
+      "Add a regression suite for the invoice totals",
+      [],
+      "qa"
+    ],
+    [
+      "Write end-to-end tests for the checkout flow",
+      [],
+      "qa"
+    ],
+    [
+      "Cover the error paths with tests",
+      [
+        "tests/errors.spec.ts"
+      ],
+      "qa"
+    ],
+    [
+      "Set up the Playwright test harness",
+      [
+        "playwright.config.ts"
+      ],
+      "sdet"
+    ],
+    [
+      "Add test fixtures and factories for users",
+      [],
+      "sdet"
+    ],
+    [
+      "Make the flaky upload test deterministic",
+      [],
+      "sdet"
+    ],
+    [
+      "Configure Vitest with coverage thresholds",
+      [
+        "vitest.config.ts"
+      ],
+      "sdet"
+    ],
+    [
+      "Build a test framework helper for API calls",
+      [],
+      "sdet"
+    ],
+    [
+      "Add a factory for orders to the test suite",
+      [
+        "tests/factories/orders.ts"
+      ],
+      "sdet"
+    ],
+    [
+      "Slugify helper",
+      [
+        "src/slug.js"
+      ],
+      null
+    ],
+    [
+      "Write the report",
+      [],
+      null
+    ],
+    [
+      "Update the README",
+      [
+        "README.md"
+      ],
+      null
+    ],
+    [
+      "Add a CHANGELOG entry",
+      [],
+      null
+    ],
+    [
+      "Rename the variable to something clearer",
+      [],
+      null
+    ],
+    [
+      "Bump the version",
+      [
+        "package.json"
+      ],
+      null
+    ],
+    [
+      "Fix the typo in the error message",
+      [],
+      null
+    ],
+    [
+      "Add a utility to format durations",
+      [
+        "src/utils/duration.js"
+      ],
+      null
+    ],
+    [
+      "Extract the constants into their own file",
+      [
+        "src/constants.js"
+      ],
+      null
+    ],
+    [
+      "Delete the dead code in the old helpers",
+      [],
+      null
+    ],
+    [
+      "Add JSDoc comments to the parser",
+      [],
+      null
+    ],
+    [
+      "Write the license header script",
+      [],
+      null
+    ],
+    [
+      "Remove the unused dependency",
+      [],
+      null
+    ],
+    [
+      "Convert the callbacks to async/await",
+      [
+        "lib/fetcher.js"
+      ],
+      null
+    ],
+    [
+      "Add a config option for the output folder",
+      [],
+      null
+    ],
+    [
+      "Document the CLI flags",
+      [
+        "docs/cli.md"
+      ],
+      null
+    ],
+    [
+      "Clean up the logging calls",
+      [],
+      null
+    ],
+    [
+      "Add a debounce helper",
+      [],
+      null
+    ],
+    [
+      "Sort the imports",
+      [],
+      null
+    ],
+    [
+      "Make the parser handle empty input",
+      [
+        "src/parse.js"
+      ],
+      null
+    ],
+    [
+      "Add the --verbose flag to the CLI",
+      [
+        "bin/cli.js"
+      ],
+      null
+    ],
+    [
+      "Wire the new option through the config",
+      [],
+      null
+    ],
+    [
+      "Handle the null case in the formatter",
+      [],
+      null
+    ],
+    [
+      "Split the long function into smaller ones",
+      [],
+      null
+    ],
+    [
+      "Add input trimming to the name field parser",
+      [],
+      null
+    ],
+    [
+      "Write a script that counts lines of code",
+      [
+        "scripts/loc.js"
+      ],
+      null
+    ],
+    [
+      "Add caching to the expensive pure function",
+      [],
+      null
+    ],
+    [
+      "Replace the deprecated string method",
+      [],
+      null
+    ],
+    [
+      "Add a small LRU cache helper",
+      [
+        "src/lru.js"
+      ],
+      null
+    ],
+    [
+      "Rewrite the date helper without moment",
+      [],
+      null
+    ],
+    [
+      "Add retries to the file download helper",
+      [],
+      null
+    ],
+    [
+      "Normalise line endings in the reader",
+      [],
+      null
+    ],
+    [
+      "Add a Redis cache in front of the products endpoint",
+      [],
+      "backend"
+    ],
+    [
+      "Add an Expo config for the mobile build",
+      [
+        "app.json"
+      ],
+      "mobile"
+    ],
+    [
+      "Format the dates in the footer",
+      [],
+      null
+    ]
+  ]
+}

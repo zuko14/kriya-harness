@@ -1,4 +1,6 @@
 import { ChangesError, fileDiff, listChanges } from "../../src/changes.js"
+import { listCheckpoints, restoreTree, snapshot, trackedRoot, treeChanges } from "../../src/checkpoints.js"
+import { checkpointBefore, forkPoint, rewindTimeline, turnsFromEvents } from "../../src/ux.js"
 
 // The Changes tab, node half: routes on DSH's shared /api channel, inside
 // Connection's fence (Host/Origin checks, the signed browser cookie, owner
@@ -44,6 +46,51 @@ export function handlers(folderOf, startOf = async () => undefined) {
   }
 }
 
+// Harness 3.0 Rewind (HX16, UX_SPEC §9), only with KRIYA_STEER=on: the session's checkpoints and turns on
+// one time line; "Files only" restores a checkpoint the way kriya undo does (what it replaces is kept on
+// refs/kriya/undone first); the conversation part is DSH's own fork, done by the browser. A ref is used
+// only if it is one of this session's checkpoints in this session's folder.
+export const REWIND_ROUTE = "/api/kriya.changes.rewind"
+
+export function rewindHandler(folderOf, startOf = async () => undefined) {
+  const mine = async (cwd, id, since) => {
+    const root = (await trackedRoot(cwd))?.root
+    if (!root) throw new ChangesError("Kriya doesn't track this folder, so there's nothing to rewind.")
+    const checkpoints = (await listCheckpoints(root)).filter((c) => c.kind === "checkpoint" && (c.session === id || (Number.isFinite(since) && Date.parse(c.at) >= since)))
+    return { root, checkpoints }
+  }
+  return async (request) => {
+    let body
+    try {
+      body = JSON.parse((await request.text()) || "{}")
+    } catch {
+      throw new ChangesError("That request isn't JSON.")
+    }
+    const id = String(body.session ?? "")
+    if (!id || id.length > 200) throw new ChangesError("Which session?")
+    const cwd = await folderOf(id)
+    if (!cwd) throw new ChangesError("That session isn't known here.")
+    const { root, checkpoints } = await mine(cwd, id, await startOf(id))
+    const turns = turnsFromEvents(body.events)
+    if (body.action === "timeline") {
+      return {
+        items: rewindTimeline(checkpoints, turns).map((item) => (item.kind === "turn" ? { ...item, forkAt: forkPoint(turns, item.n) ?? null, checkpoint: checkpointBefore(checkpoints, turns, item.n)?.ref ?? null } : item)),
+      }
+    }
+    const chosen = checkpoints.find((c) => c.ref === body.ref)
+    if (!chosen) throw new ChangesError("That checkpoint isn't one of this session's.")
+    if (body.action === "preview") {
+      const current = await snapshot(root)
+      return { label: chosen.label, at: chosen.at, files: current === chosen.tree ? [] : (await treeChanges(root, current, chosen.tree)).slice(0, 200) }
+    }
+    if (body.action === "restore") {
+      const result = await restoreTree(root, chosen.tree, `before rewind to ${chosen.label}`)
+      return { changed: result?.changed ?? 0, kept: result?.saved?.ref ?? null }
+    }
+    throw new ChangesError("Unknown action.")
+  }
+}
+
 /** Runs one handler: a ChangesError is the person's to fix (400), anything else is ours (500). */
 export async function answer(handler, request, log = () => {}) {
   try {
@@ -55,7 +102,7 @@ export async function answer(handler, request, log = () => {}) {
   }
 }
 
-export function apply(ctx) {
+export function apply(ctx, env = process.env) {
   // A live Session's header, else the stored one (a Session not open now)
   const headerOf = async (id) => {
     const live = ctx.sessions.get(id)?.header
@@ -72,4 +119,10 @@ export function apply(ctx) {
       ctx.connection.fetch.register({ path, methods: ["GET"], requestBody: "buffered", fetch: (request) => answer(handler, request, log) })
     )
   }
+  if (env.KRIYA_STEER !== "on") return
+  const rewind = rewindHandler(
+    async (id) => (await headerOf(id))?.cwd,
+    async (id) => (await headerOf(id))?.createdAt
+  )
+  ctx.effect(() => ctx.connection.fetch.register({ path: REWIND_ROUTE, methods: ["POST"], requestBody: "buffered", fetch: (request) => answer(rewind, request, log) }))
 }

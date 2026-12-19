@@ -44,6 +44,11 @@ window.__ModuleLoader__.load({
 .kh-cx-more { min-height: 44px; width: 100%; border: 0; background: transparent; color: var(--dsw-alias-link); font: inherit; cursor: pointer; text-align: left; padding: 0; }
 .kh-cx-note { padding: 14px; color: var(--dsw-alias-label-tertiary); line-height: 1.5; }
 .kh-cx-error { padding: 12px 14px; color: var(--dsw-alias-state-error-primary); }
+.kh-cx-list { margin: 4px 0 0; padding: 0; list-style: none; }
+.kh-cx-list li { min-height: 22px; display: flex; gap: 8px; align-items: baseline; }
+.kh-cx-act { min-height: 44px; min-width: 44px; margin-top: 8px; padding: 0 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; background: transparent; color: var(--dsw-alias-link); font: inherit; cursor: pointer; }
+.kh-cx-act:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.kh-cx-act:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
 `
 
     function installStyles() {
@@ -109,6 +114,75 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // Harness 3.0 HX11/HX12 (context-engine on; UX_SPEC §10): cache, breaks, forecast, side and child lines,
+    // skills off, tool search and the diagnostics confirmation. Absent from the payload, nothing is drawn
+    const pct = (p) => (p === null || p === undefined ? "not reported by this provider" : `${p}% cached`)
+    const row = (key, label, value, title) => h("div", { key, className: "kh-cx-row kh-cx-small", title }, h("span", { className: "kh-cx-lab" }, label), h("span", { className: "kh-cx-num", style: { minWidth: 0 } }, value))
+    function Engine({ e, sessionId, reload }) {
+      const [busy, setBusy] = useState(false)
+      const [failed, setFailed] = useState(null)
+      const c = e.cache ?? {}
+      const f = e.forecast ?? {}
+      const d = e.diagnostics
+      const useCheckers = async (use) => {
+        setBusy(true)
+        setFailed(null)
+        try {
+          const r = await fetch("api/kriya.diagnostics", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ session: sessionId, use }) })
+          const body = await r.json().catch(() => ({}))
+          if (!r.ok) throw new Error(body.error || `Kriya answered ${r.status}.`)
+          reload()
+        } catch (err) {
+          setFailed(err.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+      const breaks = c.breaks ?? []
+      return h(
+        React.Fragment,
+        null,
+        Section(
+          "Cache and cost",
+          h(
+            "div",
+            null,
+            row("r", "This request", c.request ? `${pct(c.request.percent)}${c.request.percent !== null ? ` · ${fmt(c.request.cached)} of ${fmt(c.request.input)}` : ""}` : c.requests ? "waiting for the provider's usage" : "no request yet"),
+            row("s", "This session", c.session ? `${pct(c.session.percent)} · ${fmt(c.session.cached)} of ${fmt(c.session.input)}` : c.requests ? "not reported by this provider" : "no request yet"),
+            row("f", "Forecast", `~${fmt(f.requests ?? 0)} requests · ~${fmt((f.inputTokens ?? 0) + (f.outputTokens ?? 0))} tokens`, f.basis === "rough" ? "Rough: fewer than 10 of your own runs in this mode and class yet" : `From your last ${f.runs} runs`),
+            row("fc", "Forecast cost", f.costMicroUsd === null || f.costMicroUsd === undefined ? "price unknown" : `$${(f.costMicroUsd / 1e6).toFixed(4)}`),
+            row("sp", "Spent so far", f.spentInput ? `${fmt(f.spentInput)} in · ${fmt(f.spentOutput ?? 0)} out tokens` : "nothing reported yet"),
+            row("sd", "Side questions", `${fmt(e.spend?.side ?? 0)} tokens`),
+            row("ch", "Subagents and builders", `${fmt(e.spend?.children ?? 0)} tokens`),
+            e.skillsOff?.off ? row("sk", `Skills off here (${e.skillsOff.off})`, `~${fmt(e.skillsOff.tokens)} tokens saved a request`) : null,
+            e.toolSearch?.deferring ? row("ts", "Tool search", `${e.toolSearch.deferred} of ${e.toolSearch.tools} MCP tools loaded on demand`) : null,
+            h("div", { key: "fn", className: "kh-cx-dim kh-cx-small", style: { marginTop: 4 } }, `Forecast for ${f.mode ?? "default"} mode on a ${f.cls ?? "C3"} model: ${f.basis === "rough" ? "rough until 10 of your runs exist" : `from your last ${f.runs} runs`}.`)
+          )
+        ),
+        Section(
+          `Cache breaks (${breaks.filter((b) => b.event === "break").length})`,
+          breaks.length
+            ? h("ul", { className: "kh-cx-list kh-cx-small" }, ...breaks.map((b, i) => h("li", { key: i }, h("span", { className: `kh-cx-pill${b.event === "break" ? " bad" : ""}` }, b.event === "break" ? "break" : "tool loaded"), h("span", { className: "kh-cx-lab" }, b.event === "break" ? b.section : b.tool), h("span", { className: "kh-cx-dim" }, `request ${b.request}`))))
+            : h("div", { className: "kh-cx-dim kh-cx-small" }, "None: the stable part of the prompt hasn't changed in this session.")
+        ),
+        d
+          ? Section(
+              "Diagnostics after edits",
+              h(
+                "div",
+                { className: "kh-cx-small" },
+                d.detected.length
+                  ? h("ul", { className: "kh-cx-list" }, ...d.detected.map((x) => h("li", { key: x.id }, h("span", { className: "kh-cx-lab" }, x.label), h("span", { className: `kh-cx-pill${d.confirmed.includes(x.id) ? " yes" : ""}` }, d.confirmed.includes(x.id) ? "runs after edits" : "not confirmed"))))
+                  : h("div", { className: "kh-cx-dim" }, "No checker installed in this project. Kriya never installs one."),
+                d.detected.length ? h("button", { type: "button", className: "kh-cx-act", disabled: busy, onClick: () => useCheckers(!d.confirmed.length) }, d.confirmed.length ? "Stop using these checkers" : "Use these checkers") : null,
+                d.detected.length ? h("div", { className: "kh-cx-dim", style: { marginTop: 6 } }, "They run your project's own code (configs, build scripts), so only after you confirm; never in Read only.") : null,
+                failed && h("div", { className: "kh-cx-error", role: "alert", style: { padding: "6px 0 0" } }, failed)
+              )
+            )
+          : null
+      )
+    }
+
     function ContextBody({ useTabInfo, sessionId }) {
       const { tab } = useTabInfo()
       const visible = tab?.visible !== false
@@ -143,6 +217,7 @@ window.__ModuleLoader__.load({
         error && h("div", { className: "kh-cx-error", role: "alert" }, error),
         h(React.Fragment, { key: "c" }, Section("This session", h("div", { className: "kh-cx-dim kh-cx-small" }, "What the model was sent, what it used, from the requests and tool runs themselves."), refresh)),
         h(Context, { key: "x", c: data.context, live: data.live }),
+        data.engine ? h(Engine, { key: "e", e: data.engine, sessionId, reload: load }) : null,
         h(Skills, { key: "s", skills: data.skills }),
         h(Mcp, { key: "m", mcp: data.mcp }),
         h(Used, { key: "u", used: data.used })

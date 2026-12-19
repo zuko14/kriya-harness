@@ -1,0 +1,24 @@
+{
+  "receipt": 1,
+  "label": "checked on this computer",
+  "project": "bb579ed332380b41",
+  "session": "hx-s1",
+  "tree": "bbbb",
+  "client": "2.6.0",
+  "verdict": "verified",
+  "steps": [
+    {
+      "n": 1,
+      "verdict": "pass",
+      "attempts": 2,
+      "tiers": [],
+      "gates": []
+    }
+  ],
+  "runs": 2,
+  "chain": "sha256:a9374ff4eff0238f275b31fc10239030b98cc7aab9edea0cffc353fd5777a410",
+  "links": [
+    "0cb01cda7f85ad7f4b482b1f5d1d5ad8e2fb609b89a939976d7442e44a94497e",
+    "a9374ff4eff0238f275b31fc10239030b98cc7aab9edea0cffc353fd5777a410"
+  ]
+}

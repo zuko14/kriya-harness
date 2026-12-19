@@ -1,0 +1,109 @@
+{
+  "about": "Held-out check for PT-CART-01: 20 step titles written after the cartridge tuning and never used for it.",
+  "items": [
+    [
+      "Add a DELETE /sessions/:id route",
+      [],
+      "backend"
+    ],
+    [
+      "Write the migration that adds a tenants table",
+      [],
+      "database"
+    ],
+    [
+      "Stop secrets from being logged in the request logger",
+      [],
+      "security"
+    ],
+    [
+      "Add a GitHub Actions job for lint",
+      [],
+      "devops"
+    ],
+    [
+      "Create the S3 bucket and IAM policy with Terraform",
+      [],
+      "cloud"
+    ],
+    [
+      "Add an eval set for the extraction prompt",
+      [],
+      "ml"
+    ],
+    [
+      "Load the nightly CSV into the warehouse with the ETL job",
+      [],
+      "data"
+    ],
+    [
+      "Add a confirmation dialog component",
+      [
+        "src/components/Confirm.tsx"
+      ],
+      "frontend"
+    ],
+    [
+      "Tune the brand palette for contrast",
+      [],
+      "designer"
+    ],
+    [
+      "Add biometric login to the iOS app",
+      [],
+      "mobile"
+    ],
+    [
+      "Add a score counter for the player",
+      [],
+      "game"
+    ],
+    [
+      "Add a bloom shader to the scene",
+      [],
+      "graphics"
+    ],
+    [
+      "Write the ring buffer in C",
+      [
+        "src/ring.c"
+      ],
+      "systems"
+    ],
+    [
+      "Write e2e tests for the password reset flow",
+      [],
+      "qa"
+    ],
+    [
+      "Add fixtures for the billing tests",
+      [],
+      "sdet"
+    ],
+    [
+      "Add a helper to pluralise words",
+      [],
+      null
+    ],
+    [
+      "Update the docs for the new flag",
+      [],
+      null
+    ],
+    [
+      "Rename the output folder option",
+      [],
+      null
+    ],
+    [
+      "Add a progress bar to the CLI output",
+      [],
+      null
+    ],
+    [
+      "Handle missing config files gracefully",
+      [],
+      null
+    ]
+  ]
+}

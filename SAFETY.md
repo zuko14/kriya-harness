@@ -200,6 +200,35 @@ with Kriya's overlay off (the default) nothing approved reaches you until it
 ships in a release. `KRIYA_BENCH` and `KRIYA_CARTRIDGE_FILE` are for that
 benchmark only: without `KRIYA_BENCH=on` the file is never read.
 
+## Harness 3.0: everything off by default
+
+Every Harness 3.0 switch is off until you turn it on, and none changes an
+approval, a permission mode or a verdict. With them on:
+
+- **Hooks** (`--hooks`) run *your* commands at lifecycle events, through the
+  session's sandboxed shell, and only while the file's sha256 is one you
+  trusted. A hook can block a tool call or hold a message; it can never
+  approve anything.
+- **Automations** (`--automations`) run on a schedule as `kriya run` in Read
+  only or Ask (Auto and Full access are refused), each in a worktree that is
+  removed afterwards; what they change waits in a review queue for you.
+- **Local memory** (`--local-memory`, Standalone) is kept in
+  `~/.kriya/memory/` (mode 600, outside your projects, refused to the agent's
+  file tools). A save is always unconfirmed until you confirm it; sensitive
+  values are refused.
+- **OAuth for your own MCP servers** (`--mcp-oauth`) keeps tokens only in
+  `~/.kriya/mcp-secrets.json` (mode 600): never logged, never in a tool
+  result, a run record or the page.
+- **Rewind** (`--steer`) restores files only from this session's own
+  checkpoints and keeps what it replaced on `refs/kriya/undone`; a
+  conversation rewind forks a new session and leaves the old one as it was.
+- **Swarm and Best-of-N** worktrees live under `~/.kriya/swarm` and
+  `~/.kriya/bon`; after a crash, the next start removes them once the run
+  that made them is gone.
+- **KriyaBench v3** (`bench/v3/`) runs agents on throwaway fixture folders;
+  it refuses to run on Kriya's servers, and paid arms refuse to start without
+  the owner's go-ahead and budget.
+
 ## What it can do on this machine
 
 The agent reads and changes files and runs commands under the mode you

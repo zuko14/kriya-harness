@@ -7,6 +7,7 @@ import { defineTool } from "@deepseek-ai/dsh-tools"
 import { call, deviceFromEnv } from "../../src/api.js"
 import { PACKAGE_ROOT } from "../../src/paths.js"
 import { switchProvider } from "../../src/skill-switches.js"
+import { MemoryError, noteToolResult, saveMemory, searchMemory } from "../../src/memory-local.js"
 
 // Kriya's skills and memory inside DeepSeek Harness (H7, HD-10):
 // - a skill source in DSH's registry (`ctx.skills`): the device agent's
@@ -221,12 +222,46 @@ export const memorySave = defineTool({
   presentCall: (args) => ({ card: "generic", title: "Save to Kriya memory", kind: "edit", rawInput: String(args.content) }),
 })
 
+// Harness 3.0 HX13 (HXD-11, LEARNING_AND_MEMORY §1): in Standalone with local-memory on, the same two
+// tools (same names and schemas) on this computer's memory (src/memory-local.js). A save is always
+// unconfirmed; the tool has no way to confirm one, whatever its arguments say
+const where = (exec) => ({ cwd: exec.agent?.session?.header?.cwd ?? process.cwd(), session: exec.agent?.session?.id ?? null })
+export const localMemorySearch = {
+  ...memorySearch,
+  description: "Search the person's memory on this computer: notes they confirmed (preferences, facts, decisions), and this session's own unconfirmed notes.",
+  async execute(args, exec) {
+    return { notes: searchMemory({ ...where(exec), query: String(args.query).slice(0, 500), limit: args.limit }) }
+  },
+  presentCall: (args) => ({ card: "generic", title: "Search memory", kind: "read", rawInput: String(args.query) }),
+}
+export const localMemorySave = {
+  ...memorySave,
+  description: "Save one short note (a fact, preference or decision, up to 1000 characters) to the person's memory on this computer. It stays unconfirmed until they confirm it. Never save passwords, card numbers, OTPs or other secrets: they are refused.",
+  output: { ...memorySave.output, render: () => [{ type: "text", text: "Saved on this computer. It stays unconfirmed until the person confirms it (kriya memory, or the Memory page)." }] },
+  async execute(args, exec) {
+    try {
+      const saved = saveMemory({ ...where(exec), content: args.content })
+      return { id: saved.id, confirmed: false }
+    } catch (error) {
+      throw error instanceof MemoryError ? new Error(error.message) : error
+    }
+  },
+  presentCall: (args) => ({ card: "generic", title: "Save to memory", kind: "edit", rawInput: String(args.content) }),
+}
+
 export function apply(ctx) {
   ctx.skills.registerProvider(() => kriyaSkills())
   ctx.skills.registerProvider((control) => switchProvider(control))
   // Signed out or Standalone Mode (the launch's sign-in is fixed for DSH's life): no memory
-  // tools at all, so the model never spends a step on one that can only answer "signed out"
-  if (!deviceFromEnv()) return
+  // tools at all, so the model never spends a step on one that can only answer "signed out";
+  // with local-memory on in Standalone (HX13), this computer's memory instead
+  if (!deviceFromEnv()) {
+    if (process.env.KRIYA_LOCAL_MEMORY !== "on" || process.env.KRIYA_STANDALONE !== "on") return
+    ctx.on("tools/result", (exec) => noteToolResult(exec?.agent?.session?.id, exec?.name))
+    ctx.tools.register(localMemorySearch)
+    ctx.tools.register(localMemorySave)
+    return
+  }
   ctx.tools.register(memorySearch)
   ctx.tools.register(memorySave)
 }

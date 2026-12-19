@@ -344,5 +344,32 @@ export function createRepo({ run = runner(), root }) {
     return { text: foreign(typeof value === "string" ? value : JSON.stringify(value, null, 2)) }
   }
 
-  return { status, diff, log, planBranch, branch, planCommit, commit, planPush, push, planPr, pr, prView, checks, ciLogs, issue, defaultBranch }
+  // Harness 3.0 HX15 (CONNECTIVITY §5): the review comments on a pull request (the current branch's by
+  // default): file, line, author and text of each line comment, plus each review's state and summary.
+  // Other people's text: wrapped as FOREIGN and redacted, like pr_view. Read only
+  async function prComments({ number: n } = {}) {
+    await needGh()
+    const head = await gh(["pr", "view", ...number(n), "--json", "number,url,reviews"])
+    if (head.code !== 0) throw new RepoError(`gh pr view failed: ${redact(head.stderr).trim().split("\n")[0]}`)
+    let pr
+    try {
+      pr = JSON.parse(head.stdout)
+    } catch {
+      throw new RepoError("gh pr view didn't answer with JSON.")
+    }
+    if (!Number.isSafeInteger(pr?.number)) throw new RepoError("No pull request for this branch.")
+    const r = await gh(["api", `repos/{owner}/{repo}/pulls/${pr.number}/comments?per_page=100`])
+    if (r.code !== 0) throw new RepoError(`gh api failed: ${redact(r.stderr).trim().split("\n")[0]}`)
+    let raw = []
+    try {
+      raw = JSON.parse(r.stdout || "[]")
+    } catch {
+      throw new RepoError("gh api didn't answer with JSON.")
+    }
+    const comments = (Array.isArray(raw) ? raw : []).slice(0, 100).map((c) => ({ id: Number(c?.id) || 0, path: String(c?.path ?? ""), line: Number(c?.line ?? c?.original_line) || null, author: String(c?.user?.login ?? "?").slice(0, 60), body: redact(String(c?.body ?? "")).slice(0, 1500), url: String(c?.html_url ?? ""), inReplyTo: Number(c?.in_reply_to_id) || null }))
+    const reviews = (Array.isArray(pr.reviews) ? pr.reviews : []).slice(-20).map((v) => ({ author: String(v?.author?.login ?? "?").slice(0, 60), state: String(v?.state ?? ""), body: redact(String(v?.body ?? "")).slice(0, 1500) }))
+    return { number: pr.number, url: String(pr.url ?? ""), comments, reviews, text: foreign(JSON.stringify({ number: pr.number, reviews, comments: comments.map(({ id, url, ...c }) => c) }, null, 2)) }
+  }
+
+  return { status, diff, log, planBranch, branch, planCommit, commit, planPush, push, planPr, pr, prView, prComments, checks, ciLogs, issue, defaultBranch }
 }

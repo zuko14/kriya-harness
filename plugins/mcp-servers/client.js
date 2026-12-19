@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
 
     const PLUGIN = "@kriya-ai/harness-mcp-servers"
     const PANEL_ID = "kriya-mcp-servers"
-    const API = { list: "api/kriya.mcp.servers", add: "api/kriya.mcp.add", update: "api/kriya.mcp.update", remove: "api/kriya.mcp.remove", searchKey: "api/kriya.search.key", searchClear: "api/kriya.search.clear", serverKey: "api/kriya.mcp.key" }
+    const API = { list: "api/kriya.mcp.servers", add: "api/kriya.mcp.add", update: "api/kriya.mcp.update", remove: "api/kriya.mcp.remove", searchKey: "api/kriya.search.key", searchClear: "api/kriya.search.clear", serverKey: "api/kriya.mcp.key", login: "api/kriya.mcp.login", logout: "api/kriya.mcp.logout" }
     const POLL_MS = 2500
 
     const CSS = `
@@ -91,7 +91,7 @@ window.__ModuleLoader__.load({
       connecting: () => "◐ starting…",
       waiting: () => "◐ starting…",
       failed: () => "× not connected",
-      "needs-key": (s) => `○ waiting for its ${s.error?.includes("(token)") ? "token" : "key"}`,
+      "needs-key": (s) => (s.error?.includes("sign in") ? "○ needs you to sign in" : `○ waiting for its ${s.error?.includes("(token)") ? "token" : "key"}`),
       off: () => "○ off",
     }
 
@@ -123,6 +123,14 @@ window.__ModuleLoader__.load({
           h("span", { className: "kh-mp-state", "data-state": st.state, role: "status" }, (STATE[st.state] ?? STATE.off)(st))
         ),
         st.error && st.state !== "needs-key" && h("p", { className: "kh-mp-err" }, st.error),
+        // HX15: OAuth state (never a token); signing in opens your browser on this computer
+        s.oauth &&
+          h(
+            "div",
+            { className: "kh-mp-keys" },
+            h("div", { className: "kh-mp-note" }, s.oauth.signedIn ? `Signed in with OAuth${s.oauth.expired ? " (expired; Kriya refreshes it when it can)" : ""}. Tokens stay on this computer.` : "Not signed in. Sign in opens your browser; tokens stay on this computer."),
+            h("div", { className: "kh-mp-row" }, s.oauth.signedIn ? h("button", { type: "button", className: "danger", disabled: busy, onClick: () => act(API.logout, { id: s.id }) }, "Sign out") : h("button", { type: "button", className: "primary", disabled: busy, onClick: () => act(API.login, { id: s.id }) }, "Sign in"))
+          ),
         (s.keys ?? []).length > 0 &&
           h(
             "div",

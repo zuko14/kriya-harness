@@ -2,7 +2,7 @@ import { createUserMessage } from "@deepseek-ai/dsh-llm"
 import { defineTool } from "@deepseek-ai/dsh-tools"
 
 import { execFile } from "node:child_process"
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { dirname, extname, join, resolve } from "node:path"
 
 import { cartridgeSource, ROLES, selectCartridge } from "../../src/cartridges.js"
@@ -10,13 +10,26 @@ import { pinFor } from "../../src/crew.js"
 import { checkpoint, restoreTree, trackedRoot, treeChanges, treeFileDiff } from "../../src/checkpoints.js"
 import { autoEffort, noteRequest } from "../../src/effort.js"
 import { MAX_PARTS, MIN_PARTS, runSwarm, swarmReport, SwarmError } from "../../src/swarm.js"
-import { ALL_MODE_TOOLS, leanKeepsForModes, leanModeDeny, workAllows, workDeny, workForMessage, workGuidance, workModesOn, workOf } from "../../src/work.js"
+import { ALL_MODE_TOOLS, leanKeepsForModes, leanModeDeny, modes3On, workAllows, workDeny, workForMessage, workGuidance, workModesOn, workOf, workPolicy } from "../../src/work.js"
+import { checkFindings, inScope, missingSections, NO_FINDINGS, parseFindings, parseReferences, PLAN_SECTIONS } from "../../src/mode-catalog.js"
+import { exportedFunctions, isTest } from "../../src/sentinel.js"
+import { readState as releaseState } from "../../src/release.js"
 import { architectStep,
   cascadeTierFor,
   criticTier,
   DESIGN_ROLES,
   escalateAfterFromEnv, orchestraFromEnv, sessionOrchestrated, tierFor } from "../../src/orchestra.js"
 import { linkChild, noteCall, noteInlined } from "../../src/usage.js"
+import { record, recordedPath, redact } from "../../src/runrecord.js"
+import { cacheTracker, collectSections } from "../../src/cache-tracker.js"
+import { compactionDigest, constraintsOf } from "../../src/digest.js"
+import { diagnosticsHook } from "../../src/diagnostics.js"
+import { readDedup } from "../../src/read-cache.js"
+import { mapWanted, repoMaps } from "../../src/repo-map.js"
+import { chooseLevel, readStats, recordOutcome as recordRouteOutcome, staticLevel, writeStats } from "../../src/route-policy.js"
+import { shapeTestOutput } from "../../src/test-shape.js"
+import { repairHook } from "../../src/tool-repair.js"
+import { bestOfNReport, candidateCount, HAND_OFF_AT, runBestOfN } from "../../src/best-of-n.js"
 import {
   CASCADE_GUIDANCE,
   REPORT_CHARS,
@@ -71,7 +84,7 @@ import { blastRadius, importers, importGraph, insideFolder, MAX_READ_LINES, outl
 import { confirmedRules } from "../../src/rules.js"
 import { projectRoot } from "../../src/skill-switches.js"
 import { TASK_KINDS } from "../../src/strict.js"
-import { confirmedCheck, currentVerdict, normalStep, readProgress, VerifyError, verifyStep, workTree, writeProgress } from "../../src/verify.js"
+import { checkFiles, confirmedCheck, currentVerdict, normalStep, readProgress, trimOutput, VerifyError, verifyStep, workTree, writeProgress } from "../../src/verify.js"
 
 // The Kriya loop, node half (H14a; KRIYA_LOOP.md in the Kriya repository):
 // `kriya_verify` runs the project's confirmed check and reports pass, fail
@@ -478,6 +491,46 @@ function presentStep(value) {
 }
 
 /**
+ * Best-of-N (Harness 3.0 HX8, best-of-n on; src/best-of-n.js): the step's builder at attempt 3 (two
+ * builders failed) becomes N candidates in worktrees, chosen by code; the attempts they used are
+ * consumed, so runStep's later attempts inside MAX_ATTEMPTS build nothing and its own check still
+ * judges what was applied. Never in Read only, outside git or on untracked files (the normal builder
+ * runs, and the run record says why). Off: kriya_step's host is the loop's, unwrapped.
+ */
+export function withBestOfN(loopHost, { cwd: cwdOf, readOnly = () => false, run, home, env = process.env, parallel = false, critic = null } = {}) {
+  const consumed = new Map()
+  return {
+    ...loopHost,
+    async spawn(exec, prompt, label, live) {
+      const key = `${exec.agent?.id}:${live?.n}`
+      const used = consumed.get(key)
+      if (live && used && live.attempt <= used.through) return { output: [{ type: "text", text: used.note }], stopReason: "best-of-n" }
+      if (!live || live.attempt !== HAND_OFF_AT || readOnly(exec)) return loopHost.spawn(exec, prompt, label, live)
+      const cwd = await cwdOf(exec)
+      const root = projectRoot(cwd)
+      const id = String(exec.agent.id)
+      const plan = readPlan(cwd, id)
+      const step = plan?.steps?.[live.n - 1]
+      const stepName = plan ? stepLabel(plan, live.n) : label
+      const failures = readProgress(root, id).runs.filter((r) => r.step === stepName && r.status !== "pass").map((r) => `${r.kind ?? "check failed"}: ${String(r.excerpt ?? "").split("\n").find(Boolean) ?? ""}`)
+      const note = (kind, fields) => env.KRIYA_RUN_RECORD === "on" && exec.agent.session?.id && record(cwd, exec.agent.session.id, kind, { engine: "best-of-n", ...fields })
+      const n = candidateCount(live.attempt)
+      const result = await runBestOfN({ root, session: id, step: live.n, prompt, n, declared: Array.isArray(step?.files) ? step.files : [], failures, signal: exec.signal, env, parallel, ...(run && { run }), ...(home && { home }), ...(critic && { critic: (tied) => critic(exec, cwd, step, live.n, tied) }) })
+      if (result.skipped) {
+        note("skip", { reason: result.skipped })
+        return loopHost.spawn(exec, prompt, label, live)
+      }
+      if (result.criticSkip) note("skip", { stage: "critic", reason: result.criticSkip })
+      const report = bestOfNReport(result)
+      consumed.set(key, { through: live.attempt + n - 1, note: "This attempt was one of the Best-of-N candidates." })
+      if (consumed.size > 200) consumed.delete(consumed.keys().next().value)
+      note("engine", { step: live.n, candidates: result.candidates.length, winner: result.winner ?? null, applied: Boolean(result.applied), passed: result.candidates.filter((c) => c.passed).length, gates: result.candidates.map((c) => c.gates ?? 0), criticUsed: Boolean(result.criticUsed), ...(result.criticSkip && { criticSkip: result.criticSkip }) })
+      return { output: [{ type: "text", text: report }], stopReason: result.applied ? "completed" : "best-of-n" }
+    },
+  }
+}
+
+/**
  * @param {{ isBuilder: (exec: any) => boolean, cwd: (exec: any) => Promise<string>, spawn: (exec: any, prompt: string, label: string) => Promise<any>, verify: (exec: any, cwd: string, label: string) => Promise<any>, steps?: (exec: any, cwd: string) => object }} host
  *   steps: loop v2's snapshot, restore and rules for runStep
  */
@@ -615,6 +668,186 @@ export function recheckHook(host) {
     if (!now.stale) return
     asked.set(agent, turn)
     agent.steer(message(RECHECK))
+  }
+}
+
+// Harness 3.0 turn-end verification (HX3, MODES §4; modes3 and verify-at-end): what code says once when a
+// turn ends without meeting its mode's policy. One message per turn at most, never a silent pass
+export const modeNotices = Object.freeze({
+  failed: (output) => `Kriya ran the project's check at the end of this turn and it failed:\n${output}\nFix it, or say exactly why it can't pass; don't report the work as done.`,
+  noFindings: "This mode ends with findings, one per line as `- [severity] path:line: what is wrong; evidence: …; fix: …`, or exactly `No findings.` if nothing is wrong. Add them.",
+  invalid: (bad) => `None of your findings points at a real line: ${bad.map((f) => `${f.file}:${f.line}`).join(", ")}. Check each one and give the file and line where the problem is, with the evidence.`,
+  plan: (missing) => `The plan is missing these sections: ${missing.join(", ")}. Give the whole plan with a heading for each of ${PLAN_SECTIONS.join(", ")}.`,
+  references: "Back the explanation with path:line references to real lines of this project (Kriya checks them).",
+  scope: (paths) => `These files outside test paths changed this turn: ${paths.join(", ")}. Tell the person which ones and why, so they can keep or undo each.`,
+  baseline: (output) => `The project's check was already failing before your first edit (the baseline), so this refactor can't prove it kept behaviour:\n${output}\nSay so plainly in your report.`,
+  tests: (paths) => `This refactor changed or deleted test files: ${paths.join(", ")}. No test may be deleted or weakened in a refactor: restore them, or say exactly why each change keeps the test as strong.`,
+  exports: (names) => `This refactor removed exported names: ${names.join(", ")}. Put them back (or re-export them) unless the task said to remove them, and say which.`,
+  cite: "This migration changed files without checking the breaking changes: call api_changes for the packages you upgraded and cite each breaking change you handled.",
+})
+
+/** Concise, redacted summary of a failed check's output (no ANSI, code frames, stack lines or secrets) */
+export function summarizeCheckFailure(output, limit = 180) {
+  const clean = String(output ?? "").replace(/\x1b\[[0-9;]*m/g, "")
+  const lines = clean
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !/^>?\s*\d+\s*\|/.test(l) && !/^\^+$/.test(l) && !/^at\s+/.test(l) && !/^(?:const|let|var|function|import|export|class)\s+/.test(l))
+  if (!lines.length) return ""
+  const preferred = lines.filter((l) => /^(?:[✖✗✕×]|FAIL\b|AssertionError|TypeError|ReferenceError|SyntaxError|Error:|error\s+TS\d+|not ok\b|Expected|Received|ENOENT|EACCES|Cannot\b)|\b(?:failed|failing|assertion|timed out|exception)\b/i.test(l))
+  const summary = redact((preferred.length ? preferred : [lines.at(-1)]).slice(0, 2).join(" | ").replace(/\s+/g, " "))
+  return summary.length > limit ? `${summary.slice(0, limit)}…` : summary
+}
+
+/** Paths that differ now but didn't at the turn's start (files already changed before it aren't counted) */
+const turnChanges = (start, now) => (now?.changed ?? []).filter((p) => !(start?.changed ?? []).includes(p))
+
+/**
+ * The agent/turn-stopping hook for a mode's verification policy and output contract (MODES §4).
+ * Code decides from data: the files' fingerprint, the check's exit code, the files a finding names.
+ * @param {{ policy: (agent: any) => { mode: string, verify: string, contract: string, paths?: string[] } | undefined,
+ *   cwd: (exec: any) => Promise<string>, tree?: typeof workTree, start: (agent: any) => any, verdict?: typeof currentVerdict,
+ *   check: (exec: any) => Promise<any>, text: (agent: any) => string, used: (agent: any) => Set<string>, has: (agent: any, tool: string) => boolean,
+ *   baseline: (agent: any) => any, headText?: (root: string, rel: string) => Promise<string | null>,
+ *   record?: (agent: any, cwd: string, kind: string, fields: object) => void, message?: (text: string) => any }} host
+ */
+export function modeEndHook(host) {
+  const tree = host.tree ?? workTree
+  const verdictOf = host.verdict ?? currentVerdict
+  const note = host.record ?? (() => {})
+  const message = host.message ?? ((text) => createUserMessage({ content: [{ type: "text", text }], source: { kind: "kriya-loop", form: "notice", summary: "mode check" } }))
+  const done = new WeakMap()
+  return async ({ agent, turn, signal }) => {
+    const policy = host.policy(agent)
+    if (!policy || done.get(agent) === turn) return
+    done.set(agent, turn)
+    const cwd = await host.cwd({ agent, signal })
+    const root = projectRoot(cwd)
+    const start = host.start(agent)
+    const now = await tree(cwd)
+    const fresh = turnChanges(start, now)
+    // Changed this turn: by the fingerprint where there is git, else by a file tool having run
+    const changed = start && now ? now.fingerprint !== start.fingerprint : [...host.used(agent)].some((n) => FILE_TOOLS.has(n) || n === "multi_edit" || n === "apply_patch")
+    const problems = []
+    const issues = []
+    const fields = { mode: policy.mode, verify: policy.verify, contract: policy.contract, changed }
+    if (policy.verify === "required" && changed) {
+      const v = await verdictOf(cwd, String(agent.id))
+      if (v.status === "verified" && !v.stale) fields.check = "passed earlier"
+      else {
+        const result = await host.check({ agent, signal })
+        fields.check = result?.status
+        if (result?.status === "fail" || result?.status === "blocked" || result?.status === "error") {
+          issues.push(`check:${result.status}`)
+          if (typeof result.command === "string" && result.command) fields.checkCommand = result.command
+          if (Number.isInteger(result.exitCode)) fields.checkExit = result.exitCode
+          if (typeof result.failure === "string" && result.failure) fields.checkFailure = result.failure
+          if (result.timedOut) fields.checkTimedOut = true
+          const summary = summarizeCheckFailure(result.output || result.failure)
+          if (summary) fields.checkSummary = summary
+          const detail = result.output ? (result.failure ? `[${result.failure}] ${result.output}` : result.output) : String(result.failure ?? "")
+          problems.push(modeNotices.failed(trimOutput(detail, 2000)))
+        }
+        // No check configured and none found: the verdict is "not checked", recorded and shown as such
+        else if (result?.status !== "pass") fields.check = "not checked"
+      }
+    }
+    const text = host.text(agent) ?? ""
+    if (policy.verify === "findings") {
+      const findings = parseFindings(text)
+      const { valid, invalid } = checkFindings(root, findings)
+      fields.findings = findings.length
+      fields.invalid = invalid.length
+      for (const f of invalid) note(agent, cwd, "finding:invalid", { mode: policy.mode, file: f.file, line: f.line })
+      if (!findings.length && !NO_FINDINGS.test(text)) {
+        issues.push("findings:missing")
+        problems.push(modeNotices.noFindings)
+      } else if (findings.length && !valid.length) {
+        issues.push("findings:all-invalid")
+        problems.push(modeNotices.invalid(invalid.slice(0, 10)))
+      }
+    }
+    if (policy.contract === "plan") {
+      const missing = missingSections(text)
+      if (missing.length) {
+        issues.push("plan:missing")
+        problems.push(modeNotices.plan(missing))
+      }
+    }
+    if (policy.contract === "references" && text.trim() && !checkFindings(root, parseReferences(text)).valid.length) {
+      issues.push("references:missing")
+      problems.push(modeNotices.references)
+    }
+    // Test, and any custom mode with paths: changes outside the scope are the person's to keep or undo
+    if ((policy.contract === "test-scope" || policy.paths?.length) && changed) {
+      const outside = fresh.filter((p) => !(policy.paths?.length ? inScope(p, policy.paths) : isTest(p) || checkFiles([p]).length))
+      if (outside.length) {
+        issues.push("scope:outside")
+        fields.scopeOutside = outside.slice(0, 10).map((p) => recordedPath(cwd, p))
+        problems.push(modeNotices.scope(outside.slice(0, 20)))
+      }
+    }
+    if (policy.contract === "baseline") {
+      const base = host.baseline(agent)
+      fields.baseline = base?.status
+      if (base && base.status !== "pass") {
+        issues.push(`baseline:${base.status ?? "fail"}`)
+        const baseDetail = base.output ? (base.failure ? `[${base.failure}] ${base.output}` : base.output) : String(base.failure ?? "")
+        problems.push(modeNotices.baseline(trimOutput(baseDetail, 1500)))
+      }
+      const tests = fresh.filter((p) => isTest(p))
+      if (tests.length) {
+        issues.push("refactor:tests-changed")
+        problems.push(modeNotices.tests(tests.slice(0, 20)))
+      }
+      const removed = []
+      for (const rel of fresh.filter((p) => /\.(m?[jt]sx?|cjs|py)$/.test(p) && !isTest(p)).slice(0, 30)) {
+        const before = await (host.headText ?? gitHead)(root, rel)
+        if (before === null) continue
+        let after = ""
+        try {
+          after = existsSync(join(root, rel)) ? readFileSync(join(root, rel), "utf8") : ""
+        } catch {
+          continue
+        }
+        const kept = exportedFunctions(after)
+        for (const name of exportedFunctions(before).keys()) if (!kept.has(name)) removed.push(`${rel}: ${name}`)
+      }
+      if (removed.length) {
+        issues.push("refactor:exports-removed")
+        problems.push(modeNotices.exports(removed.slice(0, 20)))
+      }
+    }
+    if (policy.contract === "migrate" && changed && host.has(agent, "api_changes") && !host.used(agent).has("api_changes")) {
+      issues.push("migrate:no-api-changes")
+      problems.push(modeNotices.cite)
+    }
+    if (issues.length) fields.issues = issues
+    fields.problems = problems.length
+    note(agent, cwd, "turn-end", fields)
+    if (problems.length) agent.steer(message(problems.join("\n\n")))
+  }
+}
+
+/** A file as committed at HEAD, or null (new file, not a repository) */
+const gitHead = (root, rel) =>
+  new Promise((done) => execFile("git", ["show", `HEAD:${rel}`], { cwd: root, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }, (error, stdout) => done(error ? null : stdout)))
+
+/**
+ * Ship's release check (MODES §3): a draft pull request only after G-RELEASE passed on this very commit.
+ * @param {{ mode: (agent: any) => string | undefined, cwd: (exec: any) => Promise<string>, head?: (root: string) => Promise<string | null>, state?: typeof releaseState }} host
+ */
+export function shipGuard(host) {
+  const head = host.head ?? ((root) => new Promise((done) => execFile("git", ["rev-parse", "HEAD"], { cwd: root }, (e, out) => done(e ? null : out.trim()))))
+  const stateOf = host.state ?? releaseState
+  return async (exec, next) => {
+    if (exec.name === "pr_create" && exec.agent && host.mode(exec.agent) === "ship") {
+      const root = projectRoot(await host.cwd(exec))
+      const commit = await head(root)
+      const ready = stateOf(root).records.findLast((r) => r.kind === "ready" && r.commit === commit)
+      if (!ready?.ready) throw new VerifyError("Ship mode opens a draft pull request only after G-RELEASE has passed on this commit: run release_check first.")
+    }
+    return next()
   }
 }
 
@@ -896,13 +1129,26 @@ const SWARM_PART = {
   },
 }
 
+// Swarm v2 (HX8, swarm2 on): ids, dependencies and untracked inputs; off, the schema above, byte for byte
+const SWARM_PART_2 = {
+  ...SWARM_PART,
+  properties: {
+    ...SWARM_PART.properties,
+    id: { type: "string", description: "A short id for the part (default p1, p2, …), for other parts' after." },
+    after: { type: "array", items: { type: "string" }, description: "Ids of parts this one needs first; it starts from the project as they left it. No cycles." },
+    inputs: { type: "array", items: { type: "string" }, description: "Untracked files of the project this part needs to read; copied in read-only." },
+  },
+}
+
 /** kriya_swarm (src/swarm.js): the Swarm work mode's parts, at once, each in its own worktree */
-export function swarmTool(host) {
+export function swarmTool(host, v2 = process.env.KRIYA_SWARM2 === "on") {
   return defineTool({
     name: "kriya_swarm",
-    description: `Run ${MIN_PARTS} to ${MAX_PARTS} independent parts of the job at the same time, each built and checked by its own run in its own copy of the project, then apply the parts that passed and changed only their own paths. Parts must touch disjoint paths and not need each other's results. Afterwards, run kriya_verify on the whole project.`,
+    description: v2
+      ? `Run ${MIN_PARTS} to ${MAX_PARTS} parts of the job, each built and checked by its own run in its own copy of the project, then apply the parts that passed and changed only their own paths. Parts touch disjoint paths; independent parts run at the same time, and a part may run after others it needs (after). A failed part is retried once. Afterwards, run kriya_verify on the whole project.`
+      : `Run ${MIN_PARTS} to ${MAX_PARTS} independent parts of the job at the same time, each built and checked by its own run in its own copy of the project, then apply the parts that passed and changed only their own paths. Parts must touch disjoint paths and not need each other's results. Afterwards, run kriya_verify on the whole project.`,
     parameters: {
-      parts: { type: "array", required: true, items: SWARM_PART, description: `${MIN_PARTS} to ${MAX_PARTS} parts.` },
+      parts: { type: "array", required: true, items: v2 ? SWARM_PART_2 : SWARM_PART, description: `${MIN_PARTS} to ${MAX_PARTS} parts.` },
     },
     output: {
       schema: { type: "object", additionalProperties: true, properties: { report: { type: "string", required: true } } },
@@ -1023,6 +1269,271 @@ export function orchestraGuidance({ recon = false, blueprint = false, specTests 
   ].join("\n")
 }
 
+/** One kriya_verify outcome in the run record: the verdict and exit, never the check's output */
+export function recordVerdict(exec, result, write = record) {
+  const session = exec?.agent?.session
+  const cwd = session?.header?.cwd
+  if (exec?.name !== "kriya_verify" || typeof session?.id !== "string" || !cwd) return false
+  const v = result?.value && typeof result.value === "object" ? result.value : {}
+  return write(cwd, session.id, "verify", {
+    agent: String(exec.agent.id),
+    status: result?.isError ? "error" : v.status,
+    step: v.step,
+    verdict: v.verdict,
+    exit: v.exitCode,
+    failure: v.failure,
+    timedOut: v.timedOut,
+  })
+}
+
+/**
+ * Harness 3.0 wave D (HX11, HX12; Kriya-Tavi docs/kriya-harness/upgrade_3.0/PERFORMANCE_ENGINE.md):
+ * the context engine (digest at compaction, read de-dup, test-output shaping, repo map), tool repair,
+ * routing per step and diagnostics after edits. Each part registers listeners only when its switch is
+ * on; with all off this returns an empty object and nothing is registered (HXT-REG-02).
+ */
+export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, env = process.env }) {
+  const out = {}
+  const recordOn = env.KRIYA_RUN_RECORD === "on"
+  const note = (agent, kind, fields) => {
+    const session = agent?.session
+    if (recordOn && session?.header?.cwd && typeof session.id === "string") record(session.header.cwd, session.id, kind, fields)
+  }
+  const started = new Set()
+  const startOnce = (agent, engine, fields = {}, kind = "engine") => {
+    const key = `${agent?.session?.id}:${engine}`
+    if (started.has(key)) return
+    started.add(key)
+    note(agent, kind, { engine, ...fields })
+  }
+  // Silent-failure guard: a seam an engine needs is missing → fail loud at load, naming it
+  const need = (engine, ...seams) => {
+    for (const seam of seams) if (!ctx?.[seam]) throw new Error(`kriya-loop: the DSH seam ctx.${seam} is missing; ${engine} can't load.`)
+  }
+  const contextOn = env.KRIYA_CONTEXT_ENGINE === "on"
+  if (contextOn) need("context-engine", "on", "systemPrompt")
+  if (env.KRIYA_TOOL_REPAIR === "on") need("tool-repair", "on", "tools")
+  if (env.KRIYA_DIAGNOSTICS === "on") need("diagnostics", "on", "shell", "shellEnv")
+  if (contextOn) {
+    const kept = new WeakMap()
+    const compacted = new Map()
+    const touched = new Map()
+    const failing = new Map()
+    const dedup = readDedup()
+    const maps = repoMaps()
+    const firstBuilds = new Set()
+    const attemptsSeen = new Map()
+    const sessionOf = (agent) => String(agent?.session?.id ?? agent?.id)
+    // HXR-40: headless profiles don't load kriya-context, so record cache:break here (without duplicating cache:expose from my-mcp)
+    const trackCache = recordOn && ctx.get?.("profileContext")?.name !== "kriya"
+    const sections = trackCache ? new Map() : null
+    const sessionCwds = trackCache ? new Map() : null
+    const cache = trackCache
+      ? cacheTracker({
+          sections,
+          onEvent: (id, event) => {
+            if (event.event !== "break") return
+            const cwd = sessionCwds.get(String(id)) ?? ctx.get?.("sessions")?.get(id)?.header?.cwd
+            if (cwd) record(cwd, id, "cache", { ...event, engine: "context-engine" })
+          },
+        })
+      : null
+    if (trackCache) {
+      ctx.on("system-prompt/assemble", async (assembly, context, next) => {
+        const result = await next()
+        collectSections(sections, result)
+        return result
+      })
+    }
+    ctx.on("agent/created", ({ agent }) => {
+      startOnce(agent, "context-engine")
+      if (sessionCwds && typeof agent?.session?.id === "string" && agent.session.header?.cwd) {
+        sessionCwds.delete(agent.session.id)
+        sessionCwds.set(agent.session.id, agent.session.header.cwd)
+        if (sessionCwds.size > 200) sessionCwds.delete(sessionCwds.keys().next().value)
+      }
+    })
+    ctx.on("agent/inbox/inserted", ({ agent, message }) => {
+      if (message?.source?.kind !== "user") return
+      const text = (Array.isArray(message.content) ? message.content : []).filter((p) => p?.type === "text").map((p) => p.text).join("\n")
+      if (text) kept.set(agent, [...(kept.get(agent) ?? []), text])
+    })
+    // A compaction checkpoint in the request (dsh-compaction's marker): the digest grows, earlier reads stop counting
+    ctx.on("llm/stream", (options, next) => {
+      const id = options?.sessionId
+      if (id && !options.purpose) {
+        try {
+          cache?.request(id, options)
+        } catch {
+          // Measuring never stops a request
+        }
+        const marks = (options.messages ?? []).filter((m) => m?.source?.kind === "compact-checkpoint").map((m) => String(m.source.compactionId ?? "c"))
+        const last = marks.at(-1)
+        if (last && compacted.get(String(id)) !== last) {
+          compacted.set(String(id), last)
+          dedup.compacted(String(id))
+        }
+      }
+      return next()
+    })
+    ctx.on("tools/result", (exec, result) => {
+      if (exec?.name !== "kriya_verify" || !exec.agent) return
+      const v = result?.value ?? {}
+      if (v.status === "fail") failing.set(sessionOf(exec.agent), { command: v.command, step: v.step })
+      else if (v.status === "pass") failing.delete(sessionOf(exec.agent))
+    })
+    ctx.on("tools/post-execute", async (exec, result, next) => {
+      const decision = await next()
+      if (!exec.agent) return decision
+      const session = sessionOf(exec.agent)
+      dedup.tick(session)
+      if (decision.kind !== "accept" || result?.isError) return decision
+      const path = exec.arguments?.file_path
+      if (["write", "edit"].includes(exec.name) && typeof path === "string") {
+        const full = resolve(await host.cwd(exec), path)
+        dedup.changed(session, full)
+        touched.set(session, [...new Set([...(touched.get(session) ?? []), path])].slice(-50))
+        return decision
+      }
+      if (exec.name === "read" && result.value?.lines?.length) {
+        const v = result.value
+        const text = v.lines.map((l) => l.text).join("\n")
+        const unchanged = dedup.check({ session, path: resolve(await host.cwd(exec), String(v.path ?? path)), offset: v.offset, end: v.lines.at(-1).number, text, fresh: exec.arguments?.fresh === true })
+        if (unchanged) return { ...decision, content: [{ type: "text", text: unchanged }] }
+        return decision
+      }
+      if (exec.name === "bash" && Number.isInteger(result.value?.exitCode) && result.value.exitCode !== 0 && !Object.hasOwn(decision, "content")) {
+        const output = (result.content ?? []).filter((b) => b?.type === "text").map((b) => b.text).join("\n")
+        const shaped = shapeTestOutput({ command: exec.arguments?.command, output, exitCode: result.value.exitCode, session })
+        if (shaped) {
+          note(exec.agent, "context", { event: "test-shaped", runner: shaped.runner, failures: shaped.failures })
+          return { ...decision, content: [{ type: "text", text: shaped.text }] }
+        }
+      }
+      return decision
+    })
+    out.builder = (id, lead, live) => {
+      if (!live?.n) return
+      const key = `${lead.id}:${live.n}`
+      const k = (attemptsSeen.get(key) ?? 0) + 1
+      attemptsSeen.set(key, k)
+      if (k === 1) firstBuilds.add(id)
+    }
+    const planned = (cwd, agent) => {
+      try {
+        return Boolean(planStatus(cwd, String(agent.id))?.length)
+      } catch {
+        return false
+      }
+    }
+    ctx.systemPrompt.section({
+      name: "kriya:digest",
+      // After the plan's state (10250), before the kept request (10300): late, so the shared prefix is unchanged
+      order: 10260,
+      interpolate: false,
+      text: ({ scope }) => {
+        if (!scope) return ""
+        const session = sessionOf(scope)
+        const isCompacted = compacted.has(session)
+        const cwd = folders.get(scope) ?? scope.session?.header?.cwd
+        let steps = []
+        if (isCompacted && cwd)
+          try {
+            steps = planStatus(cwd, String(scope.id)) ?? []
+          } catch {
+            steps = []
+          }
+        return compactionDigest({ constraints: constraintsOf(kept.get(scope) ?? []), compacted: isCompacted, steps, files: touched.get(session) ?? [], failing: failing.get(session) ?? null })
+      },
+    })
+    ctx.systemPrompt.section({
+      name: "kriya:repo-map",
+      order: 10255,
+      interpolate: false,
+      text: ({ scope }) => {
+        const cwd = scope && (folders.get(scope) ?? scope.session?.header?.cwd)
+        if (!cwd) return ""
+        const builder = builders.has(String(scope.id))
+        if (!mapWanted({ builder, attempt: firstBuilds.has(String(scope.id)) ? 1 : 2, planned: !builder && planned(cwd, scope) })) return ""
+        try {
+          const { text, rebuilt } = maps.get(projectRoot(cwd), (kept.get(scope) ?? []).join("\n"))
+          if (rebuilt) note(scope, "context", { event: "repo-map", chars: text.length })
+          return text
+        } catch {
+          return ""
+        }
+      },
+    })
+  }
+  if (env.KRIYA_TOOL_REPAIR === "on") {
+    ctx.on("agent/created", ({ agent }) => startOnce(agent, "tool-repair"))
+    ctx.on(
+      "tools/post-execute",
+      repairHook({
+        root: async (exec) => projectRoot(await host.cwd(exec)),
+        schema: (name) => ctx.tools.schemas().find((t) => t.name === name),
+        names: () => ctx.tools.schemas().map((t) => t.name),
+        note: (exec, fields) => note(exec.agent, "repair", fields),
+      }),
+    )
+  }
+  if (env.KRIYA_DIAGNOSTICS === "on") {
+    const sandboxPolicy = ctx.shell.sandboxMode === undefined ? undefined : ctx.get("sandboxPolicy")
+    ctx.on("agent/created", ({ agent }) => startOnce(agent, "diagnostics"))
+    ctx.on(
+      "tools/post-execute",
+      diagnosticsHook({
+        cwd: host.cwd,
+        readOnly,
+        note: (exec, kind, fields) => note(exec.agent, kind, fields),
+        // Exactly as kriya_verify runs a confirmed check: ctx.shell, the session's folder and sandbox policy
+        run: async (command, exec, workdir, { timeoutMs, signal }) => {
+          const policy = sandboxPolicy?.resolve({ session: exec.agent.session })
+          const spec = ctx.shell.resolve({ command, workdir, timeoutMs, dshEnv: ctx.shellEnv.collect(exec), ...(policy !== undefined && { sandboxPolicy: policy }), signal })
+          const result = await (await ctx.shell.execute(spec)).result()
+          return { exitCode: result.exitCode, timedOut: result.timedOut, aborted: result.aborted, output: [result.stdout.text, result.stderr.text].filter(Boolean).join("\n") }
+        },
+      }),
+    )
+  }
+  if (env.KRIYA_ROUTE_POLICY === "on") {
+    const offered = levels ? ["head", ...(levels.coder ? ["coder"] : []), "worker"] : []
+    const tierOf = (level) => (level === "head" ? levels?.head : level === "coder" ? levels?.coder : level === "worker" ? levels?.worker : undefined)
+    const chosen = new Map()
+    ctx.on("agent/created", ({ agent }) => startOnce(agent, "route-policy", levels ? { levels: offered.length } : { reason: "no orchestra levels offered (needs --orchestra and Kriya's head and worker levels)" }, levels ? "engine" : "skip"))
+    if (levels) {
+      const decide = (agent, cls, attempt, original) => {
+        const { level, reason } = chooseLevel({ cls, attempt, offered, stats: readStats(), adaptive: true })
+        // Code's own escalation reasons (critical failure, same failure twice, design steps) always stand
+        const tier = original !== undefined && original !== tierOf(staticLevel(cls, { attempt })) ? original : (tierOf(level) ?? original)
+        note(agent, "route", { cls, attempt, level: tier === original ? "default" : level, reason })
+        return { tier, reason, adapted: reason === "adapted" && tier !== original }
+      }
+      out.tier = (base) => (input) => {
+        const original = base(input)
+        const attempt = input.attempt ?? 1
+        // The step tool's input names no agent: the decision is recorded with its outcome (tools/result below)
+        const { tier, reason, adapted } = decide(undefined, "build", attempt, original)
+        if (input.step?.title) chosen.set(input.step.title, { level: tier === levels.head ? "head" : tier === levels.coder ? "coder" : "worker", adapted, reason, attempt })
+        return tier
+      }
+      out.critic = (exec) => decide(exec.agent, "critic", 1, levels.head).tier
+      ctx.on("tools/result", (exec, result) => {
+        const v = result?.value
+        if (exec?.name !== "kriya_step" || !v?.title || !["pass", "fail", "blocked"].includes(v.status)) return
+        const c = chosen.get(v.title)
+        if (!c) return
+        chosen.delete(v.title)
+        const { stats, movedBack } = recordRouteOutcome(readStats(), { cls: "build", level: c.level, pass: v.status === "pass", adapted: c.adapted })
+        writeStats(stats)
+        note(exec.agent, "route", { cls: "build", attempt: c.attempt, level: c.level, reason: c.reason, outcome: v.status })
+        if (movedBack) note(exec.agent, "route", { cls: "build", event: "moved back" })
+      })
+    }
+  }
+  return out
+}
+
 export function apply(ctx) {
   const sandboxPolicy = ctx.shell.sandboxMode === undefined ? undefined : ctx.get("sandboxPolicy")
   const readOnly = (exec) => sandboxPolicy?.resolve({ session: exec.agent.session })?.mode === "read-only"
@@ -1118,6 +1629,8 @@ export function apply(ctx) {
     }
   // Harness 2.0 orchestra (--orchestra, Kriya's offer): builders on the worker level, the head after
   const levels = orchestraFromEnv()
+  // Harness 3.0 wave D (HX11, HX12): context engine, tool repair, routing and diagnostics, each behind its switch
+  const waveD = waveDEngines(ctx, { host, folders, builders, readOnly, levels })
   // With the picker's Orchestration choice (KRIYA_ORCHESTRA_PICK), the split is for the sessions that chose it;
   // a session on a single model runs its steps on that model. Without the choice, every session, as before
   const pick = process.env.KRIYA_ORCHESTRA_PICK
@@ -1206,7 +1719,7 @@ export function apply(ctx) {
         label: `Review step ${n}`,
         request: { prompt: [{ type: "text", text: critiquePrompt({ role: chosen?.cartridge.role, judgement: chosen?.cartridge.judgement, plan, n, changed, notes, diff, advisory }) }], parent: exec.agent, signal: exec.signal, maxDepth: 1, ...(orchestrated(exec) && { agentOptions: { model: cascaded(exec.agent)
                 ? criticTier(levels, step, last)
-                : levels.head,
+                : (waveD.critic?.(exec) ?? levels.head),
             },
           }) },
         signal: exec.signal,
@@ -1511,6 +2024,7 @@ export function apply(ctx) {
       })
       const id = String(activation.childId)
       builders.add(id)
+      waveD.builder?.(id, exec.agent, live)
       linkChild(id, exec.agent.id)
       if (levels && live?.tier) advising.set(id, { head: exec.agent, live, cwd: await host.cwd(exec), n: live.n })
       if (live) guard.start(id, live)
@@ -1605,6 +2119,9 @@ export function apply(ctx) {
       noteCall(exec.agent.id, exec.name, exec.arguments)
     return decision
   })
+  // Harness 3.0 run record (run-record, src/runrecord.js): each kriya_verify verdict, observed
+  // after the result is final; off, no listener is registered
+  if (process.env.KRIYA_RUN_RECORD === "on") ctx.on("tools/result", (exec, result) => void recordVerdict(exec, result))
   // Plan todos (switch plan-todos, on): the plan as a ticking checklist in DSH's task list
   if (process.env.KRIYA_PLAN_TODOS !== "off") {
     const todoHost = { cwd: host.cwd, isBuilder: loopHost.isBuilder, last: new WeakMap() }
@@ -1671,7 +2188,11 @@ export function apply(ctx) {
             swarmed.add(exec.agent)
             maskLead(exec.agent, latest.get(exec.agent)?.text)
             try {
-              return swarmReport(await runSwarm({ root, parts, signal: exec.signal, local: isLocalModel(exec.agent?.options?.model ?? process.env.KRIYA_START_TIER) }))
+              const result = await runSwarm({ root, parts, signal: exec.signal, local: isLocalModel(exec.agent?.options?.model ?? process.env.KRIYA_START_TIER) })
+              // Harness 3.0 Swarm v2 (swarm2): what it did, in the run record
+              if (result.v2 && process.env.KRIYA_RUN_RECORD === "on" && exec.agent?.session?.id)
+                record(root, exec.agent.session.id, "engine", { engine: "swarm2", parts: result.parts.length, applied: result.parts.filter((p) => p.status === "applied").length, retried: result.parts.filter((p) => p.retried).length, waves: result.waves?.length ?? 1 })
+              return swarmReport(result)
             } catch (error) {
               if (error instanceof SwarmError) throw new VerifyError(error.message)
               throw error
@@ -1685,7 +2206,62 @@ export function apply(ctx) {
       for (const [parent, deny] of masks) if (ctx.get("agents")?.isOwnedBy(agent.id, parent)) agent.ctx.tools.restrict({ deny })
     })
   ctx.tools.register(planTool(loopHost))
-  ctx.tools.register(stepTool(loopHost))
+  if (waveD.tier && loopHost.orchestra) loopHost.orchestra = { ...loopHost.orchestra, tier: waveD.tier(loopHost.orchestra.tier) }
+  // Best-of-N tie-break critic (HX8, AGENTS §4): called only on an exact tie after verify, gates, scope and diff size
+  const splitPatchFiles = (patch) =>
+    String(patch ?? "")
+      .split(/^(?=diff --git )/m)
+      .filter((chunk) => chunk.trim())
+      .map((diff) => ({ path: /^diff --git a\/.+? b\/(.+)$/m.exec(diff)?.[1] ?? "patch", diff }))
+  const tieBreak = async (exec, _cwd, step, n, tied) => {
+    if (!criticOn) return { reason: "critic is off" }
+    const subagents = ctx.get("subagents")
+    if (!subagents) return { reason: "DSH subagents aren't loaded" }
+    if (readOnly(exec) || !workAllows(exec.agent, "critic")) return { reason: "critic not enabled for this mode" }
+    const diffs = tied.map((c) => `### Candidate ${c.k}\n\`\`\`diff\n${diffExcerpt(splitPatchFiles(c.patch), 3000)}\n\`\`\``).join("\n\n")
+    const prompt = [
+      `These passing candidates for step ${n} (${step?.title ?? ""}) are tied on verify, gates, scope and diff size.`,
+      "Choose the better change (correctness, clarity, minimal risk). You have no tools; judge only from the redacted diffs below.",
+      "",
+      diffs,
+      "",
+      `Answer with JSON only: {"winner": <one of ${tied.map((c) => c.k).join(", ")}>}`,
+    ].join("\n")
+    masks.set(exec.agent, ctx.tools.schemas().map((s) => s.name))
+    let activation
+    try {
+      activation = await subagents.startActivation({
+        provider: "spawn",
+        label: `Best-of-N tie-break step ${n}`,
+        request: {
+          prompt: [{ type: "text", text: prompt }],
+          parent: exec.agent,
+          signal: exec.signal,
+          maxDepth: 1,
+          ...(orchestrated(exec) && { agentOptions: { model: waveD.critic?.(exec) ?? levels.head } }),
+        },
+        signal: exec.signal,
+        delivery: "caller",
+      })
+    } finally {
+      masks.delete(exec.agent)
+    }
+    helpers.add(String(activation.childId))
+    const timer = setTimeout(() => activation.dispose().catch(() => {}), CRITIC_MS)
+    timer.unref?.()
+    try {
+      const text = blocksText((await activation.result)?.output)
+      const m = /\{[^{}]*"winner"\s*:\s*(\d+)[^{}]*\}/.exec(text)
+      if (!m) return { reason: "critic answer had no valid winner JSON" }
+      const k = Number(m[1])
+      return tied.some((c) => c.k === k) ? { winner: k } : { reason: `critic chose unknown candidate ${k}` }
+    } catch {
+      return { reason: "critic didn't answer in time" }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  ctx.tools.register(stepTool(process.env.KRIYA_BEST_OF_N === "on" && process.env.KRIYA_SWARM_CHILD !== "1" ? withBestOfN(loopHost, { cwd: host.cwd, readOnly, critic: tieBreak }) : loopHost))
   if (levels) ctx.tools.register(adviseTool(loopHost))
   if (cascadePick) {
     ctx.tools.register(scoutTool(loopHost))
@@ -1784,6 +2360,91 @@ export function apply(ctx) {
         )
       }
     })
+  }
+  // Harness 3.0 (HX3, MODES §4): the mode's turn-end policy and contract, only with modes3 or verify-at-end;
+  // registered before the U8 recheck, so a pass code ran here leaves nothing stale for it. Off: no listener
+  if ((process.env.KRIYA_MODES3 === "on" || process.env.KRIYA_VERIFY_AT_END === "on") && process.env.KRIYA_SWARM_CHILD !== "1") {
+    const engine = process.env.KRIYA_MODES3 === "on" ? "modes3" : "verify-at-end"
+    const recordOn = process.env.KRIYA_RUN_RECORD === "on"
+    const note = (agent, cwd, kind, fields) => {
+      const id = agent?.session?.id
+      if (recordOn && typeof id === "string" && cwd) record(cwd, id, kind, fields)
+    }
+    const starts = new WeakMap()
+    const texts = new WeakMap()
+    const used = new WeakMap()
+    const baselines = new WeakMap()
+    const skipped = new WeakSet()
+    const verifier = verifyTool(host)
+    ctx.on("agent/pre-step", async (args, next) => {
+      const decision = await next()
+      const { agent, step, signal } = args ?? {}
+      if (step !== 1 || !agent?.session || !isLead(agent)) return decision
+      used.set(agent, new Set())
+      baselines.delete(agent)
+      starts.delete(agent)
+      try {
+        const cwd = await host.cwd({ agent, signal })
+        // Silent-failure guard: on but unable to act says why, once per session
+        if (!workModesOn()) {
+          if (!skipped.has(agent)) note(agent, cwd, "skip", { engine, reason: "work-modes is off (--work-modes)" })
+          skipped.add(agent)
+          return decision
+        }
+        starts.set(agent, await workTree(cwd))
+        const policy = workPolicy(agent)
+        if (policy) note(agent, cwd, "engine", { engine, mode: policy.mode, verify: policy.verify, contract: policy.contract })
+      } catch {
+        // No snapshot: the turn-end hook then judges by the tools that ran
+      }
+      return decision
+    })
+    // The final answer's text: the latest attempt's text deltas
+    ctx.on("agent/assistant-stream", ({ agent, frame }) => {
+      if (frame?.type === "start") texts.set(agent, "")
+      else if (frame?.type === "chunk" && frame.chunk?.type === "text-delta") texts.set(agent, (texts.get(agent) ?? "") + frame.chunk.text)
+    })
+    ctx.on("tools/post-execute", async (exec, result, next) => {
+      const decision = await next()
+      if (exec.agent) used.get(exec.agent)?.add(exec.name)
+      return decision
+    })
+    // Refactor's baseline: the project's check before the turn's first edit, run by code once
+    ctx.on("tools/pre-execute", async (exec, next) => {
+      const agent = exec.agent
+      if (agent && isLead(agent) && workOf(agent) === "refactor" && modes3On() && FILE_TOOLS.has(exec.name) && exec.name !== "bash" && exec.name !== "pwsh" && !baselines.has(agent)) {
+        baselines.set(agent, { status: "running" })
+        try {
+          const result = await verifier.execute({ step: "baseline" }, { agent, signal: exec.signal })
+          baselines.set(agent, result)
+          note(agent, await host.cwd(exec), "baseline", { status: result?.status })
+        } catch (error) {
+          baselines.set(agent, { status: "error", output: String(error?.message ?? error) })
+        }
+      }
+      return next()
+    })
+    if (process.env.KRIYA_MODES3 === "on") ctx.on("tools/pre-execute", shipGuard({ mode: (agent) => (modes3On() ? workOf(agent) : undefined), cwd: host.cwd }))
+    ctx.on(
+      "agent/turn-stopping",
+      modeEndHook({
+        policy: (agent) => (isLead(agent) ? workPolicy(agent) : undefined),
+        cwd: host.cwd,
+        start: (agent) => starts.get(agent),
+        check: ({ agent, signal }) => verifier.execute({ step: "turn end" }, { agent, signal }).catch((error) => ({ status: "error", output: String(error?.message ?? error) })),
+        text: (agent) => texts.get(agent),
+        used: (agent) => used.get(agent) ?? new Set(),
+        has: (agent, tool) => {
+          try {
+            return ctx.tools.schemas(agent).some((t) => t.name === tool)
+          } catch {
+            return false
+          }
+        },
+        baseline: (agent) => baselines.get(agent),
+        record: note,
+      }),
+    )
   }
   ctx.on("agent/turn-stopping", recheckHook({ cwd: host.cwd }))
   if (guarded) ctx.on("agent/turn-stopping", finishHook({ cwd: host.cwd, readOnly }))

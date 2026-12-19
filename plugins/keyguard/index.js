@@ -85,6 +85,20 @@ export function fileGuard(exec, home = kriyaHome()) {
   return named ? "Kriya keeps your API keys and sign-in out of the agent's reach: no tool reads or changes that file." : undefined
 }
 
+// Harness 3.0 (HX13, HX14; CHANGE_IMPACT §3 keyguard row, add-only): Kriya's own stores, which no tool
+// reads or writes: local memory (confirmed only by the person), hook trust (an agent edit must never trust
+// its own hooks) and side answers (never in the main history)
+export const PROTECTED_DIRS = Object.freeze(["memory", "trust", "side"])
+const STORE = new RegExp(`\\.kriya(?:\\\\|/)+(?:${PROTECTED_DIRS.join("|")})(?![\\w.-])`)
+
+/** A tool call that names one of Kriya's stores under ~/.kriya: refused */
+export function storeGuard(exec, home = kriyaHome()) {
+  const args = JSON.stringify(exec?.arguments ?? "")
+  const at = JSON.stringify(home).slice(1, -1)
+  const named = STORE.test(args) || PROTECTED_DIRS.some((d) => args.includes(`${at}/${d}`) || args.includes(`${at}\\\\${d}`))
+  return named ? "Kriya keeps its memory, hook trust and side answers out of the agent's reach: no tool reads or changes them." : undefined
+}
+
 // Where each secret file keeps its values
 const SOURCES = [
   [KEY_FILE, (v) => Object.values(v?.keys ?? {}).map((k) => k?.key)],
@@ -128,5 +142,5 @@ export function apply(ctx) {
   const base = String(process.env.KRIYA_KEY_HASHES ?? "").split(",").filter((h) => /^[0-9a-f]{64}$/.test(h))
   // First in line, so it wraps every other listener and sees the final result
   ctx.on("tools/post-execute", redactHook(secretHashes(kriyaHome(), base)), true)
-  ctx.tools.guard((exec) => fileGuard(exec))
+  ctx.tools.guard((exec) => fileGuard(exec) ?? storeGuard(exec))
 }

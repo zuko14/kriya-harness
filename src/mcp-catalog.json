@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "about": "Well-known MCP servers (Harness 3.0 HX15). Adding one is still the person's command; trust starts at ask. Only entries whose address Kriya has checked are listed; more are added after the owner checks them.",
+  "servers": [
+    { "id": "playwright", "name": "Playwright browser", "about": "A real browser the agent drives (headless, isolated).", "add": "kriya mcp add playwright" },
+    { "id": "github", "name": "GitHub", "about": "GitHub's own server, with a personal access token.", "add": "kriya mcp add github" }
+  ]
+}

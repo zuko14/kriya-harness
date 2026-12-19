@@ -8,6 +8,8 @@ import {
   unlinkSkill,
 } from "../../src/local-skills.js"
 import { offFor, setSkillSwitch, SwitchError } from "../../src/skill-switches.js"
+import { realpathSync } from "node:fs"
+
 import { kriyaSkills } from "../kriya-tools/index.js"
 
 // The Skills page, node half: routes on DSH's shared /api channel, inside
@@ -98,32 +100,32 @@ export async function readKriya(kriya, name, off) {
 
 /**
  * The route handlers, separate from DSH so tests call them directly.
- * @param {() => string} cwd the folder the agent works in
+ * @param {(request: Request) => string} cwd the folder the page is for (the workspace the request names)
  * @param {{ agentsHome?: string }} [roots]
  * @param {{ list: Function, get: Function }} [kriya] Kriya's skill source (kriya-tools' kriyaSkills)
  */
 export function handlers(cwd, roots = {}, kriya = kriyaSkills()) {
   return {
-    [ROUTES.list]: async () => withKriya(await skillsPage(cwd(), roots), kriya, offFor(cwd())),
+    [ROUTES.list]: async (request) => withKriya(await skillsPage(cwd(request), roots), kriya, offFor(cwd(request))),
     [ROUTES.read]: async (request) => {
       const name = new URL(request.url).searchParams.get("name")
       try {
-        return await readSkillFile(cwd(), name, roots)
+        return await readSkillFile(cwd(request), name, roots)
       } catch (error) {
         // Not a local skill: maybe one of Kriya's
-        const remote = error instanceof SkillsError ? await readKriya(kriya, name, offFor(cwd())) : undefined
+        const remote = error instanceof SkillsError ? await readKriya(kriya, name, offFor(cwd(request))) : undefined
         if (remote) return remote
         throw error
       }
     },
     [ROUTES.save]: async (request) => {
       const { name, content } = await body(request)
-      return saveSkillFile(cwd(), name, content, roots)
+      return saveSkillFile(cwd(request), name, content, roots)
     },
-    [ROUTES.copy]: async (request) => copySkill(cwd(), (await body(request)).name, roots),
+    [ROUTES.copy]: async (request) => copySkill(cwd(request), (await body(request)).name, roots),
     [ROUTES.create]: async (request) => {
       const { name, description } = await body(request)
-      return createSkill(cwd(), name, description, roots)
+      return createSkill(cwd(request), name, description, roots)
     },
     [ROUTES.unlink]: async (request) => {
       const { name } = await body(request)
@@ -134,7 +136,7 @@ export function handlers(cwd, roots = {}, kriya = kriyaSkills()) {
     // gets the new catalog
     [ROUTES.switch]: async (request) => {
       const { name, state } = await body(request)
-      return setSkillSwitch(cwd(), name, state)
+      return setSkillSwitch(cwd(request), name, state)
     },
   }
 }
@@ -150,8 +152,26 @@ export async function answer(handler, request, log = () => {}) {
   }
 }
 
+/**
+ * The folder a request is for (HXF-02): the workspace it names (`?workspace=`), only one
+ * DSH's workspace registry holds (a project the person opened); none named, the launch folder.
+ */
+export function workspaceOf(registry, request) {
+  const named = new URL(request.url).searchParams.get("workspace")
+  if (!named) return process.cwd()
+  let path
+  try {
+    path = realpathSync(named)
+  } catch {
+    path = undefined
+  }
+  const found = path && registry?.list().find((w) => w.path === path)
+  if (!found) throw new SkillsError("That folder isn't a project open in Kriya Harness.")
+  return found.path
+}
+
 export function apply(ctx) {
-  const table = handlers(() => process.cwd())
+  const table = handlers((request) => workspaceOf(ctx.get?.("workspaceRegistry"), request))
   const log = (error) => ctx.logger("kriya-skills").warn(error)
   for (const [path, handler] of Object.entries(table)) {
     ctx.effect(() =>

@@ -1,0 +1,13 @@
+{
+  "name": "@kriya-ai/harness-features",
+  "description": "Kriya Harness 3.0 features: the run record (what happened in a session, never what a file said)",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "license": "UNLICENSED"
+}

@@ -1,0 +1,171 @@
+import { spawn } from "node:child_process"
+import { createHash, randomBytes } from "node:crypto"
+import { createServer } from "node:http"
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+
+import { McpError } from "./mcp.js"
+import { kriyaHome } from "./paths.js"
+
+// OAuth for the person's own remote MCP servers (Harness 3.0 HX15; Kriya-Tavi docs/kriya-harness/upgrade_3.0/
+// CONNECTIVITY.md §4). The authorization-code flow with PKCE (S256, RFC 7636) in the person's own browser,
+// a loopback redirect on 127.0.0.1 at a random port (RFC 8252), the server's metadata found as the MCP
+// authorization spec says (RFC 9728 protected-resource metadata, then RFC 8414 authorization-server
+// metadata, then dynamic client registration, RFC 7591). The tokens go to ~/.kriya/mcp-secrets.json (mode
+// 600, keyguard-protected) under the server's `token` and `refresh` keys and nothing else: never logged,
+// never in a tool result, a run record or the page. The non-secret part (endpoints, client id, expiry) is
+// in ~/.kriya/mcp-oauth.json. Owner-registry servers keep Kriya's sealed tokens (track N rule 7).
+
+export const CALLBACK = "/callback"
+export const FLOW_MS = 5 * 60_000
+const REFRESH_EARLY_MS = 60_000
+
+export const b64url = (buf) => Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+
+/** A PKCE pair: a 43-character verifier and its S256 challenge */
+export function pkcePair(bytes = randomBytes(32)) {
+  const verifier = b64url(bytes)
+  return { verifier, challenge: b64url(createHash("sha256").update(verifier).digest()), method: "S256" }
+}
+
+const metaFile = (home) => join(home, "mcp-oauth.json")
+const secretsFile = (home) => join(home, "mcp-secrets.json")
+const readJson = (file) => {
+  try {
+    const v = JSON.parse(readFileSync(file, "utf8"))
+    return v && typeof v === "object" && !Array.isArray(v) ? v : {}
+  } catch {
+    return {}
+  }
+}
+const writeJson = (file, value) => {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  writeFileSync(`${file}.saving`, `${JSON.stringify(value)}\n`, { mode: 0o600 })
+  renameSync(`${file}.saving`, file)
+}
+
+/** The server's OAuth state as the page and `kriya mcp` show it: never a token */
+export function oauthStatus(id, home = kriyaHome(), now = Date.now()) {
+  const meta = readJson(metaFile(home))[id]
+  const secret = readJson(secretsFile(home))[id] ?? {}
+  if (!meta) return { signedIn: false }
+  return { signedIn: typeof secret.token === "string", expires: meta.expiresAt ?? null, expired: Boolean(meta.expiresAt && meta.expiresAt < now), refreshable: typeof secret.refresh === "string", issuer: meta.issuer ?? null }
+}
+
+function saveTokens(id, tokens, meta, home, now) {
+  const all = readJson(secretsFile(home))
+  all[id] = { ...(all[id] ?? {}), token: tokens.access_token, ...(tokens.refresh_token ? { refresh: tokens.refresh_token } : {}) }
+  writeJson(secretsFile(home), all)
+  const metas = readJson(metaFile(home))
+  metas[id] = { ...meta, expiresAt: Number.isFinite(Number(tokens.expires_in)) ? now + Number(tokens.expires_in) * 1000 : null }
+  writeJson(metaFile(home), metas)
+}
+
+async function getJson(fetchImpl, url) {
+  const r = await fetchImpl(url, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(15_000) })
+  if (!r.ok) return null
+  return r.json().catch(() => null)
+}
+
+const httpsOrLocal = (u) => {
+  const url = new URL(u)
+  if (url.protocol === "https:" || (url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))) return url
+  throw new McpError("OAuth endpoints are https (or http on this computer).")
+}
+
+/** RFC 9728 then RFC 8414 (and OpenID's) metadata for a server address */
+export async function discover(serverUrl, { fetchImpl = fetch } = {}) {
+  const base = new URL(serverUrl)
+  const resource = await getJson(fetchImpl, new URL("/.well-known/oauth-protected-resource", base))
+  const issuer = httpsOrLocal(resource?.authorization_servers?.[0] ?? base.origin)
+  const meta = (await getJson(fetchImpl, new URL("/.well-known/oauth-authorization-server", issuer))) ?? (await getJson(fetchImpl, new URL("/.well-known/openid-configuration", issuer)))
+  if (!meta?.authorization_endpoint || !meta?.token_endpoint) throw new McpError("The server doesn't publish OAuth metadata, so Kriya can't sign in to it. Add it with a token instead.")
+  if (meta.code_challenge_methods_supported && !meta.code_challenge_methods_supported.includes("S256")) throw new McpError("The server's sign-in doesn't support PKCE (S256).")
+  return { issuer: issuer.href, authorization: httpsOrLocal(meta.authorization_endpoint).href, token: httpsOrLocal(meta.token_endpoint).href, registration: meta.registration_endpoint ? httpsOrLocal(meta.registration_endpoint).href : null, resource: base.href, scopes: Array.isArray(resource?.scopes_supported) ? resource.scopes_supported.slice(0, 20) : null }
+}
+
+async function postForm(fetchImpl, url, form) {
+  const r = await fetchImpl(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: new URLSearchParams(form).toString(), redirect: "error", signal: AbortSignal.timeout(20_000) })
+  const body = await r.json().catch(() => null)
+  // The error code only: an error body could carry anything
+  if (!r.ok || !body?.access_token) throw new McpError(`The server refused the sign-in (${r.status}${body?.error ? `: ${String(body.error).slice(0, 60)}` : ""}).`)
+  return body
+}
+
+function openBrowser(url) {
+  const [command, args] = process.platform === "darwin" ? ["open", [url]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]]
+  try {
+    spawn(command, args, { stdio: "ignore", detached: true }).on("error", () => {}).unref()
+  } catch {}
+}
+
+/**
+ * The whole sign-in for one server: metadata, registration, PKCE, the loopback redirect, the exchange.
+ * `open` shows the person the authorization URL (their browser). @returns the status (no token)
+ */
+export async function signIn(server, { home = kriyaHome(), fetchImpl = fetch, open = openBrowser, say = () => {}, now = Date.now, timeoutMs = FLOW_MS } = {}) {
+  if (server.transport !== "http") throw new McpError("Only a server at an address signs in with OAuth.")
+  const d = await discover(server.url, { fetchImpl })
+  const state = b64url(randomBytes(16))
+  const { verifier, challenge } = pkcePair()
+  let done
+  const result = new Promise((resolve, reject) => (done = { resolve, reject }))
+  const loopback = createServer((req, res) => {
+    const u = new URL(req.url, "http://127.0.0.1")
+    if (u.pathname !== CALLBACK) return res.writeHead(404).end()
+    const ok = u.searchParams.get("state") === state && u.searchParams.get("code")
+    res.writeHead(ok ? 200 : 400, { "content-type": "text/html; charset=utf-8" }).end(ok ? "<p>Signed in. You can close this tab and go back to Kriya Harness.</p>" : "<p>That sign-in didn't match. Start again from Kriya Harness.</p>")
+    if (ok) done.resolve(u.searchParams.get("code"))
+    else done.reject(new McpError(u.searchParams.get("error") ? `The sign-in was refused (${String(u.searchParams.get("error")).slice(0, 60)}).` : "The sign-in's state didn't match; nothing was saved."))
+  })
+  await new Promise((r) => loopback.listen(0, "127.0.0.1", r))
+  const redirect = `http://127.0.0.1:${loopback.address().port}${CALLBACK}`
+  const timer = setTimeout(() => done.reject(new McpError("The sign-in wasn't finished in 5 minutes.")), timeoutMs)
+  try {
+    let clientId = readJson(metaFile(home))[server.id]?.clientId
+    // A fresh registration for each sign-in: the redirect's port changes every time
+    if (d.registration) {
+      const r = await fetchImpl(d.registration, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "Kriya Harness", redirect_uris: [redirect], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" }), redirect: "error", signal: AbortSignal.timeout(15_000) })
+      const reg = await r.json().catch(() => null)
+      if (!r.ok || !reg?.client_id) throw new McpError(`The server refused to register Kriya (${r.status}).`)
+      clientId = reg.client_id
+    }
+    if (!clientId) throw new McpError("The server needs a client id and offers no registration.")
+    const auth = new URL(d.authorization)
+    for (const [k, v] of Object.entries({ response_type: "code", client_id: clientId, redirect_uri: redirect, code_challenge: challenge, code_challenge_method: "S256", state, resource: d.resource, ...(d.scopes?.length && { scope: d.scopes.join(" ") }) })) auth.searchParams.set(k, v)
+    say(`Opening your browser to sign in to ${server.name}. If it doesn't open, visit:\n${auth.href}`)
+    open(auth.href)
+    const code = await result
+    const tokens = await postForm(fetchImpl, d.token, { grant_type: "authorization_code", code, redirect_uri: redirect, client_id: clientId, code_verifier: verifier, resource: d.resource })
+    saveTokens(server.id, tokens, { issuer: d.issuer, token: d.token, clientId, resource: d.resource }, home, now())
+    return oauthStatus(server.id, home, now())
+  } finally {
+    clearTimeout(timer)
+    loopback.close()
+  }
+}
+
+/** The access token to send, refreshed first when it's about to expire; null when there's none */
+export async function freshToken(id, { home = kriyaHome(), fetchImpl = fetch, now = Date.now } = {}) {
+  const meta = readJson(metaFile(home))[id]
+  const secret = readJson(secretsFile(home))[id] ?? {}
+  if (!meta || typeof secret.token !== "string") return null
+  if (!meta.expiresAt || meta.expiresAt - now() > REFRESH_EARLY_MS || typeof secret.refresh !== "string") return secret.token
+  const tokens = await postForm(fetchImpl, meta.token, { grant_type: "refresh_token", refresh_token: secret.refresh, client_id: meta.clientId, resource: meta.resource })
+  saveTokens(id, { refresh_token: secret.refresh, ...tokens }, meta, home, now())
+  return tokens.access_token
+}
+
+/** Forgets a server's tokens and OAuth state */
+export function signOut(id, home = kriyaHome()) {
+  const all = readJson(secretsFile(home))
+  if (all[id]) {
+    delete all[id].token
+    delete all[id].refresh
+    if (!Object.keys(all[id]).length) delete all[id]
+    writeJson(secretsFile(home), all)
+  }
+  const metas = readJson(metaFile(home))
+  delete metas[id]
+  writeJson(metaFile(home), metas)
+}

@@ -91,15 +91,24 @@ function pick(value, n) {
   return at
 }
 
-/** The person confirms proposal n (CLI only; no tool calls this), optionally in their own words */
-export function confirmRule(cwd, n, text, now = () => new Date()) {
+/**
+ * The person confirms proposal n (CLI or the Memory page; no tool calls this), optionally in their own
+ * words. Rules v2 (HX13): `scope` "personal" keeps it for every project (~/.kriya/rules/personal.json)
+ */
+export function confirmRule(cwd, n, text, now = () => new Date(), scope = "project") {
+  if (scope !== "project" && scope !== "personal") throw new RulesError("A rule's scope is project or personal.")
   const root = projectRoot(cwd)
   const value = load(root)
   const at = pick(value, n)
   const [rule] = value.proposed.splice(at, 1)
   const words = typeof text === "string" ? text.replace(/\s+/g, " ").trim() : ""
   if (words.length > RULE) throw new RulesError(`A rule is at most ${RULE} characters.`)
-  value.confirmed.push({ ...rule, text: words || rule.text, confirmedAt: now().toISOString() })
+  const kept = { ...rule, text: words || rule.text, confirmedAt: now().toISOString() }
+  if (scope === "personal") {
+    const mine = loadPersonal()
+    mine.confirmed.push({ ...kept, scope: "personal" })
+    storePersonal(mine)
+  } else value.confirmed.push(kept)
   store(root, value)
   return words || rule.text
 }
@@ -127,7 +136,9 @@ export function forgetRule(cwd, n) {
 }
 
 /** The confirmed rules as prompt lines, newest kept when they don't all fit */
-export function confirmedRules(cwd) {
+export function confirmedRules(cwd, env = process.env) {
+  // Rules v2 (HX13): at most 12, relevant first, fixed for the session (the process)
+  if (env.KRIYA_RULES2 === "on") return promptRules(cwd)
   const lines = []
   let size = 0
   for (const { text } of load(projectRoot(cwd)).confirmed.toReversed()) {
@@ -137,3 +148,100 @@ export function confirmedRules(cwd) {
   }
   return lines
 }
+
+// Rules v2 (Harness 3.0 HX13; Kriya-Tavi docs/kriya-harness/upgrade_3.0/LEARNING_AND_MEMORY.md §3), still
+// proposal-only: a failure followed in the same session by a verified fix proposes the fix that passed;
+// the person confirms it for the project or for every project; at most 12 confirmed rules reach a prompt
+// (those matching the project's recent failure classes, then the newest), fixed for the session; one
+// unused for 60 days is listed for review, never deleted. Behind KRIYA_RULES2; off, v1 exactly.
+export const MAX_PROMPT_RULES = 12
+export const REVIEW_DAYS = 60
+const RECENT_DAYS = 30
+
+const personalFile = () => join(kriyaHome(), "rules", "personal.json")
+function loadPersonal() {
+  try {
+    const value = JSON.parse(readFileSync(personalFile(), "utf8"))
+    if (Array.isArray(value?.confirmed)) return value
+  } catch {}
+  return { version: 2, confirmed: [] }
+}
+function storePersonal(value) {
+  const file = personalFile()
+  mkdirSync(dirname(file), { recursive: true })
+  const temp = `${file}.${process.pid}.tmp`
+  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
+  renameSync(temp, file)
+}
+
+/** The fixed text of a rule learned from a fix */
+export function fixText({ command, kind, step, files = [] }) {
+  const where = files.length ? ` (${files.slice(0, 5).join(", ")})` : ""
+  return `When \`${command}\` fails (${kind ?? "unknown"}), the fix that passed was: ${step}${where}`.slice(0, RULE)
+}
+
+/**
+ * Reads a session's ledger (src/verify.js progress): each step that failed and then passed proposes
+ * its fix, once per (command, class, step). @returns {{ text: string }[]} the new proposals
+ */
+export function proposeFromProgress(root, progress, now = () => new Date()) {
+  const value = load(root)
+  const made = []
+  const failed = new Map()
+  for (const run of progress?.runs ?? []) {
+    if (run.status === "fail") failed.set(run.step, run)
+    else if (run.status === "pass" && failed.has(run.step)) {
+      const f = failed.get(run.step)
+      failed.delete(run.step)
+      const sig = `fix\0${f.command}\0${f.kind ?? "unknown"}\0${run.step}`
+      if ([...value.proposed, ...value.confirmed].some((r) => r.sig === sig) || value.dismissed.includes(sig)) continue
+      const rule = { sig, kind: f.kind ?? "unknown", from: "fix", text: fixText({ command: f.command, kind: f.kind, step: run.step, files: run.touched ?? [] }), at: now().toISOString() }
+      value.proposed.push(rule)
+      made.push({ text: rule.text })
+    }
+  }
+  if (made.length) store(root, value)
+  return made
+}
+
+/** The failure classes this project has seen recently (from the seen signatures) */
+function recentKinds(value, now) {
+  const since = now.getTime() - RECENT_DAYS * 86_400_000
+  return new Set(Object.entries(value.seen ?? {}).filter(([, v]) => Date.parse(v.at) >= since).map(([sig]) => sig.split("\0")[1]))
+}
+
+const chosen = new Map()
+/** The v2 prompt lines: ≤ 12, relevant first then newest; computed once per project in this process */
+export function promptRules(cwd, now = () => new Date()) {
+  const root = projectRoot(cwd)
+  if (chosen.has(root)) return chosen.get(root)
+  const value = load(root)
+  const kinds = recentKinds(value, now())
+  const all = [...value.confirmed, ...loadPersonal().confirmed]
+  const ranked = all
+    .map((r, i) => ({ r, i, hit: kinds.has(r.kind) ? 1 : 0, at: Date.parse(r.confirmedAt ?? r.at ?? 0) || 0 }))
+    .sort((a, b) => b.hit - a.hit || b.at - a.at || b.i - a.i)
+    .slice(0, MAX_PROMPT_RULES)
+  const lines = ranked.map(({ r }) => `- ${r.text}`)
+  // Used: they reached a prompt (for the 60-day review)
+  const stamp = now().toISOString()
+  let touched = false
+  for (const { r } of ranked) if (r.scope !== "personal" && value.confirmed.includes(r)) ((r.usedAt = stamp), (touched = true))
+  if (touched) store(root, value)
+  const mine = loadPersonal()
+  let personalTouched = false
+  for (const p of mine.confirmed) if (ranked.some(({ r }) => r.sig === p.sig && r.scope === "personal")) ((p.usedAt = stamp), (personalTouched = true))
+  if (personalTouched) storePersonal(mine)
+  chosen.set(root, lines)
+  return lines
+}
+
+/** Confirmed rules unused for 60 days: listed for the person to review; nothing is deleted */
+export function reviewRules(cwd, now = () => new Date()) {
+  const since = now().getTime() - REVIEW_DAYS * 86_400_000
+  const old = (r) => (Date.parse(r.usedAt ?? r.confirmedAt ?? r.at ?? 0) || 0) < since
+  return [...load(projectRoot(cwd)).confirmed.filter(old).map((r) => ({ text: r.text, scope: "project" })), ...loadPersonal().confirmed.filter(old).map((r) => ({ text: r.text, scope: "personal" }))]
+}
+
+/** The personal rules (every project) */
+export const personalRules = () => loadPersonal().confirmed.map((r) => r.text)

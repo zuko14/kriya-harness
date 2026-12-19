@@ -1,5 +1,5 @@
 import { readdirSync, rmSync } from "node:fs"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 
 import { kriyaHome } from "../../src/paths.js"
 import { running as remoteControl } from "../remote/index.js"
@@ -15,6 +15,11 @@ export const inject = ["connection", "sessions"]
 export const ROUTE = "/api/kriya.session.delete"
 
 const ID = /^[\w-]{1,100}$/
+// Coalesce concurrent deletes for the same (root, sessionId) so a second caller waits for the
+// first instead of racing into "That session isn't known here." or running rmSync/archive twice.
+// Cleared in finally. Note (HXR-60): do NOT emit fake session/disposed events here; DSH's
+// dsh-session-projection-cache flushes back to disk on session/disposed.
+const inFlight = new Map()
 
 /** The session's folders: sessions/<project>/<id>, the id being "session-<uuid>" (DSH's layout, pinned by tests/sessions.test.js) */
 export function sessionFolders(id, root = join(kriyaHome(), "sessions")) {
@@ -27,12 +32,7 @@ export function sessionFolders(id, root = join(kriyaHome(), "sessions")) {
   return found
 }
 
-/**
- * @param {string} id
- * @param {{ list: () => Promise<Array<{ header: any }>>, archive: (id: string) => Promise<unknown>, unarchive: (id: string) => Promise<unknown>, forget?: (id: string) => unknown, root?: string }} host
- */
-export async function deleteSession(id, host) {
-  if (!ID.test(id)) throw new RangeError("Which session?")
+async function runDelete(id, host) {
   const stored = await host.list()
   if (!stored.some((s) => s.header.id === id)) throw new RangeError("That session isn't known here.")
   // Its subagents' sessions, at any depth
@@ -45,6 +45,24 @@ export async function deleteSession(id, host) {
   for (const one of ids) for (const dir of sessionFolders(one, host.root)) rmSync(dir, { recursive: true, force: true })
   await host.unarchive(id)
   return { deleted: ids.length }
+}
+
+/**
+ * @param {string} id
+ * @param {{ list: () => Promise<Array<{ header: any }>>, archive: (id: string) => Promise<unknown>, unarchive: (id: string) => Promise<unknown>, forget?: (id: string) => unknown, root?: string }} host
+ */
+export async function deleteSession(id, host) {
+  if (!ID.test(id)) throw new RangeError("Which session?")
+  const key = `${resolve(host.root ?? join(kriyaHome(), "sessions"))}\0${id}`
+  const active = inFlight.get(key)
+  if (active) return active
+  const task = runDelete(id, host)
+  inFlight.set(key, task)
+  try {
+    return await task
+  } finally {
+    if (inFlight.get(key) === task) inFlight.delete(key)
+  }
 }
 
 export function apply(ctx) {

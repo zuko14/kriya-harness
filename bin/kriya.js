@@ -20,8 +20,8 @@ import { login } from "../src/login.js"
 import { setShare, shareStatus } from "../src/outcomes.js"
 import { latestSession, makeReceipt, makeReport, ReceiptError, verifyReceipt } from "../src/receipts.js"
 import { readRelease, ReleaseError, useRelease } from "../src/release.js"
-import { parseWork, WORK_MODES, WorkError } from "../src/work.js"
-import { APP_MODES, editDefault, editSupported, FULL_ACCESS_WARNING, MODES, ModeError, parseMode, planJob, SWITCHES, switchEnv, WORKFORCE_SWITCHES } from "../src/modes.js"
+import { parseWork, readOnlyWork, WORK_MODES, WorkError } from "../src/work.js"
+import { APP_MODES, editDefault, editSupported, FULL_ACCESS_WARNING, HARNESS3_SWITCHES, MODES, ModeError, parseMode, planJob, SWITCHES, switchEnv, WORKFORCE_SWITCHES } from "../src/modes.js"
 import { CLIENT_VERSION, DSH_VERSION, kriyaHome } from "../src/paths.js"
 import { deleteDevice, ensureHome, kriyaUrl, readDevice } from "../src/store.js"
 
@@ -53,6 +53,7 @@ Usage:
                         confirm how this project's production build is made and checked
   kriya release         show it
   kriya doctor --gates  which gates work on this computer, and their self-tests
+  kriya doctor --features   each Harness 3.0 switch: on, off or unavailable, and why
   kriya report          write a redacted bundle for a bug report (you attach it)
   kriya receipt make [<session>]
                         write this project's proof receipt (what Kriya checked by
@@ -184,6 +185,42 @@ The turn budget (on; --no-budget turns it off): each turn is bounded by
 --anchor (beta): your own messages are kept word for word where compaction
   never condenses them, so a requirement survives a summary that drops it.
 
+--harness3 (beta, off): every Harness 3.0 switch on (today: --run-record, what
+  happened in each session, never what a file said, in ~/.kriya/runs; and
+  --modes3, --verify-at-end, --kriya-presets, --custom-modes, --commands);
+  kriya doctor --features shows each one. A --no-<switch> of yours still wins.
+
+--modes3 (beta, off; needs --work-modes): nine Kriya modes beside the work
+  modes, each checked by code when a turn ends: /design (a plan, no code),
+  /review and /security (findings that point at real lines, nothing
+  changed), /test (proved with your tests; changes outside test files are
+  listed), /refactor (your check passes before and after; no test weakened),
+  /migrate, /frontend, /ship (a draft PR only after G-RELEASE passes) and
+  /learn. --work <mode> takes them too. --verify-at-end gives the six work
+  modes the same end-of-turn check.
+
+--kriya-presets (beta, off; Web UI): Kriya Standard (the standard tools,
+  Kriya's persona) becomes the default preset for new sessions, listed
+  before the other presets, which stay; your own saved default still wins.
+  Kriya Turbo (many reads in one program) is offered only in Standalone,
+  for a local model that passed: kriya presets qualify <model> --local-model
+
+--custom-modes (beta, off; needs --modes3): your own modes from
+  .kriya/modes/<id>.md and ~/.kriya/modes, each built from a Kriya mode
+  and only narrower (more hidden tools, stricter checks). kriya modes lists
+  them and anything refused; kriya modes add docs starts from a template.
+--commands (beta, off): your slash commands from .kriya/commands/<name>.md
+  ($ARGUMENTS, $1…$9, optional mode:). kriya commands lists them;
+  kriya commands import --from .claude/commands shows, then --yes copies.
+  kriya agents [import --from .claude/agents [--yes]]  named agents (--agents).
+  kriya governor [set rpm=54 remote=4 maxSessions=3]   the request pace (--governor).
+  kriya mission                                        recent sessions (--mission).
+  kriya diagnostics [use|off]                          this project's checkers after edits (--diagnostics).
+  kriya automations [add|remove|queue|show|apply|discard|tick]  scheduled runs, Read only or Ask (--automations).
+  kriya memory [confirm|forget|export|import|draft]    this computer's memory, you confirm (--local-memory).
+  kriya hooks [trust|untrust|import --from <file>]     your commands at lifecycle events, trusted by hash (--hooks).
+  kriya plugins [add <folder>|remove <name>]           Claude Code plugin folders: skills, commands, agents (--cc-compat).
+
 Run it in a folder you can afford to change; see SAFETY.md.`
 
 const ACP_HELP = `kriya acp: the Kriya Harness agent for editors that speak the Agent Client
@@ -192,7 +229,9 @@ carries only protocol frames, messages go to stderr. It's the same agent as
 \`kriya\`: Kriya's models, skills and memory tools, phone approvals and the
 mirror, with the same permission defaults. Sign in first with kriya login.
 
-In your editor's agent settings, use the command:  kriya acp`
+In your editor's agent settings, use the command:  kriya acp
+To work in one work mode in every session of that editor (ACP has no mode
+picker here):  kriya acp --work <mode>   (a Kriya mode such as review also needs KRIYA_MODES3=on)`
 
 const NOTICE = `Kriya Harness is a beta built on DeepSeek Harness, a developer preview that
 hasn't had a security audit. The agent can read and change files and run
@@ -208,6 +247,16 @@ stop with Ctrl-C when you're done.
 `
 
 const say = (line) => process.stdout.write(`${line}\n`)
+
+// Harness 3.0 (Wave E): what only the person does (trusting hooks, confirming memory, applying an automation,
+// adding a plugin) is refused from inside a Kriya session's shell, as `kriya mcp` refuses trust and keys there.
+// The folder sandbox already keeps the agent's writes out of ~/.kriya in Ask and Auto; this is the second layer
+function personOnly(what) {
+  if (process.env.KRIYA_AGENT_SHELL !== "1") return
+  const error = new Error(`From inside a Kriya session, ${what} is yours alone: run it in your own terminal, or use its page in Kriya Harness.`)
+  error.personOnly = true
+  throw error
+}
 
 function firstRunNotice() {
   ensureHome()
@@ -242,17 +291,25 @@ function workforceArg(args, env = process.env) {
   for (const [name, variable] of SWITCHES) if (WORKFORCE_SWITCHES.includes(name) && env[variable] === undefined) env[variable] = "on"
 }
 
+// --harness3: every Harness 3.0 switch on (src/modes.js HARNESS3_SWITCHES), as the person's own
+// choice; a --no-<name> or KRIYA_<NAME>=off of theirs still wins
+function harness3Arg(args, env = process.env) {
+  if (!flag(args, "--harness3")) return
+  for (const [name, variable] of SWITCHES) if (HARNESS3_SWITCHES.includes(name) && env[variable] === undefined) env[variable] = "on"
+}
+
 // The loop, budget and kept-request switches (src/modes.js switchEnv), --workforce,
 // and --local-model [url] / --local-model-name <name> (S-1, src/local-model.js)
 // --work <mode>: the work mode when the person names none in the app (src/work.js); naming one turns work modes on
 function workArg(args, env = process.env) {
-  const value = parseWork(option(args, "--work"))
+  // A Kriya mode (Harness 3.0) is a work mode too, with --modes3 or KRIYA_MODES3=on (read before switchEnv takes the flag)
+  const value = parseWork(option(args, "--work"), { ...env, KRIYA_WORK_MODES: "on", KRIYA_MODES3: env.KRIYA_MODES3 ?? (args.includes("--modes3") ? "on" : undefined) })
   if (value === undefined) return
   env.KRIYA_WORK = value
   env.KRIYA_WORK_MODES ??= "on"
 }
 
-const useLoop = (args) => (workforceArg(args), workArg(args), switchEnv(args), editDefault(), localModelArgs(args))
+const useLoop = (args) => (workforceArg(args), harness3Arg(args), workArg(args), switchEnv(args), editDefault(), localModelArgs(args))
 
 
 /** One line from the terminal without echoing it, or the first line of a pipe. Never an argument. */
@@ -346,10 +403,383 @@ async function main(argv) {
       say("Signed out.")
       return 0
     }
+    case "modes": {
+      // Harness 3.0 HX5 (MODES §6): the built-in modes, yours, and what was refused and why
+      const { loadCustomModes } = await import("../src/custom-modes.js")
+      const { RESERVED_COMMANDS } = await import("../src/commands.js")
+      const { NEW_MODES, WORK_MODES } = await import("../src/work.js")
+      const { mkdirSync, copyFileSync } = await import("node:fs")
+      const { fileURLToPath } = await import("node:url")
+      const templates = join(fileURLToPath(new URL("..", import.meta.url)), "kriya-modes")
+      if (args[0] === "add") {
+        const id = args[1]
+        if (!id || !existsSync(join(templates, `${id}.md`))) {
+          process.stderr.write("kriya modes add: one of docs, incident, data, performance.\n")
+          return 2
+        }
+        const dir = join(projectRoot(process.cwd()), ".kriya", "modes")
+        if (existsSync(join(dir, `${id}.md`))) {
+          process.stderr.write(`kriya modes add: .kriya/modes/${id}.md exists; edit it there.\n`)
+          return 1
+        }
+        mkdirSync(dir, { recursive: true })
+        copyFileSync(join(templates, `${id}.md`), join(dir, `${id}.md`))
+        console.log(`Added .kriya/modes/${id}.md. It's read when a session starts, with --custom-modes (and --modes3).`)
+        return 0
+      }
+      const builtIn = (name) => WORK_MODES[name] ?? NEW_MODES[name]
+      const { modes, refused, shadowed } = loadCustomModes(process.cwd(), builtIn, { reserved: RESERVED_COMMANDS })
+      console.log(`Work modes: ${Object.keys(WORK_MODES).join(", ")}. Kriya modes (--modes3): ${Object.keys(NEW_MODES).join(", ")}.`)
+      console.log(`Yours (${process.env.KRIYA_CUSTOM_MODES === "on" ? "on" : "off; turn on with --custom-modes"}):`)
+      for (const [id, m] of Object.entries(modes)) console.log(`  ${id.padEnd(14)} ${m.what} (based on ${m.base}; ${m.scope})`)
+      if (!Object.keys(modes).length) console.log("  none: kriya modes add docs (or incident, data, performance), or write .kriya/modes/<id>.md")
+      for (const r of refused) console.log(`  refused ${r.file}: ${r.reason}`)
+      for (const s of shadowed) console.log(`  shadowed ${s.file} (by ${s.by})`)
+      return refused.length ? 1 : 0
+    }
+    case "commands": {
+      // Harness 3.0 HX5 (MODES §8): your slash commands, and import from Claude Code's
+      const { loadCommands, planImport } = await import("../src/commands.js")
+      if (args[0] === "import") {
+        const from = option(args, "--from") ?? ".claude/commands"
+        if (!existsSync(from)) {
+          process.stderr.write(`kriya commands import: no folder ${from}.\n`)
+          return 1
+        }
+        const { mkdirSync } = await import("node:fs")
+        const to = join(projectRoot(process.cwd()), ".kriya", "commands")
+        const plan = planImport(from, to)
+        const write = args.includes("--yes")
+        for (const p of plan) {
+          console.log(`\n/${p.name}  ${p.from} → ${p.to}${p.problem ? `  (skipped: ${p.problem})` : p.exists ? "  (skipped: already there)" : ""}`)
+          if (p.dropped.length) console.log(`  dropped (Kriya doesn't support): ${p.dropped.join(", ")}`)
+          console.log(p.text.split("\n").slice(0, 6).map((l) => `  | ${l}`).join("\n"))
+          if (write && !p.problem && !p.exists) {
+            mkdirSync(to, { recursive: true })
+            writeFileSync(p.to, p.text)
+          }
+        }
+        console.log(write ? `\nImported ${plan.filter((p) => !p.problem && !p.exists).length} of ${plan.length}.` : `\nNothing written: run again with --yes to import these ${plan.filter((p) => !p.problem && !p.exists).length}.`)
+        return 0
+      }
+      const { commands, skipped } = loadCommands(process.cwd())
+      console.log(`Your commands (${process.env.KRIYA_COMMANDS === "on" ? "on" : "off; turn on with --commands"}):`)
+      for (const c of commands) console.log(`  /${c.name.padEnd(16)} ${c.description}${c.mode ? ` [${c.mode}]` : ""} (${c.scope})`)
+      if (!commands.length) console.log("  none: write .kriya/commands/<name>.md, or kriya commands import --from .claude/commands")
+      for (const s of skipped) console.log(`  skipped /${s.name}: ${s.reason} (${s.file})`)
+      return 0
+    }
+    case "agents": {
+      // Harness 3.0 HX7 (AGENTS §3): the named agents, and import from Claude Code's (shown first; --yes copies)
+      const { loadAgents, planAgentImport } = await import("../src/agents.js")
+      const root = projectRoot(process.cwd())
+      if (args[0] === "import") {
+        const from = option(args, "--from") ?? ".claude/agents"
+        if (!existsSync(from)) {
+          process.stderr.write(`kriya agents import: no folder ${from}.\n`)
+          return 1
+        }
+        const { mkdirSync } = await import("node:fs")
+        const to = join(root, ".kriya", "agents")
+        const plan = planAgentImport(from, to)
+        const write = args.includes("--yes")
+        for (const p of plan) {
+          console.log(`\n@${p.name}  ${p.from}${p.to ? ` → ${p.to}` : ""}${p.problem ? `  (refused: ${p.problem})` : p.exists ? "  (skipped: already there)" : ""}`)
+          if (p.def) console.log(`  tools: ${p.def.tools.join(", ") || "none"}; model: ${p.def.model}${p.def.isolation ? `; isolation: ${p.def.isolation}` : ""}`)
+          if (p.dropped.length) console.log(`  dropped (Kriya doesn't support): ${p.dropped.join(", ")}`)
+          console.log(p.text.split("\n").slice(0, 8).map((l) => `  | ${l}`).join("\n"))
+          if (write && !p.problem && !p.exists) {
+            mkdirSync(to, { recursive: true })
+            writeFileSync(p.to, p.text)
+          }
+        }
+        const ok = plan.filter((p) => !p.problem && !p.exists).length
+        console.log(write ? `\nImported ${ok} of ${plan.length}.` : `\nNothing written: run again with --yes to import these ${ok}.`)
+        return 0
+      }
+      const { agents, skipped } = loadAgents(root)
+      console.log(`Named agents (${process.env.KRIYA_AGENTS === "on" ? "on" : "off; turn on with --agents"}):`)
+      for (const a of agents.values()) console.log(`  @${a.name.padEnd(14)} ${a.description} [${a.tools.join(", ")}] (${a.builtIn ? "built-in" : a.scope})${a.dropped?.length ? ` dropped: ${a.dropped.join(", ")}` : ""}`)
+      for (const s of skipped) console.log(`  refused ${s.file}: ${s.reason}`)
+      return skipped.length ? 1 : 0
+    }
+    case "governor": {
+      // Harness 3.0 HX9 (AGENTS §6.1): the pace a running host keeps, and the person's settings
+      const { governorSettings, governorStateFile, saveGovernorSettings, START_RPM } = await import("../src/governor.js")
+      if (args[0] === "set") {
+        const patch = {}
+        for (const pair of args.slice(1)) {
+          const [k, v] = pair.split("=")
+          patch[k] = v === "true" ? true : v === "false" ? false : Number(v)
+        }
+        try {
+          console.log(JSON.stringify(saveGovernorSettings(patch)))
+          return 0
+        } catch (error) {
+          process.stderr.write(`kriya governor set: ${error.message}\n`)
+          return 1
+        }
+      }
+      const s = governorSettings()
+      console.log(`Governor (${process.env.KRIYA_GOVERNOR === "on" ? "on" : "off; turn on with --governor"}): starts at ${s.rpm} requests a minute (default ${START_RPM}), ${s.remote} remote at once, 1 per local model server; Mission runs ${s.maxSessions} at once.`)
+      let state = null
+      try {
+        state = JSON.parse(readFileSync(governorStateFile(), "utf8"))
+      } catch {}
+      if (state && Date.now() - state.at < 30_000) console.log(`Running host (pid ${state.pid}): pacing ${state.rpm} req/min of ${state.ceiling}; ${state.inFlight} in flight; ${state.lastMinute} in the last minute; queued ${JSON.stringify(state.queued)}; 429s seen ${state.limited}; bypassed ${state.bypassed}.`)
+      else console.log("No running host with the governor right now.")
+      return 0
+    }
+    case "mission": {
+      // Harness 3.0 HX9 (AGENTS §6): a read-only list of the sessions the running hosts report (no content)
+      const { governorSettings } = await import("../src/governor.js")
+      const { readdirSync } = await import("node:fs")
+      const s = governorSettings()
+      const runs = join(kriyaHome(), "runs")
+      let rows = []
+      try {
+        for (const project of readdirSync(runs))
+          for (const file of readdirSync(join(runs, project))) {
+            const { statSync } = await import("node:fs")
+            const st = statSync(join(runs, project, file))
+            rows.push({ project, session: file.replace(/\.jsonl$/, ""), mtime: st.mtimeMs })
+          }
+      } catch {}
+      rows = rows.sort((a, b) => b.mtime - a.mtime).slice(0, 20)
+      console.log(`Mission (${process.env.KRIYA_MISSION === "on" ? "on" : "off; turn on with --mission --governor"}): runs ${s.maxSessions} at once. The live board is the Mission page in the app.`)
+      if (!rows.length) console.log("  No recorded sessions (they're listed from run records: --run-record).")
+      for (const r of rows) console.log(`  ${new Date(r.mtime).toISOString().slice(0, 16).replace("T", " ")}  project ${r.project}  session ${r.session}`)
+      return 0
+    }
+    case "diagnostics": {
+      // Harness 3.0 HX12 (PERFORMANCE_ENGINE §6): the person confirms which of the project's own checkers
+      // run after edits, as `kriya verify use` confirms the check. Nothing is installed or run here
+      const { confirmChecker, diagnosticsState, detectCheckers } = await import("../src/diagnostics.js")
+      const sub = args[0]
+      if (sub !== undefined && sub !== "use" && sub !== "off") {
+        process.stderr.write("kriya diagnostics: say use, off, or nothing to list.\n")
+        return 1
+      }
+      if (sub === "use") {
+        const ids = detectCheckers(process.cwd()).map((c) => c.id)
+        if (!ids.length) {
+          process.stderr.write("kriya diagnostics: this project has no checker installed (tsc, ESLint, pyright or mypy, go vet, cargo check). Kriya never installs one.\n")
+          return 1
+        }
+        confirmChecker(process.cwd(), ids)
+      } else if (sub === "off") confirmChecker(process.cwd(), [])
+      const state = diagnosticsState(process.cwd())
+      console.log(`Diagnostics (${process.env.KRIYA_DIAGNOSTICS === "on" ? "on" : "off; turn on with --diagnostics"}):`)
+      if (!state.detected.length) console.log("  No checker installed in this project.")
+      for (const c of state.detected) console.log(`  ${c.label}: ${state.confirmed.includes(c.id) ? "confirmed, runs after edits" : "not confirmed (kriya diagnostics use)"}`)
+      return 0
+    }
+    case "memory": {
+      // Harness 3.0 HX13 (HXD-11, LEARNING_AND_MEMORY §1): this computer's memory (Standalone). Only the
+      // person confirms; untrusted notes one by one with --untrusted. Also `draft` (skill drafts, §4)
+      const m = await import("../src/memory-local.js")
+      const untrusted = flag(args, "--untrusted")
+      const [sub, target] = args
+      const cwd = process.cwd()
+      try {
+        if (["confirm", "forget", "import"].includes(sub)) personOnly(`kriya memory ${sub}`)
+        if (sub === "confirm" && target === "all") return say(`Confirmed ${m.confirmAll(cwd).length} trusted notes; notes saved after outside content stay for one-by-one review.`), 0
+        if (sub === "confirm") return say(`Confirmed: ${m.confirmMemory(cwd, target, { untrusted }).content}`), 0
+        if (sub === "forget") return say(`Forgotten: ${m.forgetMemory(cwd, target).content}`), 0
+        if (sub === "export") return process.stdout.write(`${JSON.stringify(m.exportMemory(cwd), null, 2)}\n`), 0
+        if (sub === "import") {
+          const value = JSON.parse(readFileSync(target, "utf8"))
+          for (const note of Array.isArray(value?.notes) ? value.notes : []) say(`  ${String(note?.content ?? "").slice(0, 120)}`)
+          const { saved, refused } = m.importMemory(cwd, value)
+          say(`Saved ${saved} notes, unconfirmed (marked as from a file). ${refused.length ? `Refused ${refused.length}: ${refused.map((r) => r.reason).join("; ")}` : ""}`.trim())
+          return 0
+        }
+        if (sub === "draft") {
+          const { latestSession } = await import("../src/receipts.js")
+          const { draftFromProgress, saveDraft } = await import("../src/skill-drafts.js")
+          const session = option(args, "--session") ?? latestSession(projectRoot(cwd))
+          if (!session) throw new m.MemoryError("No session in this project yet.")
+          const { readProgress } = await import("../src/verify.js")
+          const name = args.filter((a) => !a.startsWith("--"))[1]
+          return say(`Drafted ${saveDraft(name, draftFromProgress(readProgress(projectRoot(cwd), session), { name }))}; approve it on the Memory page.`), 0
+        }
+        if (sub !== undefined && sub !== "list") throw new m.MemoryError("kriya memory [list | confirm <n>|all [--untrusted] | forget <n> | export | import <file> | draft <name> [--session <id>]]")
+        const notes = m.listMemory(cwd)
+        say(`Memory for ${projectRoot(cwd)} (${process.env.KRIYA_LOCAL_MEMORY === "on" ? "on" : "off; turn on with --local-memory"}, Standalone only):`)
+        if (!notes.length) say("  No notes yet.")
+        for (const n of notes) say(`  ${String(n.n).padStart(3)}. ${n.confirmed ? "confirmed  " : "unconfirmed"} ${n.scope === "personal" ? "(personal) " : ""}${n.untrusted ? "(after outside content) " : ""}${n.content}`)
+        return 0
+      } catch (error) {
+        if (!error.personOnly && !(error instanceof m.MemoryError) && !(error instanceof SyntaxError) && !/Draft|ENOENT/.test(error.constructor?.name + error.code)) throw error
+        process.stderr.write(`kriya memory: ${error.message}\n`)
+        return 1
+      }
+    }
+    case "hooks": {
+      // Harness 3.0 HX14 (HXD-12, CONNECTIVITY §1): the person's hooks files and their trust. Trusting shows
+      // every command first; import copies a Claude Code settings file's hooks after showing them (--yes)
+      const hk = await import("../src/hooks.js")
+      const tr = await import("../src/trust.js")
+      const [sub] = args
+      const root = projectRoot(process.cwd())
+      const personal = flag(args, "--personal")
+      const file = personal ? hk.personalHooksFile() : hk.projectHooksFile(root)
+      const show = (parsed) => {
+        for (const c of hk.commandsOf(parsed)) say(`  ${c.event.padEnd(17)} ${c.matcher.padEnd(12)} ${String(c.timeout).padStart(3)}s  ${c.command}`)
+        if (parsed.unsupported.length) say(`  not supported, never run: ${parsed.unsupported.join(", ")}`)
+      }
+      try {
+        if (["import", "trust", "untrust"].includes(sub)) personOnly(`kriya hooks ${sub}`)
+        if (sub === "import") {
+          const from = option(args, "--from") ?? join(root, ".claude", "settings.json")
+          const yes = flag(args, "--yes")
+          const { text, parsed } = hk.importFrom(readFileSync(from, "utf8"))
+          say(`Hooks in ${from}:`)
+          show(parsed)
+          if (!yes) return say(`\nNothing written: run again with --yes to copy these to ${file} (untrusted until kriya hooks trust).`), 0
+          if (existsSync(file)) throw new hk.HooksError(`${file} exists; merge by hand, then kriya hooks trust.`)
+          const { mkdirSync } = await import("node:fs")
+          mkdirSync(join(file, ".."), { recursive: true })
+          writeFileSync(file, text)
+          return say(`Copied to ${file}. They run only after you trust them: kriya hooks trust${personal ? " --personal" : ""}.`), 0
+        }
+        if (sub === "trust" || sub === "untrust") {
+          const target = option(args, "--file") ?? file
+          if (!existsSync(target)) throw new hk.HooksError(`There's no ${target}.`)
+          if (sub === "untrust") return (tr.untrust(target), say(`Stopped: ${target} won't run.`), 0)
+          const parsed = hk.parseHooks(readFileSync(target, "utf8"))
+          say(`${target} runs these commands, in your session's sandbox:`)
+          show(parsed)
+          if (!flag(args, "--yes")) return say("\nNot trusted yet: read them, then run again with --yes. Any later change stops them until you trust again."), 0
+          return say(`Trusted (sha256 ${tr.trust(target).slice(0, 12)}…). Any change to the file stops them again.`), 0
+        }
+        if (sub !== undefined && sub !== "list") throw new hk.HooksError("kriya hooks [list | trust [--personal | --file <path>] [--yes] | untrust | import --from .claude/settings.json [--personal] [--yes]]")
+        say(`Hooks (${process.env.KRIYA_HOOKS === "on" ? "on" : "off; turn on with --hooks"}):`)
+        const all = hk.loadHooks(root)
+        if (!all.length) say("  No hooks file (.kriya/hooks.json, ~/.kriya/hooks.json).")
+        for (const f of all) {
+          say(`  ${f.file} (${f.scope}): ${f.error ? `refused: ${f.error}` : f.trusted ? "trusted, runs" : "changed or never trusted: kriya hooks trust"}`)
+          if (f.parsed) show(f.parsed)
+        }
+        return 0
+      } catch (error) {
+        if (!error.personOnly && !(error instanceof hk.HooksError) && error.code !== "ENOENT") throw error
+        process.stderr.write(`kriya hooks: ${error.message}\n`)
+        return 1
+      }
+    }
+    case "plugins": {
+      // Harness 3.0 HX14 (CONNECTIVITY §3): Claude Code plugin folders the person cloned; nothing downloaded or run
+      const pc = await import("../src/plugins-compat.js")
+      const [sub, target] = args
+      try {
+        if (sub === "add" || sub === "remove") personOnly(`kriya plugins ${sub}`)
+        if (sub === "add") {
+          const plan = pc.planPlugin(target)
+          say(`${plan.name} from ${plan.folder}:`)
+          say(`  skills: ${plan.skills.join(", ") || "none"}`)
+          say(`  commands: ${plan.commands.map((c) => `/${c.name}`).join(", ") || "none"}`)
+          say(`  agents: ${plan.agents.map((a) => `@${a.name}`).join(", ") || "none"}`)
+          say(`  hooks: ${plan.hooks ? "yes (copied untrusted; kriya hooks trust --file … to run them)" : "none"}`)
+          say(`  MCP servers: ${plan.mcp.map((m) => m.id).join(", ") || "none"} (added with trust "ask")`)
+          for (const k of plan.skipped) say(`  skipped ${k.part}: ${k.reason}`)
+          if (plan.unsupported.length) say(`  not supported: ${plan.unsupported.join(", ")}`)
+          if (!flag(args, "--yes")) return say("\nNothing written: run again with --yes to add these."), 0
+          const done = pc.addPlugin(target)
+          return say(`Added ${done.name}.${done.hooks ? ` Its hooks are in ${done.hooks}, untrusted.` : ""}`), 0
+        }
+        if (sub === "remove") return say(`Removed ${pc.removePlugin(target).name} and every part it added.`), 0
+        if (sub !== undefined && sub !== "list") throw new pc.PluginsError("kriya plugins [list | add <folder> [--yes] | remove <name>]")
+        const list = pc.listPlugins()
+        say(`Claude Code plugins (${list.length}):`)
+        for (const p of list) say(`  ${p.name.padEnd(16)} ${p.commands.length} commands, ${p.agents.length} agents, ${p.skills.length} skills, ${p.mcp.length} MCP servers${p.hooks ? ", hooks" : ""}  (${p.folder})`)
+        const used = pc.instructionsFile(projectRoot(process.cwd()))
+        say(`This project's instructions file: ${used ?? "none (AGENTS.md or CLAUDE.md)"}.`)
+        return 0
+      } catch (error) {
+        if (!error.personOnly && !(error instanceof pc.PluginsError) && error.code !== "ENOENT") throw error
+        process.stderr.write(`kriya plugins: ${error.message}\n`)
+        return 1
+      }
+    }
+    case "automations": {
+      // Harness 3.0 HX10 (AGENTS §7, HXD-09): the person's automations and the review queue. Read only or
+      // Ask only; apply makes a new branch kriya/auto-<id>; nothing is pushed. `tick` runs what's due once
+      const au = await import("../src/automations.js")
+      const [sub, target] = args
+      try {
+        if (["add", "remove", "apply", "discard", "tick"].includes(sub)) personOnly(`kriya automations ${sub}`)
+        if (sub === "add") {
+          const daily = option(args, "--daily")
+          const weekly = option(args, "--weekly")
+          const mode = option(args, "--mode") ?? "read"
+          const budget = option(args, "--budget")
+          const name = option(args, "--name")
+          const project = option(args, "--project") ?? process.cwd()
+          const prompt = args.slice(1).filter((a) => !a.startsWith("--")).join(" ")
+          const schedule = daily ? `daily ${daily}` : weekly ? `weekly ${weekly}` : undefined
+          const def = au.addAutomation({ project: projectRoot(project), schedule, mode, prompt, ...(name && { name }), ...(budget !== undefined && { budget: Number(budget) }) })
+          say(`Added ${def.id}: ${def.schedule}, ${def.mode === "read" ? "Read only" : "Ask"}, up to ${def.budget} min; next ${au.nextOccurrence(def.schedule).toLocaleString()}.`)
+          return 0
+        }
+        if (sub === "remove") return (au.removeAutomation(target), say(`Removed ${target}.`), 0)
+        if (sub === "show") {
+          const e = au.showEntry(target)
+          say(`${e.name} · ${e.verdict} · ${e.status} · ${e.minutes} min\n${e.report}\n\n${e.patch || "(no change)"}`)
+          return 0
+        }
+        if (sub === "apply") return say(`Applied to the new branch ${await au.applyEntry(target)}. Nothing was pushed; review it with git log kriya/auto-${target}.`), 0
+        if (sub === "discard") return (au.discardEntry(target), say(`Discarded ${target}.`), 0)
+        if (sub === "tick") {
+          const made = await au.tick({ onEntry: (e) => say(`Ran ${e.automation}: ${e.verdict}; queue entry ${e.id} (${e.status}).`) })
+          const blocked = au.automationsBlocked()
+          if (!made.length) say(blocked ? `Nothing ran: ${blocked}.` : "Nothing was due.")
+          return 0
+        }
+        if (sub !== undefined && sub !== "queue" && sub !== "list") throw new au.AutomationError("kriya automations [list | queue | add --daily HH:MM | --weekly <day> HH:MM [--mode read|ask] [--budget <min>] [--project <dir>] <prompt> | remove <id> | show <entry> | apply <entry> | discard <entry> | tick]")
+        const { automations, refused, queue } = au.overview()
+        const blocked = au.automationsBlocked()
+        say(`Automations (${blocked ? `not running: ${blocked}` : "on"}):`)
+        if (sub !== "queue") {
+          if (!automations.length) say("  None. Add one with kriya automations add --daily 09:00 \"Review yesterday's changes\".")
+          for (const a of automations) say(`  ${a.id.padEnd(10)} ${a.schedule.padEnd(18)} ${a.mode === "read" ? "Read only" : "Ask      "} next ${a.next.slice(0, 16).replace("T", " ")}  ${a.name}`)
+          for (const r of refused) say(`  refused ${r.id}: ${r.reason}`)
+        }
+        say(`Review queue (${queue.filter((e) => e.status === "review").length} waiting):`)
+        for (const e of queue.slice(0, 20)) say(`  ${e.id.padEnd(20)} ${e.verdict.padEnd(16)} ${e.status.padEnd(16)} ${e.files.length} files  ${e.name}`)
+        return refused.length ? 1 : 0
+      } catch (error) {
+        if (!error.personOnly && !(error instanceof au.AutomationError)) throw error
+        process.stderr.write(`kriya automations: ${error.message}\n`)
+        return 1
+      }
+    }
+    case "presets": {
+      // Harness 3.0 HX4 (MODES §5): Kriya's presets, the qualified list, and `qualify <model>`
+      const { KRIYA_PRESETS, readQualified } = await import("../src/presets.js")
+      const [action, model] = args
+      if (action === "qualify") return presetsQualify(model, args.slice(2))
+      if (action !== undefined) {
+        process.stderr.write("kriya presets: use `kriya presets` or `kriya presets qualify <model>`.\n")
+        return 2
+      }
+      const qualified = readQualified()
+      console.log(`Kriya presets (${process.env.KRIYA_PRESETS === "on" ? "on" : "off; turn on with --kriya-presets"}):`)
+      for (const [id, p] of Object.entries(KRIYA_PRESETS)) console.log(`  ${id.padEnd(15)} ${p.description}`)
+      const models = Object.keys(qualified)
+      console.log(models.length ? `Qualified for Kriya Turbo: ${models.join(", ")}` : "No model qualified for Kriya Turbo yet: kriya presets qualify <model> --local-model")
+      return 0
+    }
     case "doctor":
       if (args.includes("--gates")) {
         const { doctorGates } = await import("../src/doctor.js")
         return (await doctorGates()) ? 0 : 1
+      }
+      if (args.includes("--features")) {
+        const { doctorFeatures } = await import("../src/doctor.js")
+        // HX18: only the launcher sets KRIYA_STANDALONE; here, no device (signed out) is Standalone too
+        const env = !readDevice() && process.env.KRIYA_STANDALONE === undefined ? { ...process.env, KRIYA_STANDALONE: "on" } : process.env
+        return doctorFeatures({ env }) ? 0 : 1
       }
       return (await doctor()) ? 0 : 1
     case "release": {
@@ -482,7 +912,7 @@ async function main(argv) {
           const allow = !agentShell && args.includes("--allow") && (dash === -1 || args.indexOf("--allow") < dash)
           const url = option(args, "--url")
           if (PRESETS[target] && dash === -1 && !url) addServer({ preset: target, trust: allow ? "allow" : "ask" })
-          else if (url) addServer({ id: target, transport: "http", url, trust: allow ? "allow" : "ask" })
+          else if (url) addServer({ id: target, transport: "http", url, trust: allow ? "allow" : "ask", ...(args.includes("--oauth") && process.env.KRIYA_MCP_OAUTH === "on" && { oauth: true }) })
           else if (dash !== -1 && args[dash + 1]) addServer({ id: target, transport: "stdio", ...withInterpreter(args[dash + 1], args.slice(dash + 2)), trust: allow ? "allow" : "ask" })
           else throw new ServersError("kriya mcp add playwright | <name> -- <program> [args…] | <name> --url https://…")
           // In a session the agent reads this: name its tools, or a small model drives the server by hand (2026-12-16)
@@ -501,6 +931,28 @@ async function main(argv) {
           say(status.set ? `Saved: ${name} ends in ${status.last4}. It goes only to ${server.name}.` : `Removed ${name}.`)
           return 0
         }
+        // HX15 (mcp-oauth): signing in is the person's, in their own browser; tokens never printed
+        if ((action === "login" || action === "logout" || action === "catalog") && process.env.KRIYA_MCP_OAUTH !== "on") throw new ServersError(`kriya mcp ${action} needs mcp-oauth: kriya --mcp-oauth, or KRIYA_MCP_OAUTH=on.`)
+        if (action === "login" || action === "logout") {
+          if (agentShell) throw new ServersError(`From inside a Kriya session, signing in isn't done here: ${yours}.`)
+          const server = readServers().find((x) => x.id === target)
+          if (!server?.oauth) throw new ServersError("No such OAuth server. Add one with kriya mcp add <name> --url https://… --oauth.")
+          const { signIn, signOut } = await import("../src/mcp-oauth.js")
+          if (action === "logout") {
+            signOut(server.id)
+            say(`Signed out of ${server.name}; its tokens are deleted.`)
+          } else {
+            await signIn(server, { say })
+            say(`Signed in to ${server.name}. Its tools join running sessions on their next step.`)
+          }
+          return 0
+        }
+        if (action === "catalog") {
+          const { readFileSync } = await import("node:fs")
+          const catalog = JSON.parse(readFileSync(new URL("../src/mcp-catalog.json", import.meta.url), "utf8"))
+          for (const c of catalog.servers) say(`  ${c.id.padEnd(16)} ${c.about}\n  ${"".padEnd(16)} ${c.add}`)
+          return 0
+        }
         if (action === "trust") {
           updateServer(target, { trust: args[2] })
           say(`${target}: actions ${args[2] === "allow" ? "run without asking" : "ask you first"}.`)
@@ -517,7 +969,7 @@ async function main(argv) {
           return 0
         }
         // A guessing agent (`show`, `--help`) gets the commands in one reply, not a second guess (2026-12-17)
-        const usage = "kriya mcp (list, with each server's tools) | add playwright | add <name> -- <program> [args…] | add <name> --url https://… | on|off|remove <name> | trust <name> ask|allow | key <name>"
+        const usage = "kriya mcp (list, with each server's tools) | add playwright | add <name> -- <program> [args…] | add <name> --url https://… [--oauth] | login|logout <name> | catalog | on|off|remove <name> | trust <name> ask|allow | key <name>"
         if (["help", "--help", "-h"].includes(action)) {
           say(usage)
           return 0
@@ -550,9 +1002,16 @@ async function main(argv) {
         try {
           await session.open()
           const tools = (await session.tools()).filter((t) => !s.exclude.includes(t.name))
-          say(`  ${s.id.padEnd(16)} connected · ${tools.length} tools · actions ${s.trust === "allow" ? "allowed" : "ask first"}`)
+          // HX15 health: schema size, and whether tool search would defer this server's tools on its own
+          let health = ""
+          if (process.env.KRIYA_MCP_OAUTH === "on") {
+            const { serverHealth } = await import("../src/my-mcp.js")
+            const h = serverHealth(tools, await import("../src/tool-search.js"))
+            health = ` · ${h.schemaChars} schema characters${h.deferred ? " · deferred by tool search" : ""}${s.oauth ? " · OAuth" : ""}`
+          }
+          say(`  ${s.id.padEnd(16)} connected · ${tools.length} tools · actions ${s.trust === "allow" ? "allowed" : "ask first"}${health}`)
         } catch (error) {
-          say(error?.needsKey ? `  ${s.id.padEnd(16)} waiting for its key: kriya mcp key ${s.id}` : `  ${s.id.padEnd(16)} not connected: ${String(error?.message ?? error).slice(0, 200)}`)
+          say(error?.needsKey ? `  ${s.id.padEnd(16)} ${s.oauth ? `needs you to sign in: kriya mcp login ${s.id}` : `waiting for its key: kriya mcp key ${s.id}`}` : `  ${s.id.padEnd(16)} not connected: ${String(error?.message ?? error).slice(0, 200)}`)
         } finally {
           session.close()
         }
@@ -702,8 +1161,16 @@ async function main(argv) {
       return 0
     }
     case "rules": {
+      // Rules v2 (HX13): --personal keeps a confirmed rule for every project; review lists rules unused 60 days
+      const personal = flag(args, "--personal")
       const [action, n, ...words] = args
-      if (action === "confirm") say(`Confirmed; the loop's builders now see: ${confirmRule(process.cwd(), n, words.join(" "))}`)
+      if (action === "confirm") say(`Confirmed${personal ? " for every project" : ""}; the loop's builders now see: ${confirmRule(process.cwd(), n, words.join(" "), undefined, personal ? "personal" : "project")}`)
+      else if (action === "review") {
+        const { reviewRules } = await import("../src/rules.js")
+        const old = reviewRules(process.cwd())
+        say(old.length ? "Confirmed rules unused for 60 days (nothing is deleted; kriya rules forget <n> removes one):" : "No rule is due for review.")
+        for (const r of old) say(`  (${r.scope}) ${r.text}`)
+      }
       else if (action === "dismiss") say(`Dismissed; it won't be proposed again: ${dismissRule(process.cwd(), n)}`)
       else if (action === "forget") say(`Removed: ${forgetRule(process.cwd(), n)}`)
       else if (action !== undefined) {
@@ -857,7 +1324,8 @@ async function main(argv) {
       useLoop(args)
       const standalone = flag(args, "--standalone")
       // Investigate changes nothing: with no --mode of the person's, it runs in Read only
-      const mode = parseMode(option(args, "--mode") ?? (process.env.KRIYA_WORK === "investigate" ? "read" : undefined))
+      // So do the Kriya modes that change nothing (Review, Security, Learn, Design; Harness 3.0)
+      const mode = parseMode(option(args, "--mode") ?? (process.env.KRIYA_WORK === "investigate" || readOnlyWork(process.env.KRIYA_WORK) ? "read" : undefined))
       const device = readDevice()
       if (mode === "full") process.stderr.write(`${FULL_ACCESS_WARNING}\n`)
       // The job is the first argument that isn't a flag; plan asks for a plan
@@ -870,9 +1338,17 @@ async function main(argv) {
       // everything kriya itself says goes to stderr. DSH's ACP app takes no
       // options but --help; the transport is stdio, the editor's choice
       const standalone = flag(args, "--standalone")
+      // Harness 3.0 (HX16, CONNECTIVITY §6): DSH's ACP offers no mode option and no seam to add one, so the
+      // editor names the work mode once in its launch command; every ACP session of that launch uses it
+      const named = args.includes("--work")
+      const work = named ? option(args, "--work") : undefined
+      if (named && (!work || work.startsWith("-"))) {
+        process.stderr.write("kriya acp --work needs a work mode (kriya --help lists them).\n")
+        return 1
+      }
       const help = args.length === 1 && (args[0] === "--help" || args[0] === "-h")
       if (args.length && !help) {
-        process.stderr.write(`kriya acp takes no options but --help. (--standalone runs it without a Kriya account.)\n`)
+        process.stderr.write(`kriya acp takes no options but --help and --work <mode>. (--standalone runs it without a Kriya account.)\n`)
         return 1
       }
       if (help) {
@@ -882,7 +1358,12 @@ async function main(argv) {
       // Signed out: Standalone Mode (src/launch.js says so on stderr)
       const device = readDevice()
       // The same defaults as kriya run (U10), from the editor's environment
-      useLoop([])
+      try {
+        useLoop(work === undefined ? [] : ["--work", work])
+      } catch (error) {
+        process.stderr.write(`${error.message}\n`)
+        return 1
+      }
       return runDsh("kriya-acp", [], device, undefined, { standalone })
     }
     // The Web UI: plain `kriya` and any flag (every switch in src/modes.js SWITCHES, --workforce,
@@ -952,3 +1433,65 @@ main(process.argv.slice(2)).then(
     finish(1)
   }
 )
+
+/**
+ * `kriya presets qualify <model> [--local-model [<url>]] [--confirm-cost]` (MODES §5.1): the twelve tasks
+ * through standard tools and PTC, judged by code. A local model is free; anything else is a paid model and
+ * runs only after the person confirms the forecast (no price is invented: requests are billed on their plan).
+ */
+async function presetsQualify(model, rest) {
+  const { mkdtempSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { spawn } = await import("node:child_process")
+  const { fileURLToPath } = await import("node:url")
+  const { countingProxy, paidModel, qualify, qualifyProject, QUALIFY_TASKS, writeQualified } = await import("../src/presets.js")
+  const { KNOWN_SERVERS } = await import("../src/local-model.js")
+  if (!model || model.startsWith("--")) {
+    process.stderr.write("kriya presets qualify: name the model, e.g. kriya presets qualify qwen3-coder:30b --local-model\n")
+    return 2
+  }
+  const at = rest.indexOf("--local-model")
+  const local = at >= 0
+  const url = local && rest[at + 1] && !rest[at + 1].startsWith("--") ? rest[at + 1] : undefined
+  if (paidModel(model, { local })) {
+    const forecast = `${QUALIFY_TASKS.length * 2} runs of ${model}, about ${QUALIFY_TASKS.length * 2 * 3} model requests, billed on your Kriya plan`
+    console.log(`Qualifying ${model} would cost money: ${forecast}.`)
+    // shortcut: a Kriya tier can't be chosen from this client (the server picks the start tier) and HXD-18 leaves
+    // tier qualification to the owner, so even --confirm-cost runs nothing paid; upgrade with the owner's tier step
+    console.log(rest.includes("--confirm-cost") ? "Kriya tiers are qualified by the owner, who publishes the list (HXD-18); nothing was run." : "Nothing was run. A local model qualifies for free: add --local-model.")
+    return 1
+  }
+  const dir = qualifyProject(mkdtempSync(join(tmpdir(), "kriya-qualify-")))
+  const bin = fileURLToPath(import.meta.url)
+  // Requests are counted on the wire, through a pass-through in front of the local server
+  let target = url
+  for (const server of url ? [] : KNOWN_SERVERS)
+    if (!target && (await fetch(`${server.url}/models`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false))) target = server.url
+  if (!target) {
+    process.stderr.write("kriya presets qualify: no local model server found (Ollama or LM Studio); give its address after --local-model.\n")
+    return 1
+  }
+  const runTask = (arm, task) =>
+    new Promise(async (done) => {
+      const proxy = await countingProxy(target)
+      const home = mkdtempSync(join(tmpdir(), "kriya-qualify-home-"))
+      const modelArgs = ["--standalone", "--local-model", proxy.url, "--local-model-name", model]
+      const env = { ...process.env, KRIYA_HOME: home, DSH_TOOLS_MODE: "ptc" }
+      // Standard tools: DSH's default; an empty DSH_TOOLS_MODE is not a mode and stops the tools row
+      if (arm !== "ptc") delete env.DSH_TOOLS_MODE
+      const child = spawn(process.execPath, [bin, "run", "--mode", "read", ...modelArgs, `${task.ask} Answer with the file paths.`], { cwd: dir, env })
+      let answer = ""
+      child.stdout.on("data", (d) => (answer += d))
+      child.stderr.resume()
+      child.on("exit", async () => {
+        await proxy.close()
+        done({ answer, requests: proxy.stats.requests, tools: [...proxy.stats.tools] })
+      })
+    })
+  console.log(`Qualifying ${model} for Kriya Turbo: ${QUALIFY_TASKS.length} tasks, standard tools and PTC, judged by code.`)
+  const result = await qualify({ model, runTask, dir, say: (line) => console.log(line) })
+  writeQualified(model, result)
+  console.log(`PTC ${result.ptc.right}/${QUALIFY_TASKS.length} right in ${result.ptc.requests} requests; standard ${result.standard.right}/${QUALIFY_TASKS.length} in ${result.standard.requests}.`)
+  console.log(result.qualified ? `${model} qualified: Kriya Turbo is offered for it in Standalone with --kriya-presets.` : `${model} didn't qualify: ${result.reasons.join("; ")}.`)
+  return result.qualified ? 0 : 1
+}

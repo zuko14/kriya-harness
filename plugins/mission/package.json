@@ -1,0 +1,22 @@
+{
+  "name": "@kriya-ai/harness-mission",
+  "description": "Mission Control for Kriya Harness: sessions across projects, the attention queue and new tasks under a cap",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-api-remotes"
+      ],
+      "platform": "web"
+    }
+  },
+  "license": "UNLICENSED"
+}

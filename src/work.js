@@ -6,6 +6,9 @@
 
 import { effortFor, LEVELS } from "./effort.js"
 import { leanDeny } from "./lean.js"
+import { RESERVED_COMMANDS } from "./commands.js"
+import { loadCustomModes } from "./custom-modes.js"
+import { CATALOG_NAMES, HIDE, MODE_CATALOG, MODE_GROUPS, pickWork3 } from "./mode-catalog.js"
 
 export const workModesOn = (env = process.env) => env.KRIYA_WORK_MODES === "on"
 
@@ -106,6 +109,44 @@ export const WORK_MODES = Object.freeze({
 
 export const WORK_NAMES = Object.freeze(Object.keys(WORK_MODES))
 
+// Harness 3.0 Kriya modes (HX3, src/mode-catalog.js): the nine new modes, shaped like the six above, reached
+// only with KRIYA_MODES3=on (and work modes on); off, every function below behaves exactly as in 2.6.0
+export const modes3On = (env = process.env) => workModesOn(env) && env.KRIYA_MODES3 === "on"
+// Every write, Investigate's list plus the pull-request and deploy tools it predates
+const READ_ONLY_DENY = (names) => names.filter((n) => WRITES.test(n) || /^(pr_create|deploy_)/.test(n))
+export const NEW_MODES = Object.freeze(
+  Object.fromEntries(
+    Object.entries(MODE_CATALOG).map(([name, mode]) => [
+      name,
+      Object.freeze({ ...mode, effort: () => mode.effort, deny: mode.hide === HIDE.writes ? READ_ONLY_DENY : mode.hide === HIDE.none ? () => [] : only(...mode.hide) }),
+    ]),
+  ),
+)
+// Harness 3.0 custom modes (HX5, src/custom-modes.js; KRIYA_CUSTOM_MODES=on with modes3): each session's own
+// modes, read once when its lead first asks (session start) and kept for the session, never re-read mid-turn
+export const customModesOn = (env = process.env) => modes3On(env) && env.KRIYA_CUSTOM_MODES === "on"
+const builtIn = (name) => WORK_MODES[name] ?? (Object.hasOwn(NEW_MODES, name) ? NEW_MODES[name] : undefined)
+const sessionModes = new Map()
+/** The session's custom modes and what was refused, loaded at its start; undefined when off */
+export function customModes(agent, env = process.env) {
+  const id = agent?.session?.id
+  if (!customModesOn(env) || typeof id !== "string") return undefined
+  if (!sessionModes.has(id)) {
+    sessionModes.set(id, loadCustomModes(agent.session.header?.cwd ?? process.cwd(), builtIn, { reserved: RESERVED_COMMANDS }))
+    if (sessionModes.size > 200) sessionModes.delete(sessionModes.keys().next().value)
+  }
+  return sessionModes.get(id)
+}
+/** Personal custom modes only, for the picker before a session exists: its folder (and so its project modes) isn't known yet */
+export const launchModes = (env = process.env) => (customModesOn(env) ? loadCustomModes(undefined, builtIn, { reserved: RESERVED_COMMANDS }) : undefined)
+
+/** A mode by name: the six always, the nine only with modes3, the session's own with custom-modes */
+export const modeOf = (name, env = process.env, agent) => WORK_MODES[name] ?? (modes3On(env) && Object.hasOwn(NEW_MODES, name) ? NEW_MODES[name] : agent && Object.hasOwn(customModes(agent, env)?.modes ?? {}, name) ? customModes(agent, env).modes[name] : undefined)
+/** The mode names this process offers (and, given its lead, the session's own) */
+export const workNames = (env = process.env, agent) => [...(modes3On(env) ? [...WORK_NAMES, ...CATALOG_NAMES] : WORK_NAMES), ...Object.keys((agent && customModes(agent, env)?.modes) ?? {})]
+/** Whether a mode changes nothing (kriya run then defaults to Read only) */
+export const readOnlyWork = (name, env = process.env) => modeOf(name, env)?.readOnly === true
+
 /** The tools a mode is built on; lean (a local model) hides them, except in the mode that needs them */
 export const MODE_TOOLS = Object.freeze({ swarm: ["kriya_swarm"], marathon: ["kriya_milestones"] })
 export const ALL_MODE_TOOLS = Object.freeze([...new Set(Object.values(MODE_TOOLS).flat())])
@@ -125,10 +166,12 @@ const PICKABLE = new Set(["quick", "boost", "investigate", "marathon"])
 export class WorkError extends Error {}
 
 /** `--work <mode>`: a mode name or auto; throws WorkError for anything else */
-export function parseWork(value) {
+export function parseWork(value, env = process.env) {
   if (value === undefined) return undefined
-  if (value === "auto" || WORK_NAMES.includes(value)) return value
-  throw new WorkError(`--work takes one of: auto, ${WORK_NAMES.join(", ")}.`)
+  if (value === "auto" || workNames(env).includes(value)) return value
+  // A Kriya mode named without the switch: say how to get it rather than "no such mode"
+  if (CATALOG_NAMES.includes(value)) throw new WorkError(`--work ${value} is a Kriya mode: add --modes3 (beta) to use it.`)
+  throw new WorkError(`--work takes one of: auto, ${workNames(env).join(", ")}.`)
 }
 
 const CHANGE = /\b(fix\w*|implement\w*|add\w*|build\w*|creat\w*|chang\w*|updat\w*|refactor\w*|writ\w*|make|remov\w*|delet\w*|migrat\w*|rewrit\w*|replac\w*|rename\w*|upgrad\w*|install\w*|set ?up|ship\w*|deploy\w*|convert\w*|port\w*|optimi[sz]\w*|improv\w*|speed up|debug\w*|resolv\w*|patch\w*|correct\w*)\b/i
@@ -163,10 +206,30 @@ const chosen = new WeakMap()
 const current = new WeakMap()
 
 /** The person's choice from a command: a mode name, or "auto" to let code pick again */
-export function chooseWork(agent, mode) {
+export function chooseWork(agent, mode, env = process.env) {
   if (!agent) return
   if (mode === "auto") chosen.delete(agent)
-  else if (WORK_NAMES.includes(mode)) chosen.set(agent, mode)
+  else if (workNames(env, agent).includes(mode)) chosen.set(agent, mode)
+  if (modes3On(env)) remember(agent)
+}
+
+// With modes3: each session's lead, so the mode chip (plugins/work) can show its mode by session id
+const bySession = new Map()
+function remember(agent) {
+  const id = agent?.session?.id
+  if (typeof id !== "string") return
+  bySession.delete(id)
+  bySession.set(id, agent)
+  if (bySession.size > 200) bySession.delete(bySession.keys().next().value)
+}
+
+/** The session's lead, as the mode chip knows it (custom modes are the lead's) */
+export const sessionLead = (sessionId) => bySession.get(sessionId)
+
+/** The mode chip's state for a session: the person's choice and the mode of its latest message */
+export function workState(sessionId) {
+  const agent = bySession.get(sessionId)
+  return { chosen: agent ? (chosen.get(agent) ?? "auto") : "auto", mode: agent ? current.get(agent)?.mode : undefined }
 }
 
 /** The session's chosen mode, or undefined when left to code */
@@ -180,10 +243,21 @@ export function workForMessage(agent, text, env = process.env) {
   const launch = env.KRIYA_WORK
   // A go-ahead ("ok, continue") carries on the task in hand: it keeps that task's mode unless it asks for more
   const before = agent ? current.get(agent)?.mode : undefined
-  const picked = pickWork(text)
-  const mode = chosen.get(agent) ?? (WORK_NAMES.includes(launch) ? launch : picked === "quick" && before && GO_ON.test(String(text ?? "")) ? before : picked)
+  // With modes3, the nine new modes' signals first (MODES §7); uncertain → today's rules
+  const picked = (modes3On(env) && pickWork3(text)) || pickWork(text)
+  // A custom command's mode holds for its own message only (MODES §8)
+  const once = agent ? oneMessage.get(agent) : undefined
+  if (once) oneMessage.delete(agent)
+  const mode = once ?? chosen.get(agent) ?? (workNames(env, agent).includes(launch) ? launch : picked === "quick" && before && GO_ON.test(String(text ?? "")) ? before : picked)
   if (agent) current.set(agent, { mode, request: String(text ?? "") })
+  if (modes3On(env)) remember(agent)
   return mode
+}
+
+const oneMessage = new WeakMap()
+/** The mode for the agent's next message only (a custom command's `mode:`), then back to the session's choice */
+export function nextWork(agent, mode, env = process.env) {
+  if (agent && workNames(env, agent).includes(mode)) oneMessage.set(agent, mode)
 }
 
 /** The mode the agent's current turn runs in; undefined before any message, or for builders and helpers */
@@ -196,13 +270,13 @@ export const workOf = (agent) => (agent ? current.get(agent)?.mode : undefined)
 export function workAllows(agent, engine, env = process.env) {
   if (!workModesOn(env)) return true
   const mode = workOf(agent)
-  return mode === undefined || WORK_MODES[mode].engines.includes(engine)
+  return mode === undefined || (modeOf(mode, env, agent)?.engines.includes(engine) ?? true)
 }
 
 /** The tools this turn's mode hides, from the names the agent has */
 export function workDeny(agent, names, env = process.env, where = {}) {
   const mode = workModesOn(env) ? workOf(agent) : undefined
-  return mode ? WORK_MODES[mode].deny(names, where) : []
+  return mode ? (modeOf(mode, env, agent)?.deny(names, where) ?? []) : []
 }
 
 /** The mode's effort for this turn, when the person picked none; undefined to leave it to the caller */
@@ -210,29 +284,49 @@ export function workEffort(agent, env = process.env) {
   if (!workModesOn(env)) return undefined
   const turn = agent ? current.get(agent) : undefined
   if (!turn) return undefined
-  const effort = WORK_MODES[turn.mode].effort(turn.request)
+  const effort = modeOf(turn.mode, env, agent)?.effort(turn.request)
   return LEVELS.includes(effort) ? effort : undefined
 }
 
 /** The guidance section for the agent's current mode; "" with none */
 export function workGuidance(agent, env = process.env) {
   const mode = workModesOn(env) ? workOf(agent) : undefined
-  return mode ? WORK_MODES[mode].guidance : ""
+  return mode ? (modeOf(mode, env, agent)?.guidance ?? "") : ""
 }
 
 /** The reply to `/work` and to a mode command */
-export function workSummary(agent, note = "") {
+export function workSummary(agent, note = "", env = process.env) {
   const mode = chosen.get(agent)
-  const rows = WORK_NAMES.map((name) => `/${name.padEnd(12)}${WORK_MODES[name].what}`)
+  // With modes3, grouped as the mode picker groups them (UX_SPEC §3)
+  const rows = modes3On(env)
+    ? MODE_GROUPS.flatMap(([group, names]) => [`${group}:`, ...names.map((name) => `  /${name.padEnd(12)}${modeOf(name, env).what}`)])
+    : WORK_NAMES.map((name) => `/${name.padEnd(12)}${WORK_MODES[name].what}`)
   return [
     note,
-    mode ? `Work mode: ${WORK_MODES[mode].label} (until /work auto or another mode).` : "Work mode: auto (Kriya picks per message, by code).",
+    mode ? `Work mode: ${modeOf(mode, env, agent).label} (until /work auto or another mode).` : "Work mode: auto (Kriya picks per message, by code).",
     "",
     ...rows,
+    ...Object.entries(customModes(agent, env)?.modes ?? {}).map(([id, m], i) => `${i ? "" : "Yours:\n"}  /work ${id.padEnd(6)}${m.what}`),
     `/work auto   Let Kriya pick per message again.`,
   ]
     .filter((line, i) => i > 0 || line)
     .join("\n")
+}
+
+/**
+ * The turn-end verification policy for the agent's current turn (MODES §4): the nine new modes' own,
+ * and, with verify-at-end, `required` for the five existing modes that may write. Off: undefined.
+ * @returns {{ mode: string, verify: "none" | "findings" | "required", contract: string } | undefined}
+ */
+export function workPolicy(agent, env = process.env) {
+  if (!workModesOn(env)) return undefined
+  const mode = workOf(agent)
+  if (!mode) return undefined
+  if (modes3On(env) && Object.hasOwn(NEW_MODES, mode)) return { mode, verify: NEW_MODES[mode].verify, contract: NEW_MODES[mode].contract }
+  const custom = !WORK_MODES[mode] && modeOf(mode, env, agent)
+  if (custom?.custom) return custom.verify === "none" && !custom.paths.length ? undefined : { mode, verify: custom.verify, contract: custom.contract, paths: custom.paths }
+  if (env.KRIYA_VERIFY_AT_END === "on" && WORK_MODES[mode] && !WORK_MODES[mode].readOnly) return { mode, verify: "required", contract: "none" }
+  return undefined
 }
 
 /** Tests */

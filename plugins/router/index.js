@@ -106,14 +106,17 @@ export function router(host) {
   }
 }
 
+// The session's folder (one Web UI holds sessions in several, HXF-01); the launch folder only with no session
+const cwdOf = (agent) => agent?.session?.header?.cwd ?? process.cwd()
+
 export async function apply(ctx) {
   const r = router({
     // The session's folder selects workspace skills (project and .agents ones)
-    listSkills: (agent) => ctx.skills.list({ cwd: process.cwd(), ...(agent && { scope: agent }) }),
+    listSkills: (agent) => ctx.skills.list({ cwd: cwdOf(agent), ...(agent && { scope: agent }) }),
     toolNames: (agent) => ctx.tools.schemas(agent).map((s) => s.name),
     getSkill: (name, agent) =>
       ctx.skills.get(name, {
-        cwd: process.cwd(),
+        cwd: cwdOf(agent),
         ...(agent && { scope: agent }),
       }),
   })

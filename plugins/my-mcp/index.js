@@ -1,9 +1,13 @@
+import { createUserMessage } from "@deepseek-ai/dsh-llm"
 import { createMcpToolDefinition } from "@deepseek-ai/dsh-mcp-client"
 
 import { mkdirSync, watch } from "node:fs"
 
+import { parsePromptInput, promptText, resourceTools } from "../../src/mcp-extras.js"
 import { keysHash, mayRun, offered, readServers, sessionFor, UNTRUSTED } from "../../src/my-mcp.js"
 import { kriyaHome } from "../../src/paths.js"
+import { record } from "../../src/runrecord.js"
+import { schemaChars, searchTool, shouldDefer } from "../../src/tool-search.js"
 
 // Your MCP servers, runtime half (Kriya-Tavi docs/kriya-harness/MCP_SERVERS.md):
 // every enabled server in ~/.kriya/mcp-servers.json is started and its tools
@@ -20,7 +24,12 @@ export const inject = ["tools"]
 const hub = { ctx: null, entries: new Map(), queue: Promise.resolve(),
   listed: Promise.resolve(),
   waited: null,
-  home: undefined }
+  home: undefined,
+  // Tool search (HX11, tool-search on): whether the person's tools are deferred, and tool_search's registration
+  deferring: false,
+  search: null }
+
+const searchOn = () => process.env.KRIYA_TOOL_SEARCH === "on"
 
 // TE-RUN-01: how long the first agent waits for the person's quick local servers to list their tools
 export const READY_MS = 2000
@@ -61,20 +70,23 @@ async function connect(entry, options) {
     await session.open()
     const tools = offered(entry.server, await session.tools())
     entry.tools = tools
-    for (const t of tools)
-      entry.disposers.push(
-        ctx.tools.register(
-          createMcpToolDefinition(ctx, {
-            name: t.name,
-            rawName: t.tool.name,
-            description: String(t.tool.description ?? "").slice(0, 2000),
-            inputSchema: t.tool.inputSchema ?? { type: "object" },
-            ...(t.tool.outputSchema && { outputSchema: t.tool.outputSchema }),
-            call: (args, exec) => run(entry, t.tool, args, exec),
-          })
-        )
-      )
+    entry.pending = []
+    for (const t of tools) {
+      const definition = () =>
+        createMcpToolDefinition(ctx, {
+          name: t.name,
+          rawName: t.tool.name,
+          description: String(t.tool.description ?? "").slice(0, 2000),
+          inputSchema: t.tool.inputSchema ?? { type: "object" },
+          ...(t.tool.outputSchema && { outputSchema: t.tool.outputSchema }),
+          call: (args, exec) => run(entry, t.tool, args, exec),
+        })
+      // Tool search on: placed by placeTools (registered now, or deferred to tool_search); off, as before
+      if (searchOn()) entry.pending.push({ name: t.name, description: String(t.tool.description ?? "").slice(0, 2000), inputSchema: t.tool.inputSchema ?? { type: "object" }, definition })
+      else entry.disposers.push(ctx.tools.register(definition()))
+    }
     entry.state = "connected"
+    if (searchOn()) placeTools()
   } catch (error) {
     // Waiting for the person's key isn't a fault: its own state, nothing logged
     entry.state = error?.needsKey ? "needs-key" : "failed"
@@ -82,6 +94,60 @@ async function connect(entry, options) {
     entry.session?.close()
     if (!error?.needsKey) log(`${entry.server.id}: not connected (${entry.error})`)
   }
+}
+
+/** Every connected MCP tool not registered yet (tool search's catalogue when deferring) */
+const pendingTools = () => [...hub.entries.values()].flatMap((e) => (e.pending ?? []).map((p) => ({ ...p, entry: e })))
+
+/**
+ * Tool search (HXD-13): registers the person's tools as before while they are few and small; past
+ * MAX_TOOLS or MAX_CHARS they stay out of requests and tool_search lists them. Once deferring, a
+ * session keeps deferring (tools already registered stay, so the cached prefix doesn't move twice).
+ */
+export function placeTools() {
+  const { ctx } = hub
+  if (!ctx) return
+  const pending = pendingTools()
+  const registered = [...hub.entries.values()].flatMap((e) => e.tools.filter((t) => !(e.pending ?? []).some((p) => p.name === t.name)).map((t) => ({ name: t.name, description: t.tool.description, inputSchema: t.tool.inputSchema })))
+  hub.deferring ||= shouldDefer([...registered, ...pending])
+  if (!hub.deferring) {
+    for (const p of pending) expose(p)
+    return
+  }
+  // tool_search's description lists the catalogue: registered again only when the catalogue changed
+  const names = pending.map((p) => p.name).join(",")
+  if (hub.search?.names === names) return
+  hub.search?.dispose()
+  hub.search = null
+  if (!pending.length) return
+  hub.search = { names, dispose: ctx.tools.register(searchTool({ catalog: () => pendingTools(), expose: (list, exec) => exposeNames(list, exec) })) }
+}
+
+function expose(p) {
+  p.entry.pending = p.entry.pending.filter((x) => x.name !== p.name)
+  p.entry.disposers.push(hub.ctx.tools.register(p.definition()))
+}
+
+/** tool_search found these: registered now, callable from the next request; recorded as cache:expose */
+function exposeNames(list, exec) {
+  const added = []
+  for (const p of pendingTools())
+    if (list.includes(p.name)) {
+      expose(p)
+      added.push(p.name)
+    }
+  const session = exec?.agent?.session
+  if (process.env.KRIYA_RUN_RECORD === "on" && session?.header?.cwd && typeof session.id === "string") for (const tool of added) record(session.header.cwd, session.id, "cache", { event: "expose", tool, engine: "tool-search" })
+  // The catalogue shrank: tool_search's list follows on the next placement
+  placeTools()
+  return added
+}
+
+/** What tool search is doing, for the run record and the Context tab */
+export function searchState() {
+  const pending = pendingTools()
+  const all = [...hub.entries.values()].flatMap((e) => e.tools)
+  return { on: searchOn(), deferring: hub.deferring, deferred: pending.length, tools: all.length, chars: all.reduce((n, t) => n + schemaChars({ name: t.name, description: t.tool.description, inputSchema: t.tool.inputSchema }), 0) }
 }
 
 async function run(entry, tool, args, exec) {
@@ -134,6 +200,7 @@ export function syncServers(options = {}) {
       starting.push(entry.connecting)
     }
     listed()
+    if (searchOn()) placeTools()
     await Promise.all(starting)
   })
   hub.queue.catch(() => listed())
@@ -196,15 +263,50 @@ export function apply(ctx) {
   syncServers().catch((error) => log(String(error?.message ?? error)))
   // TE-RUN-01: DSH collects an agent's tools before its first request, and agent/created is awaited
   // (serial) before that, so the first agent waits, bounded, for quick local servers' tools
-  ctx.on?.("agent/created", () => (hub.waited ??= ready()))
+  ctx.on?.("agent/created", async ({ agent } = {}) => {
+    await (hub.waited ??= ready())
+    // HXT-SIL-tool-search: deferring is an engine event; on but below the limits, a skip with why
+    const session = agent?.session
+    if (!searchOn() || process.env.KRIYA_RUN_RECORD !== "on" || !session?.header?.cwd || typeof session.id !== "string") return
+    const s = searchState()
+    record(session.header.cwd, session.id, s.deferring ? "engine" : "skip", { engine: "tool-search", ...(s.deferring ? { deferred: s.deferred } : { reason: `below the limits (${s.tools} tools, ${s.chars} characters)` }) })
+  })
   // A server added outside the page (`kriya mcp add` in a terminal, or by the agent's shell with the
   // person's approval) joins this session without a restart: its tools arrive on a later step
   ctx.effect?.(() => watchServers(), "kriya-my-mcp: watch")
+  // HX15 (mcp-oauth): resources (read only, untrusted) and the person's /mcp-prompt on Kriya's own sessions
+  if (process.env.KRIYA_MCP_OAUTH === "on") {
+    const sessions = () => [...hub.entries.values()].filter((e) => e.state === "connected" && typeof e.session?.rpc === "function").map((e) => ({ id: e.server.id, name: e.server.name, rpc: e.session.rpc }))
+    for (const tool of resourceTools({ sessions })) ctx.tools.register(tool)
+    ctx.inject?.(["commands"], (c) =>
+      c.commands.register({
+        name: "mcp-prompt",
+        description: "Send a prompt from one of your MCP servers: /mcp-prompt <server> <prompt> [name=value …]",
+        input: { hint: "<server> <prompt>" },
+        handler: (invocation) => mcpPromptHandler(invocation, sessions, log),
+      }),
+    )
+  }
   ctx.effect?.(() => () => {
     for (const entry of hub.entries.values()) stop(entry)
     hub.entries.clear()
+    hub.search?.dispose()
+    hub.search = null
+    hub.deferring = false
     if (hub.ctx === ctx) hub.ctx = null
   })
+}
+
+/** /mcp-prompt: fetches the prompt, then sends it as the person's message (marked untrusted) */
+export function mcpPromptHandler({ agent, rawInput = "" }, sessions, log = () => {}) {
+  const input = parsePromptInput(rawInput)
+  if (!input) return { kind: "error", text: "Usage: /mcp-prompt <server> <prompt> [name=value …]" }
+  const s = sessions().find((x) => x.id === input.server)
+  if (!s) return { kind: "error", text: `No connected MCP server "${input.server.slice(0, 40)}".` }
+  s.rpc("prompts/get", { name: input.prompt, arguments: input.args })
+    .then((result) => agent.followup(createUserMessage({ content: [{ type: "text", text: promptText(result, input) }], source: { kind: "user" } })))
+    .catch((error) => log(`${input.server}: prompt ${input.prompt} failed (${String(error?.message ?? error).slice(0, 200)})`))
+  return { kind: "success", text: `Fetching "${input.prompt}" from ${input.server}; it is sent when it arrives.` }
 }
 
 /** Tests: the hub, and one call by server and tool name through the same path a registered tool takes. */

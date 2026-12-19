@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { gzipSync } from "node:zlib"
 
 import { BASE_PATH } from "./api.js"
+import { GovernorRefusal, stripRole } from "./governor.js"
 import { localQueue, repairingStream, withThinking } from "./local-stream.js"
 
 // The local relay between DSH and the Kriya gateway (2026-11-04, owner
@@ -175,7 +176,7 @@ function counting(onEnd) {
  * @param {{ target: string, encode: boolean, spend?: { refusal: () => string | null } | null, checkSupport?: () => Promise<boolean>, fetchImpl?: typeof fetch, log?: (text: string) => void, now?: () => number, retryMs?: number }} options
  * @returns {Promise<{ url: string, close: () => Promise<void>, encoding: () => boolean }>} url stands in for device.url inside DSH
  */
-export async function startGatewayProxy({ target = null, offline = null, encode, checkSupport, aliases = {}, local = null, routes = null, onUsage = () => {}, spend = null, fetchImpl = fetch, log = () => {}, now = Date.now, retryMs = RETRY_MS, outageMs = OUTAGE_MS, outageWaitMs = OUTAGE_WAIT_MS }) {
+export async function startGatewayProxy({ target = null, offline = null, encode, checkSupport, aliases = {}, local = null, routes = null, onUsage = () => {}, spend = null, governor = null, fetchImpl = fetch, log = () => {}, now = Date.now, retryMs = RETRY_MS, outageMs = OUTAGE_MS, outageWaitMs = OUTAGE_WAIT_MS }) {
   // Standalone Mode: no Kriya behind the relay; only routed models answer, anything else gets `offline`
   const origin = target ? new URL(target).origin : null
   if (!origin && !offline) throw new Error("The relay needs a Kriya address, or an offline answer")
@@ -208,8 +209,36 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
     }
     const error = (status, message) => reply(status, JSON.stringify({ error: { message } }))
     try {
+      // Harness 3.0 governor (HX9, src/governor.js): `/p/<role>` names who asks; it is taken off here, so what
+      // is forwarded is exactly what the relay forwards for the same request without it. No governor: no change
+      let role = "main"
+      if (governor) {
+        const tag = stripRole(req.url ?? "/")
+        if (tag.tagged) {
+          role = tag.role
+          req.url = tag.url
+        }
+      }
       const path = new URL(req.url ?? "/", "http://relay").pathname
       if (path !== BASE_PATH && !path.startsWith(`${BASE_PATH}/`)) return error(404, "Not a Kriya Harness route.")
+      const modelCall = Boolean(governor) && req.method === "POST" && path.endsWith("/chat/completions")
+      /** Waits for the governor's slot (released when the answer closes); fails open, recorded as governor:bypassed */
+      const admit = async (server) => {
+        if (!modelCall) return true
+        try {
+          const release = await governor.acquire({ role, local: server })
+          if (res.destroyed) release()
+          else res.on("close", release)
+        } catch (e) {
+          if (e instanceof GovernorRefusal) {
+            reply(402, JSON.stringify({ error: { message: e.message, type: e.code, code: e.code } }))
+            return false
+          }
+          governor.bypassed?.()
+          log(`relay: governor:bypassed (${e?.message ?? "error"})`)
+        }
+        return true
+      }
       const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readAll(req)
       if (body === null) return error(413, "This request is larger than Kriya Harness sends (64 MB).")
       const headers = {}
@@ -273,6 +302,7 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
           answer.headers.forEach((value, name) => {
             if (!DROP_RESPONSE.has(name)) out[name] = value
           })
+          if (modelCall) governor.observe(answer.status)
           res.writeHead(answer.status, out)
           if (!answer.body) return res.end()
           // Counts only, from the answer's own usage figures: never its text
@@ -281,6 +311,7 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
           const counted = answer.ok ? repaired.pipeThrough(counting((u) => onUsage({ provider: route.provider, model: route.model, requests: 1, inputTokens: u?.inputTokens ?? 0, outputTokens: u?.outputTokens ?? 0, ...(u?.reportedCostMicroUsd !== undefined && { reportedCostMicroUsd: u.reportedCostMicroUsd }) }))) : answer.body
           return await pipeline(Readable.fromWeb(counted), res)
         }
+        if (!(await admit(local ? routed.route.url : null))) return
         return await (local ? localTurns.run(answerRouted) : answerRouted())
       }
       // A 400 is shown and not retried (DSH retries 5xx), so the person reads what to do at once
@@ -327,6 +358,7 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
         if (answer.status !== 403 || !/text\/html/i.test(type)) return null
         return firewallBlock(answer.status, type, await answer.text().catch(() => "")) ?? null
       }
+      if (!(await admit(null))) return
       let encoded = encodable && support.on
       let answer = await send(encoded)
       let block = await blockOf(answer)
@@ -348,6 +380,7 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
       answer.headers.forEach((value, name) => {
         if (!DROP_RESPONSE.has(name)) out[name] = value
       })
+      if (modelCall) governor.observe(answer.status)
       res.writeHead(answer.status, out)
       if (!answer.body) return res.end()
       await pipeline(Readable.fromWeb(answer.body), res)

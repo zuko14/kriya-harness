@@ -1,0 +1,85 @@
+{
+  "about": "Held-out check for PT-SKL-01: 20 requests written after the skill-router tuning and never used for it.",
+  "items": [
+    [
+      "The checkout throws a null pointer error, fix it",
+      "kriya-debug"
+    ],
+    [
+      "Fix the failing date tests",
+      "kriya-debug"
+    ],
+    [
+      "Add unit tests for the auth helpers",
+      "kriya-tdd"
+    ],
+    [
+      "Write a test for the overflow case first",
+      "kriya-tdd"
+    ],
+    [
+      "Review the changes on this branch",
+      "kriya-review"
+    ],
+    [
+      "Is the session cookie handled securely?",
+      "kriya-security"
+    ],
+    [
+      "Check the upload endpoint for path traversal and injection",
+      "kriya-security"
+    ],
+    [
+      "Push this branch and open a pull request",
+      "kriya-git"
+    ],
+    [
+      "Add a migration that drops the legacy column with a rollback",
+      "kriya-migrate"
+    ],
+    [
+      "Plan the steps for splitting the monolith",
+      "kriya-plan"
+    ],
+    [
+      "Research the best way to do full-text search in Postgres, with sources",
+      "kriya-research"
+    ],
+    [
+      "Test the new page in the browser on localhost",
+      "kriya-browser-test"
+    ],
+    [
+      "The page layout looks wrong at 360px, polish it",
+      "kriya-visual"
+    ],
+    [
+      "Before we build the reminders feature, let's shape the idea",
+      "kriya-brainstorm"
+    ],
+    [
+      "Make sure it works before we wrap up",
+      "kriya-verify"
+    ],
+    [
+      "Implement the option with the least new code",
+      "kriya-lean"
+    ],
+    [
+      "What does this repo do?",
+      null
+    ],
+    [
+      "Good morning",
+      null
+    ],
+    [
+      "How many files are in src?",
+      null
+    ],
+    [
+      "Print the current version",
+      null
+    ]
+  ]
+}

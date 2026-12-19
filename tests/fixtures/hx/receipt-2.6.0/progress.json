@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "root": "/tmp/kriya-hx-rcp-fixture",
+  "sessionId": "hx-s1",
+  "runs": [
+    {
+      "at": "2026-12-10T10:00:00.000Z",
+      "step": "1 Parser",
+      "command": "npm test",
+      "status": "fail",
+      "exitCode": 1,
+      "timedOut": false,
+      "durationMs": 800,
+      "tree": "aaaa",
+      "kind": "assertion"
+    },
+    {
+      "at": "2026-12-10T10:04:00.000Z",
+      "step": "1 Parser",
+      "command": "npm test",
+      "status": "pass",
+      "exitCode": 0,
+      "timedOut": false,
+      "durationMs": 700,
+      "tree": "bbbb"
+    }
+  ],
+  "earlier": [],
+  "plan": {
+    "goal": "Add a date parser",
+    "steps": [
+      {
+        "title": "Parser",
+        "doneWhen": "tests pass",
+        "files": []
+      }
+    ],
+    "at": "2026-12-18T06:19:38.819Z"
+  }
+}

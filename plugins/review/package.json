@@ -1,0 +1,22 @@
+{
+  "name": "@kriya-ai/harness-review",
+  "description": "The GitHub review loop for Kriya Harness: a pull request's review comments, Address sessions and reply drafts the person posts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-api-remotes"
+      ],
+      "platform": "web"
+    }
+  },
+  "license": "UNLICENSED"
+}

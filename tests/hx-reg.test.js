@@ -1,0 +1,115 @@
+import assert from "node:assert/strict"
+import { readdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+import { test } from "node:test"
+import { fileURLToPath } from "node:url"
+
+import { planTiers } from "../src/launch.js"
+import { applyWorkforce, HARNESS3_SWITCHES, STANDALONE_SWITCHES, switchEnv, SWITCHES, WORKFORCE_SWITCHES } from "../src/modes.js"
+import { startFakeKriya } from "./fake-kriya.js"
+import { SESSIONS, snapshot } from "./fixtures/hx/sessions.js"
+
+// Harness 3.0 regression core (TEST_STRATEGY §1, HXT-REG-01/02/04/05): with every 3.0
+// switch off, 3.0 is invisible. The fixtures were recorded on 2.6.0 at HX0 and are
+// never re-recorded by a 3.0 phase: a difference here is a regression, not a refresh.
+
+const ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..")
+const HX = join(ROOT, "tests", "fixtures", "hx")
+const json = (path) => JSON.parse(readFileSync(path, "utf8"))
+
+/** A dump's plugin rows, comment lines (group headers name their patchers) left out */
+const rows = (yml) =>
+  yml
+    .split(/^(?=- id: )/m)
+    .map((row) =>
+      row
+        .split("\n")
+        .filter((line) => line && !line.startsWith("#"))
+        .join("\n"),
+    )
+    .filter(Boolean)
+
+// The one 2.6.0 value 3.0 may change (CHANGE_IMPACT §3, bundle row; HX4, owner decision HXD-03): the preset
+// registry's default, as an expression that still names DSH's `standard` with kriya-presets off
+const ALLOWED = [["    default: standard", "    default: !!js 'process.env.KRIYA_PRESETS === ''on'' ? ''kriya-standard'' : ''standard'''"]]
+// The dump folds a long `disabled` expression over lines (`!!js >-`); read it as the one line it is
+const unfold = (row) => row.replace(/disabled: !!js >-\n((?:[ ]{4,}.*(?:\n|$))+)/, (_, body) => `disabled: !!js ${body.split("\n").map((l) => l.trim()).filter(Boolean).join(" ")}\n`)
+const allowed = (row) => ALLOWED.reduce((r, [before, after]) => r.replace(after, before), row)
+
+test("HXT-REG-01: every profile keeps 2.6.0's composed config; new rows only, each disabled", () => {
+  for (const file of readdirSync(join(HX, "dumps-2.6.0"))) {
+    const before = rows(readFileSync(join(HX, "dumps-2.6.0", file), "utf8"))
+    const after = rows(readFileSync(join(ROOT, "expected", file), "utf8")).map(allowed)
+    let at = 0
+    for (const row of after) {
+      if (row === before[at]) at++
+      // Off under the default environment: disabled outright or by a Kriya switch that defaults off
+      // (Wave E: a row several default-off switches share joins them with &&: still off unless one is on)
+      else assert.match(unfold(row), /^\s+disabled: (?:true|!!js process\.env\.KRIYA_[A-Z0-9_]+ !== 'on'(?: && process\.env\.KRIYA_[A-Z0-9_]+ !== 'on')*)$/m, `${file}: a new row must be disabled by default:\n${row}`)
+    }
+    assert.equal(at, before.length, `${file}: 2.6.0 row changed or removed:\n${before[at]}`)
+  }
+})
+
+// The real pinned DSH with a scripted model; not part of the Windows job (tmp folders, symlinks)
+for (const name of Object.keys(SESSIONS)) {
+  test(`HXT-REG-02: ${name}: the first two agent requests equal 2.6.0's`, { timeout: 240000 }, async () => {
+    assert.deepEqual(await snapshot(name), json(join(HX, "snapshots", `${name}.json`)))
+  })
+}
+
+// 2.6.0's environment, plus each 3.0 switch's variable set to "off" (and nothing else new)
+const H3 = SWITCHES.filter(([flag]) => HARNESS3_SWITCHES.includes(flag)).map(([, variable]) => variable)
+const envOf = (list, advertised) => {
+  const env = {}
+  switchEnv([], env, {})
+  applyWorkforce(env, advertised, list)
+  for (const variable of H3) {
+    assert.equal(env[variable], "off", variable)
+    delete env[variable]
+  }
+  return env
+}
+
+test("HXT-REG-04/05: signed-in workforce list keeps no 3.0 switch; Standalone turns all 3.0 switches on (HXD-15, 2026-12-19)", () => {
+  for (const flag of HARNESS3_SWITCHES) {
+    assert.ok(!WORKFORCE_SWITCHES.includes(flag), `workforce must not include ${flag}`)
+    assert.ok(STANDALONE_SWITCHES.includes(flag), `standalone must include ${flag}`)
+  }
+  const byDefaultOff = new Set(SWITCHES.filter(([flag, , byDefault]) => HARNESS3_SWITCHES.includes(flag) && !byDefault).map(([flag]) => flag))
+  assert.equal(byDefaultOff.size, HARNESS3_SWITCHES.length, "every 3.0 switch stays default false in SWITCHES")
+})
+
+test("HXT-REG-04: Standalone defaults equal 2.6.0's plus every Harness 3.0 switch (HXD-15, 2026-12-19)", () => {
+  const env = {}
+  switchEnv([], env, {})
+  applyWorkforce(env, true, STANDALONE_SWITCHES)
+  for (const variable of H3) {
+    assert.equal(env[variable], "on", variable)
+    delete env[variable]
+  }
+  assert.deepEqual(env, json(join(HX, "switches-2.6.0.json")).standalone)
+  // Every 3.0 switch still yields to the person's explicit --no-<name>
+  const declined = {}
+  switchEnv(["--no-hooks", "--no-automations", "--no-activity-ui"], declined, {})
+  applyWorkforce(declined, true, STANDALONE_SWITCHES)
+  assert.equal(declined.KRIYA_HOOKS, "off")
+  assert.equal(declined.KRIYA_AUTOMATIONS, "off")
+  assert.equal(declined.KRIYA_ACTIVITY_UI, "off")
+})
+
+test("HXT-REG-05: signed-in defaults are 2.6.0's; GET /models without v3 turns nothing new on", async (t) => {
+  const recorded = json(join(HX, "switches-2.6.0.json"))
+  assert.deepEqual(envOf(WORKFORCE_SWITCHES, false), recorded.signedIn)
+  assert.deepEqual(envOf(WORKFORCE_SWITCHES, true), recorded.workforce)
+
+  const fake = await startFakeKriya({})
+  t.after(() => fake.close())
+  fake.state.tokens.add("hx")
+  // HXT-SRV-01 (client side): the fake gateway still answers what 2.6.0 recorded
+  const answer = await (await fetch(`${fake.url}/api/harness/v1/models`, { headers: { authorization: "Bearer hx", "x-kriya-harness": "2.6.0" } })).json()
+  assert.deepEqual(answer, json(join(HX, "fake-models-2.6.0.json")))
+  const tiers = await planTiers({ url: fake.url, token: "hx" })
+  assert.equal(tiers.workforce, undefined)
+  assert.equal("v3" in tiers, false)
+})

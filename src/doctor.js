@@ -191,6 +191,8 @@ export async function gateSelfTests() {
   return tests.map(([name, clean, mutant]) => ({ name, ok: clean && mutant, clean, mutant }))
 }
 
+export { doctorFeatures } from "./features.js"
+
 /** `kriya doctor --gates`: the matrix and the self-tests; false if a self-test fails. */
 export async function doctorGates(io = {}) {
   const say = io.say ?? ((line) => process.stdout.write(`${line}\n`))

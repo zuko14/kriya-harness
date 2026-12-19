@@ -184,7 +184,74 @@ export const SWITCHES = [
   // Work modes (src/work.js, Kriya-Tavi docs/kriya-harness/WORK_MODES.md): Quick, Boost, Investigate,
   // Marathon, Swarm and Lean, chosen with /boost… or --work, else by code per message; needs the loop. Opt-in
   ["work-modes", "KRIYA_WORK_MODES", false],
+  // Harness 3.0 (Kriya-Tavi docs/kriya-harness/upgrade_3.0/ARCHITECTURE.md §4): every switch
+  // off by default and in no default list until the owner decides per switch (HXD-15)
+  // Run record v3 (HX2, src/runrecord.js, plugins/features): what happened, in ~/.kriya/runs
+  ["run-record", "KRIYA_RUN_RECORD", false],
+  // Kriya modes (HX3, src/mode-catalog.js, MODES §3): Design, Review, Test, Refactor, Migrate, Frontend,
+  // Ship, Security and Learn beside the six work modes, each with turn-end verification; needs work-modes
+  ["modes3", "KRIYA_MODES3", false],
+  // Turn-end verification for the six existing work modes too (HX3, HXD-05): only after KriyaBench v3
+  ["verify-at-end", "KRIYA_VERIFY_AT_END", false],
+  // Kriya presets (HX4, src/presets.js, MODES §5): Kriya Standard (the default) and Kriya Turbo for qualified models
+  ["kriya-presets", "KRIYA_PRESETS", false],
+  // Custom modes (HX5, src/custom-modes.js, MODES §6): the person's .kriya/modes/*.md, narrow-only; needs modes3
+  ["custom-modes", "KRIYA_CUSTOM_MODES", false],
+  // Custom slash commands (HX5, src/commands.js, MODES §8): .kriya/commands/*.md prompt templates
+  ["commands", "KRIYA_COMMANDS", false],
+  // Side questions (HX6, src/side.js, plugins/side, AGENTS §1–2): /btw and the Side tab, a forked zero-tool child
+  ["side", "KRIYA_SIDE", false],
+  // Named subagents (HX7, src/agents.js, plugins/agents, AGENTS §3): kriya_agent, @agent and the Agents panel
+  ["agents", "KRIYA_AGENTS", false],
+  // Best-of-N (HX8, src/best-of-n.js, AGENTS §4): a step's last attempts as candidates in worktrees, chosen by code; needs the loop
+  ["best-of-n", "KRIYA_BEST_OF_N", false],
+  // Swarm v2 (HX8, src/swarm.js, AGENTS §5): part dependencies, one retry, untracked inputs; needs work-modes
+  ["swarm2", "KRIYA_SWARM2", false],
+  // The governor (HX9, src/governor.js, AGENTS §6.1): one request pace for the host, its children and Swarm parts
+  ["governor", "KRIYA_GOVERNOR", false],
+  // Mission Control (HX9, src/mission.js, plugins/mission, AGENTS §6): sessions across projects; needs the governor
+  ["mission", "KRIYA_MISSION", false],
+  // Wave D (HX11, HX12; PERFORMANCE_ENGINE §3–§7). The context engine (plugins/loop, plugins/context): cache
+  // meter and break list, digest at compaction, read de-dup, test-output shaping, repo map; needs the loop
+  ["context-engine", "KRIYA_CONTEXT_ENGINE", false],
+  // Tool search (src/tool-search.js, HXD-13): the person's MCP tools past 15 or 8,000 characters behind tool_search; needs my-mcp
+  ["tool-search", "KRIYA_TOOL_SEARCH", false],
+  // Tool repair (src/tool-repair.js): a failed call's valid form, derived by code; needs the loop
+  ["tool-repair", "KRIYA_TOOL_REPAIR", false],
+  // Routing per step (src/route-policy.js, HXD-14): static levels, adaptive within the offered ones; needs the orchestra
+  ["route-policy", "KRIYA_ROUTE_POLICY", false],
+  // Diagnostics after edits (src/diagnostics.js, HX12): the person-confirmed project checkers; needs the loop
+  ["diagnostics", "KRIYA_DIAGNOSTICS", false],
+  // Wave E (HX10, HX13–HX15). Automations (src/automations.js, plugins/automations, HXD-09): scheduled runs in
+  // Read only or Ask, in worktrees, ending in a review queue; signed in, also the owner's harness.v3Automations
+  ["automations", "KRIYA_AUTOMATIONS", false],
+  // Local memory in Standalone (src/memory-local.js, HXD-11): the two memory tools on ~/.kriya/memory, the person confirms
+  ["local-memory", "KRIYA_LOCAL_MEMORY", false],
+  // Session recall (src/recall.js, HXD-24): DSH's session-search tools on this folder's earlier sessions
+  ["recall", "KRIYA_RECALL", false],
+  // Skill drafts (src/skill-drafts.js): verified runs proposed as SKILL.md drafts the person approves
+  ["skill-drafts", "KRIYA_SKILL_DRAFTS", false],
+  // Learned rules v2 (src/rules.js): rules from verified fixes, project or personal scope, ≤ 12 in a prompt, 60-day review
+  ["rules2", "KRIYA_RULES2", false],
+  // Hooks (src/hooks.js, plugins/hooks, HXD-12): the person's commands at lifecycle events, only while trusted by hash
+  ["hooks", "KRIYA_HOOKS", false],
+  // Claude Code compatibility (src/plugins-compat.js): kriya plugins, and which instructions file was used
+  ["cc-compat", "KRIYA_CC_COMPAT", false],
+  // MCP v2 (src/my-mcp.js, plugins/my-mcp): OAuth for the person's remote servers, resources and /mcp-prompt; needs my-mcp
+  ["mcp-oauth", "KRIYA_MCP_OAUTH", false],
+  // The GitHub review loop (plugins/repo pr_comments, plugins/review): PR review comments as untrusted data, the
+  // Review page, Address sessions and reply drafts the person posts themself; needs repo-tools
+  ["review-loop", "KRIYA_REVIEW_LOOP", false],
+  // Wave F (HX16, UX_SPEC §3–§12). The 3.0 interface consolidation (plugins/ux, plugins/changes): the steer
+  // label on DSH's own busy-Enter (HXS-2), the Plan and Findings tabs, Rewind and diff comments, the Kriya features page
+  ["steer", "KRIYA_STEER", false],
+  // Live step checklist and collapsible activity bar (plugins/activity-ui, src/activity-ui.js): proof-backed
+  // plan checklist + single collapsed live activity drawer in conversation.input.dock; off by default
+  ["activity-ui", "KRIYA_ACTIVITY_UI", false],
 ]
+
+/** The Harness 3.0 switches (`--harness3` turns on the ones the person didn't set); in neither default list */
+export const HARNESS3_SWITCHES = Object.freeze(["run-record", "modes3", "verify-at-end", "kriya-presets", "custom-modes", "commands", "side", "agents", "best-of-n", "swarm2", "governor", "mission", "context-engine", "tool-search", "tool-repair", "route-policy", "diagnostics", "automations", "local-memory", "recall", "skill-drafts", "rules2", "hooks", "cc-compat", "mcp-oauth", "review-loop", "steer", "activity-ui"])
 
 /** The engines the work modes decide per session (src/work.js engines), on with them unless the person set one */
 export const WORK_ENGINES = Object.freeze(["critic", "milestones", "effort", "auto-continue"])
@@ -209,8 +276,12 @@ export function editDefault(env = process.env, platform = `${process.platform}-$
   return true
 }
 
-/** Switches the person may turn on or off from the Developer tab, kept per computer in ~/.kriya/switches.json */
-export const SAVED_SWITCHES = Object.freeze(["repo-tools", "provider-tools"])
+/**
+ * Switches the person may turn on or off (the Developer tab: the first two; the Kriya features page: the
+ * 3.0 ones the owner marked person-controlled, HXD-20, 2026-12-19), kept per computer in ~/.kriya/switches.json.
+ * Never automations, hooks or route-policy: those stay a flag or variable the person sets each start.
+ */
+export const SAVED_SWITCHES = Object.freeze(["repo-tools", "provider-tools", "side", "agents", "commands", "diagnostics", "context-engine", "tool-search", "local-memory", "recall"])
 
 const savedFile = () => join(process.env.KRIYA_HOME || join(homedir(), ".kriya"), "switches.json")
 
@@ -279,8 +350,11 @@ export const WORKFORCE_SWITCHES = Object.freeze(["cartridges", "orchestra", "gat
  */
 // Tiered tests and auto-continue too (owner, 2026-12-05: "everything we built on by default" in
 // Standalone): the plan's last step still runs the full check; continues stay capped (3 a session)
-// and stop at KRIYA_DAILY_CAP_USD
-export const STANDALONE_SWITCHES = Object.freeze([...WORKFORCE_SWITCHES.filter((flag) => flag !== "mcp"), "loop-v2", "anchor", "repo-tools", "provider-tools", "deploy", "tiered-tests", "auto-continue", "auto-check", "effort", "work-modes"])
+// and stop at KRIYA_DAILY_CAP_USD.
+// Harness 3.0 + activity-ui (HXD-15, owner, 2026-12-19: turn on everything built end to end in
+// Standalone Mode); SWITCHES defaults, WORKFORCE_SWITCHES, SAVED_SWITCHES and bundle rows stay off
+// until chosen, and every switch still yields to --no-<name> or KRIYA_<NAME>=off.
+export const STANDALONE_SWITCHES = Object.freeze([...WORKFORCE_SWITCHES.filter((flag) => flag !== "mcp"), "loop-v2", "anchor", "repo-tools", "provider-tools", "deploy", "tiered-tests", "auto-continue", "auto-check", "effort", "work-modes", ...HARNESS3_SWITCHES])
 
 /**
  * Turns on the owner's Harness 2.0 switches the person didn't set, when Kriya

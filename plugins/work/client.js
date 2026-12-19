@@ -1,0 +1,172 @@
+// The mode chip, browser half (Harness 3.0 HX3, UX_SPEC §3): a compact control at the left of the
+// composer showing the session's work mode, opening a picker grouped Do / Make / Check / Ship (then
+// Yours, then Auto). Picking runs the mode's own slash command through DSH's command registry, so the
+// chip and typing /review do the same thing. It reads only this plugin's route (index.js), which
+// exists only with modes3 on: without it the chip draws nothing. No DSH file is edited (HD-02).
+window.__ModuleLoader__.load({
+  id: "@kriya-ai/harness-work",
+  factory: (require) => {
+    const React = require("react")
+    const { useCallback, useEffect, useRef, useState } = React
+    const h = React.createElement
+
+    const PLUGIN = "@kriya-ai/harness-work"
+    const API = "api/kriya.work"
+    const REFRESH_MS = 3000
+
+    const CSS = `
+.kh-wm { position: relative; display: inline-flex; }
+.kh-wm-chip { min-height: 32px; min-width: 44px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.kh-wm-chip::before { content: ""; position: absolute; inset: -6px 0; }
+.kh-wm-chip:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.kh-wm-chip:focus-visible, .kh-wm-row:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: -2px; }
+.kh-wm-chip b { color: var(--dsw-alias-label-primary); font-weight: 600; }
+.kh-wm-chip.on { border-color: var(--dsw-alias-link); }
+.kh-wm-pop { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 50; width: min(360px, calc(100vw - 24px)); max-height: min(50vh, 560px); overflow: auto; padding: 6px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-l1, var(--dsw-alias-bg-primary, Canvas)); color: var(--dsw-alias-label-primary); box-shadow: 0 8px 28px rgba(0,0,0,.18); }
+.kh-wm-group { margin: 8px 8px 2px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--dsw-alias-label-tertiary); }
+.kh-wm-row { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; min-height: 44px; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.kh-wm-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.kh-wm-row[aria-checked="true"] { background: var(--dsw-alias-interactive-bg-hover); }
+.kh-wm-row[aria-checked="true"] .kh-wm-name::after { content: " ✓"; color: var(--dsw-alias-link); }
+.kh-wm-name { font-size: 13px; font-weight: 600; }
+.kh-wm-what { font-size: 12px; line-height: 1.4; color: var(--dsw-alias-label-secondary); }
+.kh-wm-guar { font-size: 11px; line-height: 1.4; color: var(--dsw-alias-label-tertiary); }
+.kh-wm-err { margin: 6px 10px; font-size: 12px; color: var(--dsw-alias-state-error-primary); }
+@media (max-width: 480px) { .kh-wm-pop { position: fixed; left: 12px; right: 12px; bottom: 84px; width: auto; } }
+`
+
+    function installStyles() {
+      const tag = document.createElement("style")
+      tag.dataset.plugin = PLUGIN
+      tag.textContent = CSS
+      document.head.appendChild(tag)
+      return () => tag.remove()
+    }
+
+    // Set once /api/kriya.work answers 404 (route absent because modes3 is off) so polling stops
+    // for this page load without masking transient 5xx/network errors.
+    let routeMissing = false
+
+    function ModeChip({ sessionId, pick }) {
+      const [state, setState] = useState(null)
+      const [open, setOpen] = useState(false)
+      const [error, setError] = useState(null)
+      const box = useRef(null)
+      const mounted = useRef(true)
+      const timerRef = useRef(null)
+      const stopPolling = useCallback(() => {
+        if (timerRef.current !== null) {
+          clearInterval(timerRef.current)
+          timerRef.current = null
+        }
+      }, [])
+      const load = useCallback(async () => {
+        if (!sessionId || routeMissing) {
+          if (routeMissing) stopPolling()
+          if (mounted.current) setState(null)
+          return
+        }
+        try {
+          const response = await fetch(`${API}?${new URLSearchParams({ session: sessionId })}`, { credentials: "same-origin" })
+          if (response.status === 404) {
+            // No route: modes3 is off on this host, stop polling and draw nothing
+            routeMissing = true
+            stopPolling()
+            if (mounted.current) setState(null)
+            return
+          }
+          if (mounted.current) setState(response.ok ? await response.json() : null)
+        } catch {
+          if (mounted.current) setState(null)
+        }
+      }, [sessionId, stopPolling])
+      useEffect(() => {
+        mounted.current = true
+        if (!sessionId || routeMissing) {
+          setState(null)
+          return () => {
+            mounted.current = false
+          }
+        }
+        load()
+        timerRef.current = setInterval(load, REFRESH_MS)
+        return () => {
+          mounted.current = false
+          stopPolling()
+        }
+      }, [sessionId, load, stopPolling])
+      useEffect(() => {
+        if (!open) return
+        const away = (e) => box.current && !box.current.contains(e.target) && setOpen(false)
+        const esc = (e) => e.key === "Escape" && setOpen(false)
+        document.addEventListener("pointerdown", away)
+        document.addEventListener("keydown", esc)
+        return () => {
+          document.removeEventListener("pointerdown", away)
+          document.removeEventListener("keydown", esc)
+        }
+      }, [open])
+      if (!sessionId || !state?.groups) return null
+      const modes = state.groups.flatMap((g) => g.modes)
+      const label = (id) => modes.find((m) => m.id === id)?.label ?? id
+      const shown = state.chosen !== "auto" ? label(state.chosen) : state.mode ? `Auto · ${label(state.mode)}` : "Auto"
+      const choose = async (id) => {
+        setError(null)
+        // /work takes every mode, a custom one too (it has no command of its own)
+        const failure = await pick(`/work ${id}`)
+        if (failure) setError(failure)
+        else setOpen(false)
+        load()
+      }
+      const row = (m, checked) =>
+        h(
+          "button",
+          { key: m.id, type: "button", role: "menuitemradio", "aria-checked": checked, className: "kh-wm-row", onClick: () => choose(m.id) },
+          h("span", { className: "kh-wm-name" }, m.label),
+          h("span", { className: "kh-wm-what" }, m.what),
+          m.guarantee ? h("span", { className: "kh-wm-guar" }, m.guarantee) : null,
+        )
+      return h(
+        "span",
+        { className: "kh-wm", ref: box },
+        h("button", { type: "button", className: `kh-wm-chip${state.chosen !== "auto" ? " on" : ""}`, "aria-haspopup": "menu", "aria-expanded": open, "aria-label": `Work mode: ${shown}. Change mode`, onClick: () => setOpen((o) => !o) }, "Mode ", h("b", null, shown)),
+        open &&
+          h(
+            "div",
+            { className: "kh-wm-pop", role: "menu", "aria-label": "Work mode" },
+            ...state.groups.flatMap((g) => (g.modes.length ? [h("div", { key: `g-${g.label}`, className: "kh-wm-group", role: "presentation" }, g.label), ...g.modes.map((m) => row(m, state.chosen === m.id))] : [])),
+            h("div", { key: "g-auto", className: "kh-wm-group", role: "presentation" }, "Auto"),
+            row({ id: "auto", label: "Auto", what: "Kriya picks per message, by code." }, state.chosen === "auto"),
+            error ? h("div", { key: "e", className: "kh-wm-err", role: "alert" }, error) : null,
+          ),
+      )
+    }
+
+    const inject = ["slots", "remote", "remote.commands"]
+
+    function apply(ctx) {
+      if (typeof document !== "undefined") ctx.effect(installStyles, "kriya-work: styles")
+      ctx.slots.inject("conversation.input.left", () =>
+        ctx.slots.register(
+          {
+            name: "conversation.input.left",
+            id: "kriya.work-mode",
+            order: 20,
+            inject: (sessionId) => ({
+              sessionId,
+              pick: async (command) => {
+                // The whole command line, as DSH's own plan chip sends "/plan off"
+                const result = await ctx.remote.commands.execute(sessionId, command, [])
+                if (!result.ok) return `${result.error.message} (${result.error.code})`
+                return result.value === undefined ? `unknown command: ${command}` : null
+              },
+            }),
+          },
+          ModeChip,
+        ),
+      )
+    }
+
+    return { apply, inject, ModeChip, API }
+  },
+})

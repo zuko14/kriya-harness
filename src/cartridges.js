@@ -51,7 +51,7 @@ export function globRegex(glob) {
  * @param {{ title: string, doneWhen: string, files: string[], role?: string }} step
  * @param {Array<{ id: string, description: string, cartridge: { role: string, gates: string[], globs: string[] } }>} cartridges
  */
-export function selectCartridge(step, cartridges, { prefer } = {}) {
+export function selectCartridge(step, cartridges, { prefer, tuned = process.env.KRIYA_MODES3 === "on" } = {}) {
   if (!cartridges.length) return undefined
   if (step.role) {
     const named = cartridges.find((c) => c.cartridge.role === step.role)
@@ -61,11 +61,13 @@ export function selectCartridge(step, cartridges, { prefer } = {}) {
   if (files.length) {
     const scored = cartridges
       .map((c) => {
-        const res = c.cartridge.globs.map(globRegex)
-        return { c, hits: files.filter((f) => res.some((re) => re.test(f))).length }
+        const res = c.cartridge.globs.map((g) => [g, globRegex(g)])
+        const matched = res.filter(([, re]) => files.some((f) => re.test(f)))
+        // The most specific glob that matched ("**/models/**/*.sql" over "**/*.sql"), for ties
+        return { c, hits: files.filter((f) => res.some(([, re]) => re.test(f))).length, specific: Math.max(0, ...matched.map(([g]) => g.length)) }
       })
       .filter((s) => s.hits > 0)
-      .sort((a, b) => b.hits - a.hits || b.c.cartridge.gates.length - a.c.cartridge.gates.length || a.c.id.localeCompare(b.c.id))
+      .sort((a, b) => b.hits - a.hits || (tuned ? b.specific - a.specific : 0) || b.c.cartridge.gates.length - a.c.cartridge.gates.length || a.c.id.localeCompare(b.c.id))
     if (scored.length) return scored[0].c
   }
   // Crew: the role the person pinned to this project, before guessing from words
@@ -83,7 +85,7 @@ export function selectCartridge(step, cartridges, { prefer } = {}) {
   if (security && classify(step.title).some((i) => i.id === "security")) return security
   // The words people write for each discipline, in the title: most distinct hits wins, ties in ROLE_WORDS order
   const said = String(step.title ?? "").toLowerCase()
-  const hits = Object.entries(ROLE_WORDS)
+  const hits = Object.entries(tuned ? ROLE_WORDS_3 : ROLE_WORDS)
     .map(([role, words]) => ({ role, n: words.filter((w) => wordRe(w).test(said)).length }))
     .filter((r) => r.n > 0)
     .sort((a, b) => b.n - a.n)
@@ -91,9 +93,12 @@ export function selectCartridge(step, cartridges, { prefer } = {}) {
     const c = cartridges.find((x) => x.cartridge.role === role)
     if (c) return c
   }
-  const title = String(step.title ?? "").replace(GENERIC, " ")
+  const title = String(step.title ?? "").replace(tuned ? GENERIC_3 : GENERIC, " ")
   const [best] = rankSkills(title, docs).filter((r) => r.matched >= 2)
-  const [fallback] = best ? [] : rankSkills(`${title} ${String(step.doneWhen ?? "").replace(GENERIC, " ")}`, docs).filter((r) => r.matched >= 2 && !testing.has(r.name))
+  // The done-when only adds weight to a role the title already shares a word with ("tests pass" alone matched two words of unrelated roles)
+  const titled = tuned ? new Set(rankSkills(title, docs).map((r) => r.name)) : undefined
+  const done = String(step.doneWhen ?? "").replace(tuned ? GENERIC_3 : GENERIC, " ")
+  const [fallback] = best ? [] : rankSkills(`${title} ${tuned ? done.replace(DONE_GENERIC, " ") : done}`, docs).filter((r) => r.matched >= 2 && !testing.has(r.name) && (!titled || titled.has(r.name)))
   const pick = best ?? fallback
   return pick ? cartridges.find((c) => c.id === pick.name) : undefined
 }
@@ -118,9 +123,31 @@ export const ROLE_WORDS = Object.freeze({
   sdet: ["test harness", "test framework", "fixture", "factory", "flaky"],
   qa: ["test plan", "test case", "acceptance test", "e2e", "end-to-end", "regression suite"],
 })
+// Harness 3.0 (HX3, PT-CART-01; only with modes3): order breaks ties: the more specific discipline first (infrastructure before data, testing before backend)
+export const ROLE_WORDS_3 = Object.freeze({
+  security: ["api key", "ssrf", "open redirect", "credential", "argon2", "bcrypt", "signature"],
+  mobile: ["ios", "android", "swift", "swiftui", "kotlin", "flutter", "react native", "expo", "app store", "play store"],
+  graphics: ["shader", "webgl", "three.js", "gltf", "glsl", "particle"],
+  game: ["game", "player", "sprite", "enemy", "enemies", "spawn", "godot", "unity", "gameplay"],
+  ml: ["train", "training", "inference", "embedding", "llm", "classifier", "fine-tune", "fine tune", "rag", "evaluation", "eval", "machine learning", "dataset"],
+  devops: ["docker", "docker-compose", "dockerfile", "container", "containerise", "containerize", "ci", "ci pipeline", "deploy pipeline", "build pipeline", "github actions", "kubernetes", "k8s", "helm", "release", "deployment"],
+  cloud: ["terraform", "aws", "gcp", "azure", "s3", "iam", "vpc", "lambda", "pulumi", "cdk", "infrastructure"],
+  database: ["database", "sql", "migration", "schema", "column", "postgres", "mysql", "sqlite", "prisma", "drizzle", "foreign key", "slow query"],
+  data: ["etl", "data pipeline", "dbt", "airflow", "warehouse", "ingestion", "ingest", "dag", "analytics"],
+  systems: ["rust", "c++", "kernel", "allocator", "ffi", "embedded", "low-level", "syscall"],
+  sdet: ["test harness", "test framework", "fixture", "factory", "flaky"],
+  qa: ["test plan", "test case", "acceptance test", "e2e", "end-to-end", "regression suite"],
+  designer: ["design system", "design token", "theme", "typography", "palette", "brand"],
+  frontend: ["page", "screen", "component", "ui", "form", "button", "modal", "navbar", "css", "react", "vue", "svelte"],
+  backend: ["api", "endpoint", "route", "handler", "server", "service", "controller", "webhook", "queue", "worker", "graphql", "rest"],
+})
 const wordRe = (w) => new RegExp(`(?<![\\w.+-])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}s?(?![\\w+-])`, "i")
 // Verbs every step has: they say nothing about the discipline ("fix" matched game's "fixed-timestep")
 const GENERIC = /\b(fix\w*|add\w*|make|mak\w+|updat\w*|build\w*|creat\w*|implement\w*|writ\w*|chang\w*|new|support\w*|handl\w*|improv\w*)\b/gi
+// With modes3: the refactoring verbs too
+const GENERIC_3 = /\b(fix\w*|add\w*|make|mak\w+|updat\w*|build\w*|creat\w*|implement\w*|writ\w*|chang\w*|new|support\w*|handl\w*|improv\w*|delet\w*|remov\w*|renam\w*|extract\w*|split\w*|clean\w*|mov\w*|convert\w*|replac\w*|rewrit\w*|old|dead|small|long)\b/gi
+// What nearly every step's done-when says: no evidence of a discipline
+const DONE_GENERIC = /\b(tests?|pass\w*|green|succeed\w*|check\w*|runs?|work\w*|exit\w*|zero|0)\b/gi
 
 /** A role's own vocabulary, from its synced contract: what it owns and reads, its detectors (SEC-XSS) and review questions */
 const roleWords = (c) =>

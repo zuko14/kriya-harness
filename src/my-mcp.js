@@ -71,7 +71,8 @@ export function checkServer(raw) {
   const base = { id, name, trust, exclude, enabled: raw.enabled !== false, ...(raw.preset && PRESETS[raw.preset] && { preset: raw.preset }) }
   if (raw.transport === "http") {
     try {
-      return { ...base, transport: "http", url: serverUrl(String(raw.url ?? "")).href, ...(raw.bearer === true && { bearer: true }) }
+      // HX15: `oauth` signs in through the person's browser (src/mcp-oauth.js) instead of a pasted token
+      return { ...base, transport: "http", url: serverUrl(String(raw.url ?? "")).href, ...(raw.oauth === true ? { oauth: true } : raw.bearer === true && { bearer: true }) }
     } catch (error) {
       throw new ServersError(error instanceof McpError ? error.message.replace("Registry servers are https.", "A server address is https, or http on this computer.") : "That isn't a server address.")
     }
@@ -121,8 +122,14 @@ export const keyStatus = (server, home = kriyaHome()) => {
   return keysOf(server).map((name) => ({ name, set: name in set, last4: name in set ? set[name].slice(-4) : null }))
 }
 
-/** A fingerprint of a server's keys, so a changed key restarts it; never the keys themselves. */
-export const keysHash = (server, home) => createHash("sha256").update(JSON.stringify(secretsFor(server, home))).digest("hex").slice(0, 16)
+/** A fingerprint of a server's keys (and OAuth tokens), so a changed key or sign-in restarts it; never the keys themselves. */
+export const keysHash = (server, home = kriyaHome()) => {
+  const mine = server.oauth ? readSecrets(home)[server.id] ?? {} : {}
+  const material = server.oauth
+    ? { ...secretsFor(server, home), ...(typeof mine.token === "string" && { token: mine.token }), ...(typeof mine.refresh === "string" && { refresh: mine.refresh }) }
+    : secretsFor(server, home)
+  return createHash("sha256").update(JSON.stringify(material)).digest("hex").slice(0, 16)
+}
 
 /** Sets (or, with an empty value, removes) one key of one server; the person's click or `kriya mcp key` only. */
 export function setServerKey(id, name, value, home = kriyaHome()) {
@@ -307,6 +314,8 @@ export function stdioSession(server, { home = kriyaHome(), spawnImpl = spawn, op
       return all
     },
     call: (name, args, signal) => request("tools/call", { name, arguments: args ?? {} }, callMs, signal),
+    // Harness 3.0 HX15: resources and prompts
+    rpc: (method, params, signal) => request(method, params, callMs, signal),
     get running() {
       return Boolean(child && child.exitCode === null && !child.killed)
     },
@@ -327,9 +336,52 @@ export function sessionFor(server, options = {}) {
     const error = () => Object.assign(new McpError(why), { needsKey: true })
     return { running: false, open: async () => { throw error() }, tools: async () => [], call: async () => { throw error() }, close() {} }
   }
+  if (server.transport === "http" && server.oauth) return oauthSession(server, { home, fetchImpl: options.fetchImpl })
   return server.transport === "http"
     ? { ...mcpSession(server.url, { bearer: secrets[BEARER] }), running: true, close() {} }
     : stdioSession(server, { ...options, home, secrets })
+}
+
+/**
+ * HX15: a server the person signed in to with OAuth. The token is read (and refreshed when it's about to
+ * expire) when the session opens, and once more after a 401; it never leaves this process but in the
+ * Authorization header.
+ */
+export function oauthSession(server, { home = kriyaHome(), fetchImpl = fetch } = {}) {
+  let inner = null
+  const connect = async (force = false) => {
+    if (inner && !force) return inner
+    const { freshToken } = await import("./mcp-oauth.js")
+    const token = await freshToken(server.id, { home, fetchImpl })
+    if (!token) throw Object.assign(new McpError(`${server.name} needs you to sign in: kriya mcp login ${server.id}.`), { needsKey: true })
+    inner = mcpSession(server.url, { bearer: token, fetchImpl })
+    await inner.open()
+    return inner
+  }
+  const retry = async (fn) => {
+    try {
+      return await fn(await connect())
+    } catch (error) {
+      if (!/refused the token \(401/.test(String(error?.message))) throw error
+      return fn(await connect(true))
+    }
+  }
+  return {
+    running: true,
+    open: () => connect().then(() => undefined),
+    tools: () => retry((s) => s.tools()),
+    call: (name, args, signal) => retry((s) => s.call(name, args, signal)),
+    rpc: (method, params, signal) => retry((s) => s.rpc(method, params, signal)),
+    close() {
+      inner = null
+    },
+  }
+}
+
+/** HX15: what `kriya mcp` and the MCP page show per server: tool count, schema size, whether they're deferred */
+export function serverHealth(tools, { MAX_TOOLS, MAX_CHARS, schemaChars }) {
+  const chars = (tools ?? []).reduce((n, t) => n + schemaChars(t), 0)
+  return { tools: (tools ?? []).length, schemaChars: chars, deferred: (tools ?? []).length > MAX_TOOLS || chars > MAX_CHARS }
 }
 
 /* ─────────────────────────────── policy ─────────────────────────────── */

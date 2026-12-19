@@ -1,6 +1,6 @@
 import { execFile, spawn as spawnProcess } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path"
 
 import { kriyaHome, PACKAGE_ROOT } from "./paths.js"
@@ -90,7 +90,7 @@ Done when: ${part.doneWhen}
 Change only these paths: ${part.paths.join(", ")}. Other parts of this job run at the same time in other copies of the project and change other files, so change nothing else. Finish by running the project's check.`
 }
 
-const git = (cwd, args, input) =>
+export const git = (cwd, args, input) =>
   new Promise((done, fail) => {
     const child = execFile("git", args, { cwd, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }, (error, out, err) =>
       error ? fail(new SwarmError(`git ${args[0]}: ${String(err || error.message).trim().slice(0, 400)}`)) : done(String(out)),
@@ -105,13 +105,16 @@ const git = (cwd, args, input) =>
  */
 export const childArgs = (prompt, env = process.env) => [join(PACKAGE_ROOT, "bin", "kriya.js"), "run", ...(env.KRIYA_STANDALONE === "on" ? ["--standalone"] : []), "--mode", "auto", "--work", "quick", "--auto-check", prompt]
 
+/** A child run's governor route: the host's relay with the role path (`sub`), only with the governor on */
+export const governorEnv = (env = process.env, role = "sub") => (env.KRIYA_GOVERNOR === "on" && /^http:\/\/127\.0\.0\.1:\d+$/.test(env.KRIYA_GOVERNOR_RELAY ?? "") ? { KRIYA_GOVERNOR_URL: `${env.KRIYA_GOVERNOR_RELAY}/p/${role}` } : {})
+
 export function runChild({ cwd, prompt, signal, env = process.env, minutes = partMinutes(env) }) {
   return new Promise((done) => {
     let output = ""
     const child = spawnProcess(process.execPath, childArgs(prompt, env), {
       cwd,
-      // One level deep: a part never starts its own swarm
-      env: { ...env, KRIYA_SWARM_CHILD: "1", KRIYA_WORK_MODES: "on" },
+      // One level deep: a part never starts its own swarm. With the governor (HX9), the host's relay paces it as a subagent
+      env: { ...env, KRIYA_SWARM_CHILD: "1", KRIYA_WORK_MODES: "on", ...governorEnv(env) },
       stdio: ["ignore", "pipe", "pipe"],
     })
     const keep = (chunk) => {
@@ -149,55 +152,154 @@ async function pool(items, n, work) {
   return results
 }
 
+// The worktree helpers (exported for Best-of-N, worktree agents and Swarm v2; Swarm v1 uses them unchanged)
+
+/** Whether `root` is in git with a commit; the base to start from (the person's tracked changes too) and the untracked files */
+export async function worktreeBase(root, what = "Swarm") {
+  if ((await git(root, ["rev-parse", "--is-inside-work-tree"]).catch(() => "")).trim() !== "true") throw new SwarmError(`${what} needs a git repository: each part works in its own worktree.`)
+  const head = (await git(root, ["rev-parse", "--verify", "-q", "HEAD"]).catch(() => "")).trim()
+  if (!head) throw new SwarmError(`${what} needs at least one commit: worktrees start from it.`)
+  // The person's tracked changes too, without touching their tree, index or stash
+  const base = (await git(root, ["stash", "create"]).catch(() => "")).trim() || head
+  const untracked = (await git(root, ["ls-files", "--others", "--exclude-standard"]).catch(() => "")).split("\n").filter(Boolean)
+  return { head, base, untracked }
+}
+
+/** One detached worktree at `base`, with the project's node_modules linked (removed before the diff) */
+export async function addWorktree(root, tree, base) {
+  await git(root, ["worktree", "add", "--detach", tree, base])
+  const modules = join(root, "node_modules")
+  if (existsSync(modules)) symlinkSync(modules, join(tree, "node_modules"), "junction")
+}
+
+/** What a worktree changed against `base`, inside `paths` or not, and its patch when every change is inside */
+export async function worktreeDiff(tree, base, paths) {
+  // `paths`: prefixes (Swarm) or a predicate (an agent's globs)
+  const inside = typeof paths === "function" ? paths : (f) => paths.some((p) => within(f, p))
+  const link = join(tree, "node_modules")
+  // Linux's rmSync refuses a link to a directory; a part that installed its own copy has it removed
+  const kind = lstatOrNull(link)
+  if (kind?.isSymbolicLink()) unlinkSync(link)
+  else if (kind?.isDirectory()) rmSync(link, { recursive: true, force: true })
+  await git(tree, ["add", "-A"])
+  const changed = (await git(tree, ["diff", "--cached", "--name-only", base])).split("\n").filter(Boolean)
+  const outside = changed.filter((f) => !inside(f))
+  const patch = changed.length && !outside.length ? await git(tree, ["diff", "--cached", "--binary", base]) : ""
+  return { changed, outside, patch }
+}
+
+/** Applies a patch to `root` after `git apply --check`; throws SwarmError when it no longer applies */
+export async function applyPatch(root, file, patch) {
+  writeFileSync(file, patch, { mode: 0o600 })
+  await git(root, ["apply", "--check", "--binary", file])
+  await git(root, ["apply", "--binary", file])
+}
+
+/** Marks a run folder (Swarm, Best-of-N) as this process's: the start-up sweep leaves it alone while this process lives */
+export function claimRunDir(dir) {
+  writeFileSync(join(dir, ".owner"), JSON.stringify({ pid: process.pid, at: Date.now() }), { mode: 0o600 })
+}
+
+const pidAlive = (pid) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === "EPERM"
+  }
+}
+
+// A folder from before `.owner` existed is left alone this long, in case its run is still going
+const UNCLAIMED_GRACE_MS = 60 * 60_000
+
+/**
+ * Harness 3.0 HX18 (PT-ENG-04): after a crash (kill -9, power loss) a Swarm or Best-of-N run never
+ * reaches its `finally`. At the next start this removes every run folder under `<home>/swarm` and
+ * `<home>/bon` whose owner process is gone: each worktree is unregistered from its repository
+ * (`git worktree remove --force`, then `prune`) and the folder deleted. Never throws.
+ * @returns {Promise<{ removed: string[], kept: string[] }>}
+ */
+export async function sweepRunDirs(home = kriyaHome(), { alive = pidAlive, now = Date.now() } = {}) {
+  const removed = []
+  const kept = []
+  const subdirs = (dir) => {
+    try {
+      return readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => join(dir, e.name))
+    } catch {
+      return []
+    }
+  }
+  for (const kind of ["swarm", "bon"])
+    for (const group of subdirs(join(home, kind))) {
+      for (const run of subdirs(group)) {
+        let owner = null
+        try {
+          owner = JSON.parse(readFileSync(join(run, ".owner"), "utf8"))
+        } catch {}
+        const live = owner ? Number.isSafeInteger(owner.pid) && alive(owner.pid) : now - statSync(run).mtimeMs < UNCLAIMED_GRACE_MS
+        if (live) {
+          kept.push(run)
+          continue
+        }
+        for (const tree of subdirs(run)) {
+          // A worktree's .git file names its repository: "gitdir: <root>/.git/worktrees/<name>"
+          let root = null
+          try {
+            root = /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/]/m.exec(readFileSync(join(tree, ".git"), "utf8"))?.[1] ?? null
+          } catch {}
+          if (root) {
+            await git(root, ["worktree", "remove", "--force", tree]).catch(() => undefined)
+            await git(root, ["worktree", "prune"]).catch(() => undefined)
+          }
+        }
+        rmSync(run, { recursive: true, force: true })
+        removed.push(run)
+      }
+      if (!subdirs(group).length) rmSync(group, { recursive: true, force: true })
+    }
+  return { removed, kept }
+}
+
+/** Removes worktrees and their folder; never throws */
+export async function removeWorktrees(root, trees, dir) {
+  for (const tree of trees) await git(root, ["worktree", "remove", "--force", tree]).catch(() => undefined)
+  await git(root, ["worktree", "prune"]).catch(() => undefined)
+  if (dir) rmSync(dir, { recursive: true, force: true })
+}
+
 /**
  * Runs the parts and applies the ready ones to `root`.
  * @param {{ root: string, parts: unknown, run?: typeof runChild, signal?: AbortSignal, home?: string, env?: NodeJS.ProcessEnv }} input
  */
 export async function runSwarm({ root, parts: input, run = runChild, signal, home = kriyaHome(), env = process.env, local = false }) {
+  // Swarm v2 (HX8): dependencies, one retry, untracked inputs; off, the v1 path below as before
+  if (env.KRIYA_SWARM2 === "on") return runSwarm2({ root, parts: input, run, signal, home, env, local })
   const parts = validateParts(input, root)
-  if ((await git(root, ["rev-parse", "--is-inside-work-tree"]).catch(() => "")).trim() !== "true") throw new SwarmError("Swarm needs a git repository: each part works in its own worktree.")
-  const head = (await git(root, ["rev-parse", "--verify", "-q", "HEAD"]).catch(() => "")).trim()
-  if (!head) throw new SwarmError("Swarm needs at least one commit: worktrees start from it.")
-  // The person's tracked changes too, without touching their tree, index or stash
-  const base = (await git(root, ["stash", "create"]).catch(() => "")).trim() || head
-  const untracked = (await git(root, ["ls-files", "--others", "--exclude-standard"]).catch(() => "")).split("\n").filter(Boolean)
+  const { head, base, untracked } = await worktreeBase(root)
   const id = randomUUID().slice(0, 8)
   const dir = join(home, "swarm", createHash("sha256").update(root).digest("hex").slice(0, 16), id)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
+  claimRunDir(dir)
   const trees = []
   try {
     // Worktrees one after another (git locks its worktree list), then the parts at once
-    const modules = join(root, "node_modules")
     for (let i = 0; i < parts.length; i++) {
       const tree = join(dir, String(i + 1))
-      await git(root, ["worktree", "add", "--detach", tree, base])
+      await addWorktree(root, tree, base)
       trees.push(tree)
-      // Dependencies: the project's own node_modules, linked (removed before the diff)
-      if (existsSync(modules)) symlinkSync(modules, join(tree, "node_modules"), "junction")
     }
     const results = await pool(parts, concurrency(env, local), async (part, i) => {
       const tree = trees[i]
-      const link = join(tree, "node_modules")
       const child = await run({ cwd: tree, prompt: partPrompt(part), signal, env })
-      // Linux's rmSync refuses a link to a directory; a part that installed its own copy has it removed
-      const kind = lstatOrNull(link)
-      if (kind?.isSymbolicLink()) unlinkSync(link)
-      else if (kind?.isDirectory()) rmSync(link, { recursive: true, force: true })
-      await git(tree, ["add", "-A"])
-      const changed = (await git(tree, ["diff", "--cached", "--name-only", base])).split("\n").filter(Boolean)
-      const outside = changed.filter((f) => !part.paths.some((p) => within(f, p)))
-      const patch = changed.length && !outside.length ? await git(tree, ["diff", "--cached", "--binary", base]) : ""
+      const { changed, outside, patch } = await worktreeDiff(tree, base, part.paths)
       const status = child.stopped ? "stopped" : child.code !== 0 ? "failed" : outside.length ? "out of scope" : !changed.length ? "no change" : "ready"
       return { part: i + 1, title: part.title, status, changed, ...(outside.length && { outside }), output: child.output, patch }
     })
     // Apply in part order; one that no longer applies is left out, never forced
     for (const r of results) {
       if (r.status !== "ready") continue
-      const file = join(dir, `part-${r.part}.patch`)
-      writeFileSync(file, r.patch, { mode: 0o600 })
       try {
-        await git(root, ["apply", "--check", "--binary", file])
-        await git(root, ["apply", "--binary", file])
+        await applyPatch(root, join(dir, `part-${r.part}.patch`), r.patch)
         r.status = "applied"
       } catch (error) {
         r.status = "conflict"
@@ -210,16 +312,149 @@ export async function runSwarm({ root, parts: input, run = runChild, signal, hom
       parts: results.map(({ patch, ...r }) => r),
     }
   } finally {
-    for (const tree of trees) await git(root, ["worktree", "remove", "--force", tree]).catch(() => undefined)
-    await git(root, ["worktree", "prune"]).catch(() => undefined)
-    rmSync(dir, { recursive: true, force: true })
+    await removeWorktrees(root, trees, dir)
+  }
+}
+
+// Swarm v2 (HX8, AGENTS §5): a part may name the parts it runs `after` (topological order, cycles
+// refused), lists untracked `inputs` it needs (copied in, read-only: a change to one is out of
+// scope), and a failed part gets one retry with its error. Parts run in waves: each wave starts
+// from the project as the earlier waves left it, so a part sees what it depends on.
+export const MAX_INPUTS = 20
+export const INPUT_BYTES = 5 * 1024 * 1024
+
+/** v2 parts: v1's checks, plus ids, `after` and `inputs`; throws SwarmError on a cycle or an unknown id */
+export function validateParts2(parts, root, untracked = []) {
+  const clean = validateParts(parts, root)
+  const ids = clean.map((_, i) => {
+    const raw = parts[i]?.id
+    const id = raw === undefined ? `p${i + 1}` : String(raw).trim()
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(id)) throw new SwarmError(`Part ${i + 1}'s id "${id}" isn't a short name.`)
+    return id
+  })
+  if (new Set(ids).size !== ids.length) throw new SwarmError("Two parts have the same id.")
+  const out = clean.map((p, i) => {
+    const after = [...new Set((Array.isArray(parts[i]?.after) ? parts[i].after : []).map(String))]
+    for (const a of after) if (!ids.includes(a) || a === ids[i]) throw new SwarmError(`Part ${ids[i]} runs after "${a}", which isn't another part.`)
+    const inputs = (Array.isArray(parts[i]?.inputs) ? parts[i].inputs : []).map((x) => cleanPath(x, root))
+    if (inputs.length > MAX_INPUTS) throw new SwarmError(`Part ${ids[i]} lists over ${MAX_INPUTS} inputs.`)
+    for (const f of inputs) if (!untracked.includes(f)) throw new SwarmError(`Part ${ids[i]}'s input ${f} isn't an untracked file of the project (tracked files are in every part's copy already).`)
+    return { ...p, id: ids[i], after, inputs }
+  })
+  return { parts: out, waves: waves(out) }
+}
+
+/** Parts grouped into waves by `after`; a cycle is refused */
+export function waves(parts) {
+  const done = new Set()
+  const left = new Set(parts.map((p) => p.id))
+  const result = []
+  while (left.size) {
+    const wave = parts.filter((p) => left.has(p.id) && p.after.every((a) => done.has(a)))
+    if (!wave.length) throw new SwarmError(`Parts ${[...left].join(", ")} depend on each other in a circle; a swarm's parts can't.`)
+    for (const p of wave) left.delete(p.id)
+    for (const p of wave) done.add(p.id)
+    result.push(wave.map((p) => p.id))
+  }
+  return result
+}
+
+/** The read cache folder a swarm's children share (src/read-cache.js), named in their environment */
+export const readCacheDir = (dir) => join(dir, "read-cache")
+
+async function runSwarm2({ root, parts: input, run, signal, home, env, local }) {
+  const first = await worktreeBase(root)
+  const { parts, waves: order } = validateParts2(input, root, first.untracked)
+  const id = randomUUID().slice(0, 8)
+  const dir = join(home, "swarm", createHash("sha256").update(root).digest("hex").slice(0, 16), id)
+  mkdirSync(readCacheDir(dir), { recursive: true, mode: 0o700 })
+  claimRunDir(dir)
+  const childEnv = { ...env, KRIYA_READ_CACHE: readCacheDir(dir) }
+  const byId = new Map()
+  const trees = []
+  try {
+    for (const wave of order) {
+      const { base } = await worktreeBase(root)
+      const members = wave.map((pid) => parts.find((p) => p.id === pid))
+      const ready = []
+      for (const part of members) {
+        const blocked = part.after.find((a) => byId.get(a)?.status !== "applied")
+        if (blocked) byId.set(part.id, { part: parts.indexOf(part) + 1, id: part.id, title: part.title, status: "skipped", changed: [], output: `Needs part ${blocked}, which wasn't applied.` })
+        else ready.push(part)
+      }
+      for (const part of ready) {
+        const tree = join(dir, part.id)
+        await addWorktree(root, tree, base)
+        trees.push(tree)
+      }
+      const attempt = async (part, prompt) => {
+        const tree = join(dir, part.id)
+        const originals = new Map()
+        for (const f of part.inputs) {
+          const bytes = readFileSync(join(root, f))
+          if (bytes.length > INPUT_BYTES) throw new SwarmError(`Part ${part.id}'s input ${f} is over 5 MB.`)
+          mkdirSync(join(tree, f, ".."), { recursive: true })
+          writeFileSync(join(tree, f), bytes, { mode: 0o444 })
+          originals.set(f, bytes)
+        }
+        const child = await run({ cwd: tree, prompt, signal, env: childEnv })
+        // Inputs are read-only: an unchanged one leaves the copy before the diff; a changed one is out of scope
+        const touched = []
+        for (const [f, bytes] of originals) {
+          const now = existsSync(join(tree, f)) ? readFileSync(join(tree, f)) : null
+          if (now && now.equals(bytes)) rmSync(join(tree, f), { force: true })
+          else touched.push(f)
+        }
+        const diff = await worktreeDiff(tree, base, part.paths)
+        const outside = [...new Set([...touched, ...diff.outside])]
+        const status = child.stopped ? "stopped" : child.code !== 0 ? "failed" : outside.length ? "out of scope" : !diff.changed.length ? "no change" : "ready"
+        return { status, changed: diff.changed, outside, output: child.output, patch: outside.length ? "" : diff.patch }
+      }
+      const results = await pool(ready, concurrency(env, local), async (part) => {
+        let r = await attempt(part, partPrompt(part))
+        let retried = false
+        // One retry with its error, from a clean copy (a stop isn't retried: the person or the clock stopped it)
+        if (r.status === "failed") {
+          retried = true
+          const tree = join(dir, part.id)
+          await git(tree, ["reset", "--hard", base]).catch(() => undefined)
+          await git(tree, ["clean", "-fdx"]).catch(() => undefined)
+          const modules = join(root, "node_modules")
+          if (existsSync(modules) && !lstatOrNull(join(tree, "node_modules"))) symlinkSync(modules, join(tree, "node_modules"), "junction")
+          r = await attempt(part, `${partPrompt(part)}\n\nYour first try failed. Its last output:\n${String(r.output ?? "").slice(-1200)}\nFix the cause this time.`)
+        }
+        return { part: parts.indexOf(part) + 1, id: part.id, title: part.title, ...r, ...(r.outside.length ? {} : { outside: undefined }), ...(retried && { retried: true }), ...(part.inputs.length && { inputs: part.inputs.length }) }
+      })
+      for (const r of results) {
+        if (r.status === "ready")
+          try {
+            await applyPatch(root, join(dir, `part-${r.id}.patch`), r.patch)
+            r.status = "applied"
+          } catch (error) {
+            r.status = "conflict"
+            r.output = `${r.output}\n${error.message}`.trim().slice(-OUTPUT_CHARS)
+          }
+        if (!r.outside) delete r.outside
+        byId.set(r.id, r)
+      }
+    }
+    const all = parts.map((p) => byId.get(p.id))
+    return {
+      base: first.base === first.head ? "HEAD" : "your current tracked changes",
+      ...(first.untracked.length && { untracked: first.untracked.length }),
+      v2: true,
+      ...(order.length > 1 && { waves: order }),
+      parts: all.map(({ patch, ...r }) => ({ ...r, output: typeof r.output === "string" ? r.output.slice(-OUTPUT_CHARS) : r.output })),
+    }
+  } finally {
+    await removeWorktrees(root, trees, dir)
   }
 }
 
 /** The tool's report */
 export function swarmReport(result) {
   const lines = result.parts.map((p) => {
-    const head = `Part ${p.part} (${p.title}): ${p.status}${p.changed.length ? `, ${p.changed.length} file${p.changed.length === 1 ? "" : "s"}` : ""}.`
+    const head = `Part ${p.part} (${p.title}): ${p.status}${p.retried ? " after one retry" : ""}${p.changed.length ? `, ${p.changed.length} file${p.changed.length === 1 ? "" : "s"}` : ""}.`
     const why = p.outside ? ` Changed files outside its paths: ${p.outside.slice(0, 8).join(", ")}; not applied.` : ""
     const out = p.status === "applied" ? "" : p.output ? `\n  Last output: ${p.output.replace(/\s+/g, " ").slice(-400)}` : ""
     return `${head}${why}${out}`

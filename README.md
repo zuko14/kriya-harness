@@ -307,6 +307,43 @@ carry over, and a skill never adds a tool or skips an approval. Skills in a
 project's `.dsh/skills` or `.agents/skills`, and in `~/.agents/skills`, are
 read too; your Kriya agent's own skills come on top.
 
+### Harness 3.0 (beta): everything off by default
+
+Kriya Harness 3.0 adds 27 switches on top of 2.6.0. Every one is **off** until
+you turn it on, and with all of them off Kriya behaves as 2.6.0 did. Turn one
+on with its flag (`kriya --side`, `kriya run --best-of-n "…"`), or all of them
+with `--harness3`. `kriya doctor --features` prints each switch, whether it's
+on and whether its self-check passes. In the browser, the **Kriya features**
+page shows the same list (with `--steer`), how often each switch ran this
+week, and lets you keep a few of them on for this computer (`side`, `agents`,
+`commands`, `diagnostics`, `context-engine`, `tool-search`, `local-memory`,
+`recall`, saved in `~/.kriya/switches.json`; a flag you pass still wins).
+
+| Area | Switches |
+| --- | --- |
+| Modes and commands | `modes3` (Review, Security, Learn, Design, …), `verify-at-end`, `custom-modes`, `kriya-presets`, `commands` |
+| Agents and parallel work | `side`, `agents`, `best-of-n`, `swarm2`, `governor`, `mission` |
+| Context and tools | `context-engine`, `tool-search`, `tool-repair`, `route-policy`, `diagnostics` |
+| Memory and learning | `local-memory`, `recall`, `skill-drafts`, `rules2` |
+| Connectivity | `automations`, `hooks`, `cc-compat`, `mcp-oauth`, `review-loop` |
+| Records and the interface | `run-record`, `steer` |
+
+With `--steer` (3.2.0 interface): a running session's composer says
+"Enter queues · ⌘↵/Ctrl+Enter steers"; a Design session's plan opens in a
+**Plan** tab where you comment on any section or step, see each version and
+**Approve and build** it; Review and Security findings open in a **Findings**
+tab (findings whose file or line doesn't exist are dropped and counted), each
+group sent to a new session with **Address**; the **Changes** tab gets a
+**Rewind** timeline (Files only, Conversation only, or Both; what a restore
+replaces is kept on `refs/kriya/undone`) and comments on diff lines. In an
+editor, ACP has no mode picker: `kriya acp --work <mode>` sets the work mode
+for every session of that editor.
+
+KriyaBench v3 (`node bench/v3/cli.js`) is the benchmark these switches are
+judged by: 126 fixture tasks with hidden checks (Core 80, Small 30, Long 10,
+Parallel 6). `dry-run` proves the runner with scripted agents for free; paid
+arms need the owner's go-ahead and budget.
+
 ## How it's put together
 
 - `bin/kriya.js` signs in, prepares the Kriya profiles in `~/.kriya`

@@ -1,11 +1,13 @@
 import { spawn, spawnSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { broadcastRun } from "./daemon.js"
 import { BODY_ENCODING, ORCHESTRA_ALIAS, startGatewayProxy } from "./gateway-proxy.js"
+import { createGovernor, governorSettings, governorStateFile } from "./governor.js"
 import { CASCADE_ALIAS, cascadeName, shortName } from "./orchestra.js"
 import { BASE_PATH, KriyaError, models, unreachable } from "./api.js"
+import { turboFor } from "./presets.js"
 import { applyWorkforce, DEFAULT_MODE, modeEnv, SET_BY_PERSON, STANDALONE_SWITCHES, WORK_ENGINES } from "./modes.js"
 import { chosenLocal, LOCAL_WORKER, localPicks, localRoutes, localWorker } from "./local-model.js"
 import { launchOwn, ownFile, readOwn } from "./own-models.js"
@@ -67,7 +69,10 @@ export async function planTiers(device, list = models, { standalone = false } = 
     const cockpit = answer.cockpit === 1
     // Own models: the person may use their own keys and orchestration (Kriya's harness.ownModels)
     const ownModels = answer.ownModels === 1
-    return allowed.length ? { start: allowed[0], allowed, names: modelNames(data, allowed), limits: modelLimits(data, allowed), images: allowed.filter((tier) => data.find((m) => m.id === tier)?.images === true), encodings, ...(orchestra && { orchestra }), ...(workforce && { workforce }), ...(localModels && { localModels }), ...(cockpit && { cockpit }), ...(ownModels && { ownModels }) } : { ...all, encodings }
+    // Harness 3.0 (HXD-22): the owner's own 3.0 offers (harness.v3*), known ids only
+    const v3 = Array.isArray(answer.v3) ? answer.v3.filter((id) => ["modes", "agents", "mission", "automations", "learning", "hooks"].includes(id)) : []
+    const prices = modelPrices(data, allowed)
+    return allowed.length ? { start: allowed[0], allowed, names: modelNames(data, allowed), limits: modelLimits(data, allowed), ...(Object.keys(prices).length && { prices }), images: allowed.filter((tier) => data.find((m) => m.id === tier)?.images === true), encodings, ...(orchestra && { orchestra }), ...(workforce && { workforce }), ...(localModels && { localModels }), ...(cockpit && { cockpit }), ...(ownModels && { ownModels }), ...(v3.length && { v3 }) } : { ...all, encodings }
   } catch (error) {
     // A suspended host (Render's 503), a network error or a timeout: this computer carries on alone
     if (unreachable(error)) return standaloneTiers("server_unreachable")
@@ -150,7 +155,21 @@ export function orchestraName(orchestra, names = {}) {
   return `Orchestration · ${short(orchestra.head)} + ${short(orchestra.worker)}`.slice(0, 64)
 }
 
-export function launchEnv(device, base = process.env, mode = DEFAULT_MODE, tier = START_TIERS[0], allowed = START_TIERS, names = {}, limits = {}, images = [], orchestra, pick = false, local = null, own = null, standalone = false) {
+const nonNegInt = (n) => Number.isSafeInteger(n) && n >= 0
+
+/**
+ * Each tier's real integer price (micro-USD per million tokens) from GET /models (HXR-44).
+ * Absent or null stays omitted so the forecast keeps displaying "price unknown".
+ */
+export function modelPrices(data, allowed) {
+  return Object.fromEntries(
+    data
+      .filter((m) => allowed.includes(m.id) && m.price && nonNegInt(m.price.inputPerMTok) && nonNegInt(m.price.outputPerMTok))
+      .map((m) => [m.id, { inputPerMTok: m.price.inputPerMTok, outputPerMTok: m.price.outputPerMTok }])
+  )
+}
+
+export function launchEnv(device, base = process.env, mode = DEFAULT_MODE, tier = START_TIERS[0], allowed = START_TIERS, names = {}, limits = {}, images = [], orchestra, pick = false, local = null, own = null, standalone = false, prices = {}) {
   // Own models (src/own-models.js): ids, names and windows only; keys stay in the launcher's relay
   const ownModels = pick && own?.models?.length ? own.models : []
   const ownIds = ownModels.map((m) => m.id)
@@ -189,6 +208,14 @@ export function launchEnv(device, base = process.env, mode = DEFAULT_MODE, tier 
     // The tiers whose model takes images, as GET /models says. Never from the shell
     KRIYA_MODEL_IMAGES: images.filter((t) => START_TIERS.includes(t)).join(","),
   }
+  // Served tier prices come only from Kriya's GET /models (HXR-44), never from the shell
+  delete env.KRIYA_MODEL_PRICES
+  const servedPrices = Object.fromEntries(
+    Object.entries(prices && typeof prices === "object" ? prices : {}).filter(
+      ([t, p]) => START_TIERS.includes(t) && p && nonNegInt(p.inputPerMTok) && nonNegInt(p.outputPerMTok)
+    )
+  )
+  if (Object.keys(servedPrices).length) env.KRIYA_MODEL_PRICES = JSON.stringify(servedPrices)
   // Harness 2.0 W2: the head and worker levels come only from Kriya's GET /models, never the shell
   delete env.KRIYA_ORCHESTRA_HEAD
   delete env.KRIYA_ORCHESTRA_WORKER
@@ -220,6 +247,10 @@ export function launchEnv(device, base = process.env, mode = DEFAULT_MODE, tier 
     env.KRIYA_LOCAL_MODEL_ID = local.model
     env.KRIYA_LOCAL_MODEL_LABEL = named[LOCAL_WORKER]
   }
+  // Harness 3.0 HX4 (MODES §5.1, HXD-18): Kriya Turbo only for a Standalone local model that passed
+  // `kriya presets qualify`; never from the shell
+  delete env.KRIYA_TURBO
+  if (turboFor(env.KRIYA_LOCAL_MODEL_ID, { env })) env.KRIYA_TURBO = "on"
   // The window the local server really serves (the picker and compaction use it); unknown: the patch's 32k
   if (localOn && local.context) env.KRIYA_LOCAL_CONTEXT = String(local.context)
   // Every other installed model that can call tools, each its own picker entry (src/local-model.js localRoutes)
@@ -454,6 +485,9 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
   try {
     relinkMovedSkills()
   } catch {}
+  // Harness 3.0 HX18 (PT-ENG-04): Swarm and Best-of-N worktrees a crash left behind, swept in the
+  // background (loaded only when such folders exist, so a start without them pays nothing)
+  if (existsSync(join(kriyaHome(), "swarm")) || existsSync(join(kriyaHome(), "bon"))) import("./swarm.js").then((m) => m.sweepRunDirs()).catch(() => undefined)
   const headless = profile === "kriya-run"
   const tiers = await planTiers(device, models, { standalone: asked })
   const { standalone } = tiers
@@ -466,7 +500,7 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
   if (tiers.cockpit && !(process.env[SET_BY_PERSON] ?? "").split(",").includes("cockpit")) process.env.KRIYA_COCKPIT = "on"
   // Work modes (src/work.js) decide per session whether the critic, milestones, effort and auto-continue run
   if (process.env.KRIYA_WORK_MODES === "on" && process.env.KRIYA_LOOP === "on") turned.push(...applyWorkforce(process.env, true, WORK_ENGINES))
-  if (turned.length) say(`Harness 2.0 is on${standalone ? "" : " from your Kriya owner settings"}: ${turned.join(", ")}. Turn one off with --no-<name>, e.g. --no-${turned[0]}.`)
+  if (turned.length) say(`${standalone ? "Harness 2.0 + 3.0 are on" : "Harness 2.0 is on from your Kriya owner settings"}: ${turned.join(", ")}. Turn one off with --no-<name>, e.g. --no-${turned[0]}.`)
   // Crew (on by default, owner 2026-12-02): each step gets its role's cartridge, shipped with Kriya
   // Harness when Kriya serves none; only where the person didn't turn cartridges off themself
   if (process.env.KRIYA_CREW === "on" && applyWorkforce(process.env, true, ["cartridges"]).length) say("Crew is on: each step gets its role's guidance (Crew page). Turn it off with --no-crew.")
@@ -508,6 +542,9 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
   // What the Developer tab may offer (plugins/cockpit): from Kriya's advert only, never the shell
   process.env.KRIYA_OWN_MODELS_OFFER = tiers.ownModels && relayOn ? "on" : "off"
   process.env.KRIYA_LOCAL_MODELS_OFFER = tiers.localModels && relayOn ? "on" : "off"
+  // Harness 3.0: the owner's 3.0 offers, from Kriya's advert only, never the shell (automations need theirs, HXD-09)
+  if (tiers.v3?.length) process.env.KRIYA_V3_OFFER = tiers.v3.join(",")
+  else delete process.env.KRIYA_V3_OFFER
   // Counts of own-key and local calls for Kriya (src/own-usage.js); never content or keys
   // Standalone: a Kriya tier pinned as the default model goes to the session's own start (else DSH can't start)
   const keepTo = standalone ? (orchestra?.head ?? own?.models[0]?.id ?? (local ? LOCAL_WORKER : null)) : null
@@ -533,9 +570,17 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
   // DSH and the Kriya plugins reach Kriya through the local relay
   // (src/gateway-proxy.js): encoded bodies past the host's firewall, and a
   // block said as such. KRIYA_RELAY=off talks to Kriya directly, as before
-  const relay =
-    relayOn
+  // Harness 3.0 governor (HX9, src/governor.js): one pace for this host, its children and Swarm parts. A `kriya run`
+  // started by a host with KRIYA_GOVERNOR_URL uses that host's relay instead of starting its own; off, as before
+  const governing = process.env.KRIYA_GOVERNOR === "on"
+  const parentRelay = governing && relayOn && /^http:\/\/127\.0\.0\.1:\d+\/p\/[a-z]+$/.test(process.env.KRIYA_GOVERNOR_URL ?? "") ? process.env.KRIYA_GOVERNOR_URL : null
+  const settings = governing ? governorSettings() : null
+  const governor = governing && !parentRelay ? createGovernor({ rpm: settings.rpm, remote: settings.remote, spend: spend && cap !== null ? () => ({ used: spend.today().microUsd, cap }) : () => null }) : null
+  const relay = parentRelay
+    ? { url: parentRelay, close: async () => {}, encoding: () => false }
+    : relayOn
       ? await startGatewayProxy({
+          ...(governor && { governor }),
           // Standalone: no Kriya behind it; only the person's own and local models answer
           target: standalone ? null : device.url,
           ...(standalone && { offline: OFFLINE[tiers.reason] }),
@@ -554,6 +599,19 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
           log: (text) => process.stderr.write(`kriya: ${text}\n`),
         })
       : null
+  // The governor's state for `kriya governor` and Mission Control: counts only, every few seconds while running
+  let stateTimer = null
+  if (governor && relay) {
+    const file = governorStateFile()
+    const write = () => {
+      try {
+        writeFileSync(file, JSON.stringify({ at: Date.now(), pid: process.pid, relay: relay.url, ...governor.state() }), { mode: 0o600 })
+      } catch {}
+    }
+    write()
+    stateTimer = setInterval(write, 5000)
+    stateTimer.unref?.()
+  }
   // What this process runs, for Kriya's Control Center (no task text; nothing on a Kriya without it)
   const on = (name) => process.env[name] === "on"
   const broadcast = broadcastRun(standalone ? null : device, {
@@ -562,7 +620,9 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
     switches: { loop: on("KRIYA_LOOP"), loopV2: on("KRIYA_LOOP_V2"), budget: on("KRIYA_BUDGET"), anchor: on("KRIYA_ANCHOR"), browser: on("KRIYA_BROWSER") },
   })
   // Standalone: a stand-in token (DSH's route needs one; the relay never sends it anywhere)
-  const childEnv = launchEnv(relay ? { ...(standalone ? { token: STANDALONE_TOKEN } : device), url: relay.url } : device, process.env, mode, orchestra ? orchestra.head : tiers.start, tiers.allowed, tiers.names, tiers.limits, tiers.images, orchestra, Boolean(relay), local ?? null, own, standalone && { reason: tiers.reason, keep, keepName })
+  const childEnv0 = launchEnv(relay ? { ...(standalone ? { token: STANDALONE_TOKEN } : device), url: relay.url } : device, process.env, mode, orchestra ? orchestra.head : tiers.start, tiers.allowed, tiers.names, tiers.limits, tiers.images, orchestra, Boolean(relay), local ?? null, own, standalone && { reason: tiers.reason, keep, keepName }, tiers.prices)
+  // The relay children use for the governor (src/swarm.js runChild adds the role path); only with the governor
+  const childEnv = governor && relay ? { ...childEnv0, KRIYA_GOVERNOR_RELAY: relay.url } : childEnv0
   if (childEnv.KRIYA_LOCAL_LEAD_PICK)
     say(
       `${childEnv.KRIYA_LOCAL_LEAD_NAME}: the session and its builders run on this computer; the frontier model only refines plans and diagnoses stuck steps, at most ${headCallCap()} calls a session.${childEnv.KRIYA_START_TIER === LOCAL_LEAD_ALIAS ? " Sessions start on it." : " Pick it in the model list."}`,
@@ -600,6 +660,8 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
     // close, not exit: stderr may still hold the last lines when DSH exits
     child.on("close", (code, signal) => {
       relay?.close()
+      if (stateTimer) clearInterval(stateTimer)
+      governor?.close()
       // Kriya hears how it ended before kriya exits (each request is capped at 5 s)
       const ended = broadcast.end(code === 0 ? "completed" : signal ? "stopped" : "failed", code ?? undefined)
       filter.end()

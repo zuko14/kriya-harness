@@ -118,9 +118,27 @@ export function pickSkills(request, skills, intents = classify(request)) {
     const phrase = s.name.replace(/^kriya-/, "").replace(/-/g, " ")
     return phrase.length >= 3 && new RegExp(`\\b${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(said)
   }).map((s) => s.name)
+  // Harness 3.0 (HX3, only with modes3): the request's own intents and the phrases that name one skill's work outright (PT-SKL-01: "add tests for the
+  // parser" ranked brainstorm above tdd on the words "add" and "new"); only skills the catalog has, still gated
+  const have = new Set(usable.map((s) => s.name))
+  const meant = process.env.KRIYA_MODES3 !== "on" ? [] : [...intents.map((i) => INTENT_SKILLS[i.id]), ...Object.entries(SKILL_PHRASES).filter(([, words]) => words.some((w) => phrase(w).test(said))).map(([name]) => name)].filter((n) => n && have.has(n))
   const ranked = rankSkills(query, usable).filter((r) => r.matched >= MIN_MATCHED).map((r) => r.name)
-  return [...new Set([...named, ...ranked])].slice(0, MAX_SKILLS)
+  return [...new Set([...named, ...meant, ...ranked])].slice(0, MAX_SKILLS)
 }
+
+// The shipped skill each intent's work is (src/intent.js INTENTS ids); classify itself is unchanged
+export const INTENT_SKILLS = Object.freeze({ fix: "kriya-debug", test: "kriya-tdd", review: "kriya-review", security: "kriya-security", git: "kriya-git", research: "kriya-research", web: "kriya-browser-test" })
+
+// Phrases that name one shipped skill's work on their own, where one word isn't two shared words
+export const SKILL_PHRASES = Object.freeze({
+  "kriya-tdd": ["unit test", "unit tests", "regression test", "tests first", "test first", "test the", "tdd"],
+  "kriya-migrate": ["migration", "backfill", "rollback", "schema change", "reversible"],
+  "kriya-visual": ["visually", "looks wrong", "looks off", "look polished", "polish", "animation", "renders too", "3d scene", "typography"],
+  "kriya-verify": ["make sure it works", "make sure everything", "prove the change", "prove it works", "passing now", "is it done", "is it finished", "everything is complete", "ready to ship", "verify the", "check that the tests pass"],
+  "kriya-plan": ["implementation plan", "break down", "multi-step", "several files", "in steps"],
+  "kriya-lean": ["least new code", "least code", "smallest change", "minimal code", "keep the code lean", "reuse"],
+})
+const phrase = (w) => new RegExp(`(?<![a-z])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z])`, "i")
 
 // Web and visual skills are for UI work only, gated the same way (2026-12-16: "write unit tests" and a REST
 // endpoint were offered the browser-test skill)

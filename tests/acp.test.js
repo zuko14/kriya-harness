@@ -114,7 +114,7 @@ test("kriya acp --help explains the editor command and exits; other options are 
     const refused = await run(["acp", ...flags])
     assert.equal(refused.code, 1)
     assert.equal(refused.stdout, "")
-    assert.match(refused.stderr, /kriya acp takes no options but --help\./)
+    assert.match(refused.stderr, /kriya acp takes no options but --help and --work <mode>\./)
   }
 })
 
