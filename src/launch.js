@@ -7,6 +7,7 @@ import { BODY_ENCODING, ORCHESTRA_ALIAS, startGatewayProxy } from "./gateway-pro
 import { createGovernor, governorSettings, governorStateFile } from "./governor.js"
 import { CASCADE_ALIAS, cascadeName, shortName } from "./orchestra.js"
 import { BASE_PATH, KriyaError, models, unreachable } from "./api.js"
+import { compactionEnv } from "./compact-controls.js"
 import { turboFor } from "./presets.js"
 import { applyWorkforce, DEFAULT_MODE, modeEnv, SET_BY_PERSON, STANDALONE_SWITCHES, WORK_ENGINES } from "./modes.js"
 import { chosenLocal, LOCAL_WORKER, localPicks, localRoutes, localWorker } from "./local-model.js"
@@ -247,6 +248,12 @@ export function launchEnv(device, base = process.env, mode = DEFAULT_MODE, tier 
     env.KRIYA_LOCAL_MODEL_ID = local.model
     env.KRIYA_LOCAL_MODEL_LABEL = named[LOCAL_WORKER]
   }
+  // Harness 3.1 compact-controls (HXD-25, approved 2026-12-20): apply saved compaction settings at startup
+  // when compact-controls is on; never trust shell-supplied KRIYA_COMPACT_* values.
+  delete env.KRIYA_COMPACT_AUTO
+  delete env.KRIYA_COMPACT_THRESHOLD
+  delete env.KRIYA_COMPACT_RETAIN
+  if (env.KRIYA_COMPACT_CONTROLS === "on") Object.assign(env, compactionEnv(process.cwd()))
   // Harness 3.0 HX4 (MODES §5.1, HXD-18): Kriya Turbo only for a Standalone local model that passed
   // `kriya presets qualify`; never from the shell
   delete env.KRIYA_TURBO
@@ -500,7 +507,7 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
   if (tiers.cockpit && !(process.env[SET_BY_PERSON] ?? "").split(",").includes("cockpit")) process.env.KRIYA_COCKPIT = "on"
   // Work modes (src/work.js) decide per session whether the critic, milestones, effort and auto-continue run
   if (process.env.KRIYA_WORK_MODES === "on" && process.env.KRIYA_LOOP === "on") turned.push(...applyWorkforce(process.env, true, WORK_ENGINES))
-  if (turned.length) say(`${standalone ? "Harness 2.0 + 3.0 are on" : "Harness 2.0 is on from your Kriya owner settings"}: ${turned.join(", ")}. Turn one off with --no-<name>, e.g. --no-${turned[0]}.`)
+  if (turned.length) say(`${standalone ? "Harness 2.0 + 3.0 + 3.1 are on" : "Harness 2.0 is on from your Kriya owner settings"}: ${turned.join(", ")}. Turn one off with --no-<name>, e.g. --no-${turned[0]}.`)
   // Crew (on by default, owner 2026-12-02): each step gets its role's cartridge, shipped with Kriya
   // Harness when Kriya serves none; only where the person didn't turn cartridges off themself
   if (process.env.KRIYA_CREW === "on" && applyWorkforce(process.env, true, ["cartridges"]).length) say("Crew is on: each step gets its role's guidance (Crew page). Turn it off with --no-crew.")

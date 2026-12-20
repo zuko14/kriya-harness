@@ -386,6 +386,20 @@
   name: '@deepseek-ai/dsh-compaction-basic'
   disabled: true
   config:
+    auto: !!js >-
+      process.env.KRIYA_COMPACT_CONTROLS === 'on' ?
+      process.env.KRIYA_COMPACT_AUTO !== 'false' : true
+    thresholdRatio: !!js >-
+      ((v) => Number.isFinite(v) && v >= 0.4 && v <= 0.95 ? v :
+      0.8)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ?
+      Number(process.env.KRIYA_COMPACT_THRESHOLD || 0.8) : 0.8)
+    retainRatio: !!js >-
+      ((r, t) => Number.isFinite(r) && r >= 0.05 && r <= 0.4 && r < t / 2 ? r :
+      0.16)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ?
+      Number(process.env.KRIYA_COMPACT_RETAIN || 0.16) : 0.16, ((t) =>
+      Number.isFinite(t) && t >= 0.4 && t <= 0.95 ? t :
+      0.8)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ?
+      Number(process.env.KRIYA_COMPACT_THRESHOLD || 0.8) : 0.8))
     modelPolicies: !!js >-
       Object.entries(Object.assign((() => { try { return
       JSON.parse(process.env.KRIYA_MODEL_LIMITS || '{}') } catch { return {} }
@@ -1582,6 +1596,21 @@
 - id: kriya-activity-ui
   name: '@kriya-ai/harness-activity-ui'
   disabled: !!js process.env.KRIYA_ACTIVITY_UI !== 'on'
+- id: kriya-compact-controls
+  name: '@kriya-ai/harness-compact-controls'
+  disabled: !!js process.env.KRIYA_COMPACT_CONTROLS !== 'on'
+- id: kriya-settings-panel
+  name: '@kriya-ai/harness-settings-panel'
+  disabled: !!js process.env.KRIYA_SETTINGS_PANEL !== 'on'
+- id: kriya-web-browse
+  name: '@kriya-ai/harness-web-browse'
+  disabled: !!js process.env.KRIYA_WEB_BROWSE !== 'on'
+- id: kriya-inline-ui
+  name: '@kriya-ai/harness-inline-ui'
+  disabled: !!js process.env.KRIYA_INLINE_UI !== 'on'
+- id: kriya-github-write
+  name: '@kriya-ai/harness-github-write'
+  disabled: !!js process.env.KRIYA_GITHUB_WRITE !== 'on'
 - id: kriya-approvals
   name: '@kriya-ai/harness-approvals'
 - id: kriya-mirror
@@ -1706,6 +1735,21 @@
         config:
           - id: compaction-basic
             name: '@deepseek-ai/dsh-compaction-basic'
+            config:
+              auto: !!js >-
+                process.env.KRIYA_COMPACT_CONTROLS === 'on' ?
+                process.env.KRIYA_COMPACT_AUTO !== 'false' : true
+              thresholdRatio: !!js >-
+                ((v) => Number.isFinite(v) && v >= 0.4 && v <= 0.95 ? v :
+                0.8)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ?
+                Number(process.env.KRIYA_COMPACT_THRESHOLD || 0.8) : 0.8)
+              retainRatio: !!js >-
+                ((r, t) => Number.isFinite(r) && r >= 0.05 && r <= 0.4 && r < t
+                / 2 ? r : 0.16)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ?
+                Number(process.env.KRIYA_COMPACT_RETAIN || 0.16) : 0.16, ((t) =>
+                Number.isFinite(t) && t >= 0.4 && t <= 0.95 ? t :
+                0.8)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ?
+                Number(process.env.KRIYA_COMPACT_THRESHOLD || 0.8) : 0.8))
           - id: command-compact
             name: '@deepseek-ai/dsh-command-compact'
           - id: tool-result-pruner
@@ -1879,6 +1923,21 @@
         config:
           - id: compaction-basic
             name: '@deepseek-ai/dsh-compaction-basic'
+            config:
+              auto: !!js >-
+                process.env.KRIYA_COMPACT_CONTROLS === 'on' ?
+                process.env.KRIYA_COMPACT_AUTO !== 'false' : true
+              thresholdRatio: !!js >-
+                ((v) => Number.isFinite(v) && v >= 0.4 && v <= 0.95 ? v :
+                0.8)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ?
+                Number(process.env.KRIYA_COMPACT_THRESHOLD || 0.8) : 0.8)
+              retainRatio: !!js >-
+                ((r, t) => Number.isFinite(r) && r >= 0.05 && r <= 0.4 && r < t
+                / 2 ? r : 0.16)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ?
+                Number(process.env.KRIYA_COMPACT_RETAIN || 0.16) : 0.16, ((t) =>
+                Number.isFinite(t) && t >= 0.4 && t <= 0.95 ? t :
+                0.8)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ?
+                Number(process.env.KRIYA_COMPACT_THRESHOLD || 0.8) : 0.8))
           - id: command-compact
             name: '@deepseek-ai/dsh-command-compact'
           - id: tool-result-pruner

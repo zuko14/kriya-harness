@@ -105,8 +105,14 @@ const H3_MODULES = [
   // Wave F (HX16, HX17)
   "src/ux.js",
   "src/activity-ui.js",
+  // Harness 3.1 (default-off switches, HARNESS31_SWITCHES)
+  "src/compact-controls.js",
+  "src/settings-panel.js",
+  "src/web-browse.js",
+  "src/inline-ui.js",
+  "src/github-write.js",
   ...["bench/v3"].flatMap((dir) => (existsSync(join(ROOT, dir)) ? readdirSync(join(ROOT, dir)).filter((f) => f.endsWith(".js")).map((f) => `${dir}/${f}`) : [])),
-  ...["plugins/features", "plugins/side", "plugins/agents", "plugins/mission", "plugins/automations", "plugins/hooks", "plugins/memory", "plugins/review", "plugins/ux", "plugins/activity-ui"].flatMap((dir) =>
+  ...["plugins/features", "plugins/side", "plugins/agents", "plugins/mission", "plugins/automations", "plugins/hooks", "plugins/memory", "plugins/review", "plugins/ux", "plugins/activity-ui", "plugins/compact-controls", "plugins/settings-panel", "plugins/web-browse", "plugins/inline-ui", "plugins/github-write"].flatMap((dir) =>
     existsSync(join(ROOT, dir)) ? readdirSync(join(ROOT, dir)).filter((f) => f.endsWith(".js")).map((f) => `${dir}/${f}`) : [],
   ),
 ].filter((f) => existsSync(join(ROOT, f)))

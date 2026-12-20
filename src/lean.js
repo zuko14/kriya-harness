@@ -15,6 +15,10 @@ export const LEAN_TOOLS = Object.freeze([
   "kriya_plan", "kriya_step", "kriya_verify", "kriya_advise", "code_outline", "code_impact",
   "browser_open", "browser_read", "browser_console", "browser_click", "browser_type", "browser_press", "browser_network",
   "supabase_migrations", "supabase_migrate_local", "repo_status", "repo_diff", "web_search", "web_fetch",
+  // Harness 3.1 (HXR-73, approved 2026-12-20): each exists only when its switch is on and stays approval-gated
+  "render_widget",
+  "web_browse_open", "web_browse_read", "web_browse_screenshot", "web_browse_click", "web_browse_type", "web_browse_submit",
+  "gh_pr_write",
 ])
 
 // A lean agent's read page; the full page (src/recon.js MAX_READ_LINES) is 400 lines
@@ -63,7 +67,8 @@ export const HEAVY_FAMILIES = Object.freeze([
   ],
   // Hosted databases, deploys and providers: only when the work names them
   [
-    /^supabase_|^(deploy|provider|render|vercel)(_|$)/,
+    // render_widget (Harness 3.1 inline-ui) is a chat widget, not the Render hosting provider
+    /^supabase_|^(deploy|provider|render(?!_widget$)|vercel)(_|$)/,
     /\b(supabase|database|db|migrat\w*|sql|postgres\w*|schema|rls|seed|deploy\w*|release|render|vercel|production|staging|hosting|provider|edge function)\b/i,
   ],
 ])

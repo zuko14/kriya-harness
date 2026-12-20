@@ -170,7 +170,9 @@ export function apply(ctx) {
     ...(tracker && { engine: (id, session, installed, last) => engineView({ id, session, installed, last, tracker }) }),
   })
   const log = (error) => ctx.logger("kriya-context").warn(error)
-  ctx.effect(() => ctx.connection.fetch.register({ path: ROUTE, methods: ["GET"], requestBody: "buffered", fetch: (request) => answer(route, request, log) }))
+  // Harness 3.1 compact-controls: the tab asks for its Compaction card only when told it exists; off, this answer is as before
+  const served = process.env.KRIYA_COMPACT_CONTROLS === "on" ? async (request) => ({ ...(await route(request)), compactControls: true }) : route
+  ctx.effect(() => ctx.connection.fetch.register({ path: ROUTE, methods: ["GET"], requestBody: "buffered", fetch: (request) => answer(served, request, log) }))
   // HX12: the person's "Use these checkers" (the same confirmation `kriya diagnostics use` records); diagnostics on only
   if (process.env.KRIYA_DIAGNOSTICS === "on") {
     const confirm = diagnosticsRoute({ cwdOf })

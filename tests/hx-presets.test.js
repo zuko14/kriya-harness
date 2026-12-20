@@ -25,17 +25,42 @@ const row = (text, id) => {
 const unfold = (text) => text.replace(/: >-\n((?: {12,}\S.*\n)+)/g, (_, lines) => `: ${lines.trim().split(/\n\s+/).join(" ")}\n`)
 const plugins = (text) => unfold(`${text.slice(text.indexOf("    plugins:\n")).replace(/^#.*\n/gm, "")}\n`).trimEnd()
 
-test("HXT-PRE-01: Kriya Standard's belt is DSH standard's, with Kriya's persona; the bundle's rows are generated", () => {
+const COMPACTION_DUMP = [
+  "            config:",
+  "              auto: !!js >-",
+  "                process.env.KRIYA_COMPACT_CONTROLS === 'on' ?",
+  "                process.env.KRIYA_COMPACT_AUTO !== 'false' : true",
+  "              thresholdRatio: !!js >-",
+  "                ((v) => Number.isFinite(v) && v >= 0.4 && v <= 0.95 ? v :",
+  "                0.8)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ?",
+  "                Number(process.env.KRIYA_COMPACT_THRESHOLD || 0.8) : 0.8)",
+  "              retainRatio: !!js >-",
+  "                ((r, t) => Number.isFinite(r) && r >= 0.05 && r <= 0.4 && r < t",
+  "                / 2 ? r : 0.16)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ?",
+  "                Number(process.env.KRIYA_COMPACT_RETAIN || 0.16) : 0.16, ((t) =>",
+  "                Number.isFinite(t) && t >= 0.4 && t <= 0.95 ? t :",
+  "                0.8)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ?",
+  "                Number(process.env.KRIYA_COMPACT_THRESHOLD || 0.8) : 0.8))",
+  "",
+].join("\n")
+
+test("HXT-PRE-01: Kriya Standard's belt is DSH standard's, with Kriya's persona and HXD-25 compaction; the bundle's rows are generated", () => {
   assert.equal(bundledPresetRows(), presetRows(), "bundle/cordis.patch.yml is out of date: node src/presets.js --write")
   const text = dump()
   const standard = row(text, "preset-standard")
   const kriya = row(text, "preset-kriya-standard")
   assert.ok(standard && kriya, "both preset rows are composed in the Web UI profile")
-  assert.equal(plugins(kriya), plugins(standard).replace("You are a coding agent powered by the {{model}} model.", PERSONA))
+  assert.ok(plugins(kriya).includes(COMPACTION_DUMP), "kriya-standard carries the guarded HXD-25 compaction config")
+  assert.ok(!plugins(standard).includes("KRIYA_COMPACT_CONTROLS"), "DSH's standard preset stays untouched")
+  assert.equal(plugins(kriya).replace(COMPACTION_DUMP, ""), plugins(standard).replace("You are a coding agent powered by the {{model}} model.", PERSONA))
   assert.match(unfold(kriya).replace(/disabled: !!js >-\n((?: {4}\S.*\n)+)/, (_, body) => `disabled: !!js ${body.trim().split(/\n\s+/).join(" ")}\n`), /disabled: !!js process\.env\.KRIYA_PRESETS !== 'on' \|\| ctx\.get\('profileContext'\)\?\.name !== 'kriya'/)
   assert.match(kriya, /order: -2/)
   // Turbo is DSH's ptc the same way
-  assert.equal(plugins(row(text, "preset-kriya-turbo")), plugins(row(text, "preset-ptc")).replace("You are a coding agent powered by the {{model}} model.", PERSONA))
+  const turbo = row(text, "preset-kriya-turbo")
+  const ptc = row(text, "preset-ptc")
+  assert.ok(plugins(turbo).includes(COMPACTION_DUMP), "kriya-turbo carries the guarded HXD-25 compaction config")
+  assert.ok(!plugins(ptc).includes("KRIYA_COMPACT_CONTROLS"), "DSH's ptc preset stays untouched")
+  assert.equal(plugins(turbo).replace(COMPACTION_DUMP, ""), plugins(ptc).replace("You are a coding agent powered by the {{model}} model.", PERSONA))
   assert.deepEqual(SWITCHES.find(([f]) => f === "kriya-presets"), ["kriya-presets", "KRIYA_PRESETS", false])
   assert.ok(HARNESS3_SWITCHES.includes("kriya-presets"))
 })

@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process"
 import { accessSync, constants, mkdirSync } from "node:fs"
 
-import { HARNESS3_SWITCHES, SWITCHES } from "./modes.js"
+import { HARNESS3_SWITCHES, HARNESS31_SWITCHES, SWITCHES } from "./modes.js"
+import { browserTarget } from "./browser.js"
 import { kriyaHome } from "./paths.js"
 import { runsDir } from "./runrecord.js"
 
@@ -58,9 +59,18 @@ const CHECKS = {
   steer: () => undefined,
   // Live step checklist and collapsible activity bar (web surface; works with or without loop)
   "activity-ui": () => undefined,
+  // Harness 3.1 (REAUDIT HXR-67…HXR-71). Compaction settings apply at next start in Kriya's presets and headless kriya run (HXD-25)
+  "compact-controls": () => undefined,
+  "settings-panel": () => undefined,
+  "hooks-v2": ({ env }) => needs(env, ["KRIYA_HOOKS", "hooks"]),
+  "web-browse": () => (browserTarget() ? undefined : "needs Google Chrome or another Chromium browser on this computer"),
+  "inline-ui": () => undefined,
+  "github-write": ({ env }) => needs(env, ["KRIYA_REPO_TOOLS", "repo-tools"]) ?? (hasGh() ? undefined : "needs the GitHub CLI (gh) on this computer"),
 }
 
-const hasGit = () => spawnSync("git", ["--version"], { stdio: "ignore" }).status === 0
+const hasGh = () => spawnSync("gh", ["--version"], { stdio: "ignore", windowsHide: true }).status === 0
+
+const hasGit = () => spawnSync("git", ["--version"], { stdio: "ignore", windowsHide: true }).status === 0
 
 /** The first switch a feature needs that is off, as a reason; undefined when all are on */
 const needs = (env, ...required) => {
@@ -72,8 +82,8 @@ const needs = (env, ...required) => {
  * The matrix: one row per 3.0 switch, in SWITCHES order.
  * @returns {{ switch: string, variable: string, state: "on" | "off" | "unavailable", reason: string }[]}
  */
-export function featureMatrix({ env = process.env, home = kriyaHome() } = {}) {
-  return SWITCHES.filter(([flag]) => HARNESS3_SWITCHES.includes(flag)).map(([flag, variable]) => {
+export function featureMatrix({ env = process.env, home = kriyaHome(), list = HARNESS3_SWITCHES } = {}) {
+  return SWITCHES.filter(([flag]) => list.includes(flag)).map(([flag, variable]) => {
     const missing = CHECKS[flag] ? CHECKS[flag]({ env, home }) : "no self-check yet"
     const on = env[variable] === "on"
     if (on && missing) return { switch: flag, variable, state: "unavailable", reason: missing }
@@ -87,5 +97,8 @@ export function doctorFeatures({ say = (line) => process.stdout.write(`${line}\n
   const rows = featureMatrix(options)
   say("Kriya Harness 3.0 features (all off by default):")
   for (const row of rows) say(`  ${row.state.padEnd(11)} ${row.switch.padEnd(14)} ${row.reason}`)
-  return rows.every((row) => row.state !== "unavailable")
+  const next = featureMatrix({ ...options, list: HARNESS31_SWITCHES })
+  say("Kriya Harness 3.1 features (off in signed-in mode; on in Standalone):")
+  for (const row of next) say(`  ${row.state.padEnd(11)} ${row.switch.padEnd(16)} ${row.reason}`)
+  return [...rows, ...next].every((row) => row.state !== "unavailable")
 }

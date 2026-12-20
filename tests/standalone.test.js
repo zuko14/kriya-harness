@@ -243,7 +243,7 @@ test("SA-RUN-01: kriya run --standalone, no device.json: own orchestration + car
   const report = JSON.stringify({ exit: run.code, chats: chats.map((c) => c.model), builders: provider.builders, stderr: run.stderr.slice(-2500) }, null, 1)
   assert.equal(run.code, 0, report)
   assert.match(run.stderr, /Not signed in to Kriya\. Standalone Mode/, report)
-  assert.match(run.stderr, /Harness 2\.0 \+ 3\.0 are on: .*cartridges.*orchestra.*gates/, report)
+  assert.match(run.stderr, /Harness 2\.0 \+ 3\.0 \+ 3\.1 are on: .*cartridges.*orchestra.*gates/, report)
   assert.doesNotMatch(run.stderr, /did not activate/, report)
   assert.match(run.stderr, /your orchestration: Custom · fake\/head-model leads, Custom · fake\/worker-model builds/, report)
   assert.ok(chats.length >= 3, report)
@@ -328,7 +328,7 @@ test("SA-WEB: plain `kriya` boots the real Web UI signed out, every plugin activ
     const shown = output.replace(/[A-Za-z0-9_-]{43}/g, "<token>").slice(0, 3000)
     assert.equal(status, 401, shown)
     assert.match(output, /Standalone Mode/, shown)
-    assert.match(output, /Harness 2\.0 \+ 3\.0 are on: anchor, loop-v2, tiered-tests, auto-continue, auto-check, effort, cartridges, orchestra, gates, critic, milestones, grounding, repo-tools, deploy, explore, runstrip, provider-tools, work-modes, run-record, modes3, verify-at-end, kriya-presets, custom-modes, commands, side, agents, best-of-n, swarm2, governor, mission, context-engine, tool-search, tool-repair, route-policy, diagnostics, automations, local-memory, recall, skill-drafts, rules2, hooks, cc-compat, mcp-oauth, review-loop, steer, activity-ui/, shown)
+    assert.match(output, /Harness 2\.0 \+ 3\.0 \+ 3\.1 are on: anchor, loop-v2, tiered-tests, auto-continue, auto-check, effort, cartridges, orchestra, gates, critic, milestones, grounding, repo-tools, deploy, explore, runstrip, provider-tools, work-modes, run-record, modes3, verify-at-end, kriya-presets, custom-modes, commands, side, agents, best-of-n, swarm2, governor, mission, context-engine, tool-search, tool-repair, route-policy, diagnostics, automations, local-memory, recall, skill-drafts, rules2, hooks, cc-compat, mcp-oauth, review-loop, steer, activity-ui, compact-controls, settings-panel, hooks-v2, web-browse, inline-ui, github-write/, shown)
     assert.match(output, /no model is set up yet: open the Developer tab/, shown)
     assert.doesNotMatch(output, /startup failed|did not activate|Unhandled|unhandled rejection/i, shown)
   } finally {

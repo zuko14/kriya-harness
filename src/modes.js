@@ -248,10 +248,27 @@ export const SWITCHES = [
   // Live step checklist and collapsible activity bar (plugins/activity-ui, src/activity-ui.js): proof-backed
   // plan checklist + single collapsed live activity drawer in conversation.input.dock; off by default
   ["activity-ui", "KRIYA_ACTIVITY_UI", false],
+  // Harness 3.1 (Kriya-Tavi docs/kriya-harness/upgrade_3.0/REAUDIT.md HXR-67…HXR-71): every switch stays off by default
+  // in SWITCHES, HARNESS3_SWITCHES and WORKFORCE_SWITCHES; on by default in STANDALONE_SWITCHES (owner, 2026-12-20)
+  // Auto-compact controls and /compact-focus (src/compact-controls.js, plugins/compact-controls, the Context tab)
+  ["compact-controls", "KRIYA_COMPACT_CONTROLS", false],
+  // The Settings page: every switch grouped, search, per-project settings, reset (src/settings-panel.js, plugins/settings-panel)
+  ["settings-panel", "KRIYA_SETTINGS_PANEL", false],
+  // Hooks v2 (src/hooks.js, plugins/hooks): Notification, SubagentStop, PreCompact, SessionEnd and type "prompt" hooks; needs hooks
+  ["hooks-v2", "KRIYA_HOOKS_V2", false],
+  // Live web browsing on external sites (src/web-browse.js, plugins/web-browse): its own isolated profile, per-origin approval
+  ["web-browse", "KRIYA_WEB_BROWSE", false],
+  // Inline widgets in chat (src/inline-ui.js, plugins/inline-ui): render_widget in a sandboxed iframe with a strict CSP
+  ["inline-ui", "KRIYA_INLINE_UI", false],
+  // GitHub pull request writes (src/github-write.js, plugins/github-write): exact per-call approval, never merge; needs repo-tools
+  ["github-write", "KRIYA_GITHUB_WRITE", false],
 ]
 
 /** The Harness 3.0 switches (`--harness3` turns on the ones the person didn't set); in neither default list */
 export const HARNESS3_SWITCHES = Object.freeze(["run-record", "modes3", "verify-at-end", "kriya-presets", "custom-modes", "commands", "side", "agents", "best-of-n", "swarm2", "governor", "mission", "context-engine", "tool-search", "tool-repair", "route-policy", "diagnostics", "automations", "local-memory", "recall", "skill-drafts", "rules2", "hooks", "cc-compat", "mcp-oauth", "review-loop", "steer", "activity-ui"])
+
+/** The Harness 3.1 switches: off in SWITCHES/WORKFORCE_SWITCHES and not turned on by `--harness3`; on in STANDALONE_SWITCHES */
+export const HARNESS31_SWITCHES = Object.freeze(["compact-controls", "settings-panel", "hooks-v2", "web-browse", "inline-ui", "github-write"])
 
 /** The engines the work modes decide per session (src/work.js engines), on with them unless the person set one */
 export const WORK_ENGINES = Object.freeze(["critic", "milestones", "effort", "auto-continue"])
@@ -277,11 +294,12 @@ export function editDefault(env = process.env, platform = `${process.platform}-$
 }
 
 /**
- * Switches the person may turn on or off (the Developer tab: the first two; the Kriya features page: the
- * 3.0 ones the owner marked person-controlled, HXD-20, 2026-12-19), kept per computer in ~/.kriya/switches.json.
- * Never automations, hooks or route-policy: those stay a flag or variable the person sets each start.
+ * Switches the person may turn on or off (the Developer tab: the first two; the Kriya features / Settings
+ * pages: the 3.0 and UI-only 3.1 ones the owner marked person-controlled, HXD-20, 2026-12-19 & 2026-12-20),
+ * kept per computer in ~/.kriya/switches.json.
+ * Never hooks, hooks-v2, automations, route-policy, web-browse or github-write: those stay a flag each start.
  */
-export const SAVED_SWITCHES = Object.freeze(["repo-tools", "provider-tools", "side", "agents", "commands", "diagnostics", "context-engine", "tool-search", "local-memory", "recall"])
+export const SAVED_SWITCHES = Object.freeze(["repo-tools", "provider-tools", "side", "agents", "commands", "diagnostics", "context-engine", "tool-search", "local-memory", "recall", "activity-ui", "compact-controls", "inline-ui"])
 
 const savedFile = () => join(process.env.KRIYA_HOME || join(homedir(), ".kriya"), "switches.json")
 
@@ -351,10 +369,10 @@ export const WORKFORCE_SWITCHES = Object.freeze(["cartridges", "orchestra", "gat
 // Tiered tests and auto-continue too (owner, 2026-12-05: "everything we built on by default" in
 // Standalone): the plan's last step still runs the full check; continues stay capped (3 a session)
 // and stop at KRIYA_DAILY_CAP_USD.
-// Harness 3.0 + activity-ui (HXD-15, owner, 2026-12-19: turn on everything built end to end in
-// Standalone Mode); SWITCHES defaults, WORKFORCE_SWITCHES, SAVED_SWITCHES and bundle rows stay off
-// until chosen, and every switch still yields to --no-<name> or KRIYA_<NAME>=off.
-export const STANDALONE_SWITCHES = Object.freeze([...WORKFORCE_SWITCHES.filter((flag) => flag !== "mcp"), "loop-v2", "anchor", "repo-tools", "provider-tools", "deploy", "tiered-tests", "auto-continue", "auto-check", "effort", "work-modes", ...HARNESS3_SWITCHES])
+// Harness 3.0 + 3.1 (HXD-15, owner, 2026-12-19 & 2026-12-20: turn on everything built end to end in
+// Standalone Mode); SWITCHES defaults, WORKFORCE_SWITCHES, HARNESS3_SWITCHES and signed-in defaults stay
+// off until chosen, and every switch still yields to --no-<name> or KRIYA_<NAME>=off.
+export const STANDALONE_SWITCHES = Object.freeze([...WORKFORCE_SWITCHES.filter((flag) => flag !== "mcp"), "loop-v2", "anchor", "repo-tools", "provider-tools", "deploy", "tiered-tests", "auto-continue", "auto-check", "effort", "work-modes", ...HARNESS3_SWITCHES, ...HARNESS31_SWITCHES])
 
 /**
  * Turns on the owner's Harness 2.0 switches the person didn't set, when Kriya

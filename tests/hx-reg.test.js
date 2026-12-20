@@ -5,7 +5,7 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 
 import { planTiers } from "../src/launch.js"
-import { applyWorkforce, HARNESS3_SWITCHES, STANDALONE_SWITCHES, switchEnv, SWITCHES, WORKFORCE_SWITCHES } from "../src/modes.js"
+import { applyWorkforce, HARNESS3_SWITCHES, HARNESS31_SWITCHES, STANDALONE_SWITCHES, switchEnv, SWITCHES, WORKFORCE_SWITCHES } from "../src/modes.js"
 import { startFakeKriya } from "./fake-kriya.js"
 import { SESSIONS, snapshot } from "./fixtures/hx/sessions.js"
 
@@ -29,9 +29,30 @@ const rows = (yml) =>
     )
     .filter(Boolean)
 
-// The one 2.6.0 value 3.0 may change (CHANGE_IMPACT §3, bundle row; HX4, owner decision HXD-03): the preset
-// registry's default, as an expression that still names DSH's `standard` with kriya-presets off
-const ALLOWED = [["    default: standard", "    default: !!js 'process.env.KRIYA_PRESETS === ''on'' ? ''kriya-standard'' : ''standard'''"]]
+// The two 2.6.0 values 3.0/3.1 may change (CHANGE_IMPACT §3, bundle rows; HX4 HXD-03, 3.1 HXD-25):
+// 1. the preset registry's default, still naming DSH's `standard` with kriya-presets off;
+// 2. top-level compaction-basic's auto/thresholdRatio/retainRatio, evaluating to DSH defaults (true, 0.8, 0.16) with compact-controls off.
+const COMPACT_BLOCK = [
+  "    auto: !!js >-",
+  "      process.env.KRIYA_COMPACT_CONTROLS === 'on' ?",
+  "      process.env.KRIYA_COMPACT_AUTO !== 'false' : true",
+  "    thresholdRatio: !!js >-",
+  "      ((v) => Number.isFinite(v) && v >= 0.4 && v <= 0.95 ? v :",
+  "      0.8)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ?",
+  "      Number(process.env.KRIYA_COMPACT_THRESHOLD || 0.8) : 0.8)",
+  "    retainRatio: !!js >-",
+  "      ((r, t) => Number.isFinite(r) && r >= 0.05 && r <= 0.4 && r < t / 2 ? r :",
+  "      0.16)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ?",
+  "      Number(process.env.KRIYA_COMPACT_RETAIN || 0.16) : 0.16, ((t) =>",
+  "      Number.isFinite(t) && t >= 0.4 && t <= 0.95 ? t :",
+  "      0.8)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ?",
+  "      Number(process.env.KRIYA_COMPACT_THRESHOLD || 0.8) : 0.8))",
+  "",
+].join("\n")
+const ALLOWED = [
+  ["    default: standard", "    default: !!js 'process.env.KRIYA_PRESETS === ''on'' ? ''kriya-standard'' : ''standard'''"],
+  ["", COMPACT_BLOCK],
+]
 // The dump folds a long `disabled` expression over lines (`!!js >-`); read it as the one line it is
 const unfold = (row) => row.replace(/disabled: !!js >-\n((?:[ ]{4,}.*(?:\n|$))+)/, (_, body) => `disabled: !!js ${body.split("\n").map((l) => l.trim()).filter(Boolean).join(" ")}\n`)
 const allowed = (row) => ALLOWED.reduce((r, [before, after]) => r.replace(after, before), row)
@@ -60,42 +81,52 @@ for (const name of Object.keys(SESSIONS)) {
 
 // 2.6.0's environment, plus each 3.0 switch's variable set to "off" (and nothing else new)
 const H3 = SWITCHES.filter(([flag]) => HARNESS3_SWITCHES.includes(flag)).map(([, variable]) => variable)
+// Harness 3.1: each switch variable "off" by default, in every mode
+const H31 = SWITCHES.filter(([flag]) => HARNESS31_SWITCHES.includes(flag)).map(([, variable]) => variable)
 const envOf = (list, advertised) => {
   const env = {}
   switchEnv([], env, {})
   applyWorkforce(env, advertised, list)
-  for (const variable of H3) {
+  for (const variable of [...H3, ...H31]) {
     assert.equal(env[variable], "off", variable)
     delete env[variable]
   }
   return env
 }
 
-test("HXT-REG-04/05: signed-in workforce list keeps no 3.0 switch; Standalone turns all 3.0 switches on (HXD-15, 2026-12-19)", () => {
+test("HXT-REG-04/05: signed-in workforce list keeps no 3.0/3.1 switch; Standalone turns all 3.0 + 3.1 switches on (HXD-15)", () => {
   for (const flag of HARNESS3_SWITCHES) {
     assert.ok(!WORKFORCE_SWITCHES.includes(flag), `workforce must not include ${flag}`)
     assert.ok(STANDALONE_SWITCHES.includes(flag), `standalone must include ${flag}`)
   }
-  const byDefaultOff = new Set(SWITCHES.filter(([flag, , byDefault]) => HARNESS3_SWITCHES.includes(flag) && !byDefault).map(([flag]) => flag))
-  assert.equal(byDefaultOff.size, HARNESS3_SWITCHES.length, "every 3.0 switch stays default false in SWITCHES")
+  for (const flag of HARNESS31_SWITCHES) {
+    assert.ok(!HARNESS3_SWITCHES.includes(flag), `harness3 must not include ${flag}`)
+    assert.ok(!WORKFORCE_SWITCHES.includes(flag), `workforce must not include ${flag}`)
+    assert.ok(STANDALONE_SWITCHES.includes(flag), `standalone must include ${flag}`)
+  }
+  const byDefaultOff = new Set(SWITCHES.filter(([flag, , byDefault]) => (HARNESS3_SWITCHES.includes(flag) || HARNESS31_SWITCHES.includes(flag)) && !byDefault).map(([flag]) => flag))
+  assert.equal(byDefaultOff.size, HARNESS3_SWITCHES.length + HARNESS31_SWITCHES.length, "every 3.0 and 3.1 switch stays default false in SWITCHES")
 })
 
-test("HXT-REG-04: Standalone defaults equal 2.6.0's plus every Harness 3.0 switch (HXD-15, 2026-12-19)", () => {
+test("HXT-REG-04: Standalone defaults equal 2.6.0's plus every Harness 3.0 and 3.1 switch (HXD-15, 2026-12-20)", () => {
   const env = {}
   switchEnv([], env, {})
   applyWorkforce(env, true, STANDALONE_SWITCHES)
-  for (const variable of H3) {
+  for (const variable of [...H3, ...H31]) {
     assert.equal(env[variable], "on", variable)
     delete env[variable]
   }
   assert.deepEqual(env, json(join(HX, "switches-2.6.0.json")).standalone)
-  // Every 3.0 switch still yields to the person's explicit --no-<name>
+  // Every 3.0 and 3.1 switch still yields to the person's explicit --no-<name>
   const declined = {}
-  switchEnv(["--no-hooks", "--no-automations", "--no-activity-ui"], declined, {})
+  switchEnv(["--no-hooks", "--no-automations", "--no-activity-ui", "--no-compact-controls", "--no-web-browse", "--no-github-write"], declined, {})
   applyWorkforce(declined, true, STANDALONE_SWITCHES)
   assert.equal(declined.KRIYA_HOOKS, "off")
   assert.equal(declined.KRIYA_AUTOMATIONS, "off")
   assert.equal(declined.KRIYA_ACTIVITY_UI, "off")
+  assert.equal(declined.KRIYA_COMPACT_CONTROLS, "off")
+  assert.equal(declined.KRIYA_WEB_BROWSE, "off")
+  assert.equal(declined.KRIYA_GITHUB_WRITE, "off")
 })
 
 test("HXT-REG-05: signed-in defaults are 2.6.0's; GET /models without v3 turns nothing new on", async (t) => {

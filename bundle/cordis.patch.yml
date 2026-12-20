@@ -70,9 +70,17 @@
 
 # Harness upgrade U3: compaction headroom per tier from the same limits, so
 # DSH's trigger (W − O − headroom) stays positive on a small window. No
-# limits, no policies: DSH's defaults, as before
+# limits, no policies: DSH's defaults, as before.
+# Harness 3.1 (HXD-25, approved 2026-12-20): saved autoCompact, thresholdRatio
+# and retainRatio apply here for headless kriya run when compact-controls is on;
+# off or invalid values evaluate identically to DSH defaults (true, 0.8, 0.16).
 - id: compaction-basic
   config:
+    auto: !!js "process.env.KRIYA_COMPACT_CONTROLS === 'on' ? process.env.KRIYA_COMPACT_AUTO !== 'false' : true"
+    thresholdRatio: !!js >-
+      ((v) => Number.isFinite(v) && v >= 0.4 && v <= 0.95 ? v : 0.8)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ? Number(process.env.KRIYA_COMPACT_THRESHOLD || 0.8) : 0.8)
+    retainRatio: !!js >-
+      ((r, t) => Number.isFinite(r) && r >= 0.05 && r <= 0.4 && r < t / 2 ? r : 0.16)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ? Number(process.env.KRIYA_COMPACT_RETAIN || 0.16) : 0.16, ((t) => Number.isFinite(t) && t >= 0.4 && t <= 0.95 ? t : 0.8)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ? Number(process.env.KRIYA_COMPACT_THRESHOLD || 0.8) : 0.8))
     modelPolicies: !!js >-
       Object.entries(Object.assign((() => { try { return JSON.parse(process.env.KRIYA_MODEL_LIMITS || '{}') } catch { return {} } })(),
       Object.fromEntries((() => { try { return JSON.parse(process.env.KRIYA_OWN_MODELS || '[]') } catch { return [] } })()
@@ -621,6 +629,43 @@
       name: '@kriya-ai/harness-activity-ui'
       disabled: !!js process.env.KRIYA_ACTIVITY_UI !== 'on'
 
+# Harness 3.1 (Kriya-Tavi docs/kriya-harness/upgrade_3.0/REAUDIT.md HXR-67…HXR-71): one row per
+# capability, each off unless its own switch. Hooks v2 rides on kriya-hooks (KRIYA_HOOKS_V2 inside it).
+# Compaction controls (plugins/compact-controls): /compact-focus, the Context tab's settings and
+# Compact now with a focus. Off unless --compact-controls (KRIYA_COMPACT_CONTROLS=on)
+- insert:
+    - id: kriya-compact-controls
+      name: '@kriya-ai/harness-compact-controls'
+      disabled: !!js process.env.KRIYA_COMPACT_CONTROLS !== 'on'
+
+# The Kriya settings page (plugins/settings-panel): every switch grouped, search, per-project
+# settings, reset. Off unless --settings-panel (KRIYA_SETTINGS_PANEL=on)
+- insert:
+    - id: kriya-settings-panel
+      name: '@kriya-ai/harness-settings-panel'
+      disabled: !!js process.env.KRIYA_SETTINGS_PANEL !== 'on'
+
+# Live web browsing on other sites (plugins/web-browse): an isolated profile, each origin
+# approved by the person, every request checked. Off unless --web-browse (KRIYA_WEB_BROWSE=on)
+- insert:
+    - id: kriya-web-browse
+      name: '@kriya-ai/harness-web-browse'
+      disabled: !!js process.env.KRIYA_WEB_BROWSE !== 'on'
+
+# Inline widgets (plugins/inline-ui): render_widget in a sandboxed frame with a strict CSP.
+# Off unless --inline-ui (KRIYA_INLINE_UI=on)
+- insert:
+    - id: kriya-inline-ui
+      name: '@kriya-ai/harness-inline-ui'
+      disabled: !!js process.env.KRIYA_INLINE_UI !== 'on'
+
+# GitHub pull request writes (plugins/github-write): each exactly approved, never a merge.
+# Off unless --github-write (KRIYA_GITHUB_WRITE=on)
+- insert:
+    - id: kriya-github-write
+      name: '@kriya-ai/harness-github-write'
+      disabled: !!js process.env.KRIYA_GITHUB_WRITE !== 'on'
+
 # Kriya modes (src/modes.js): the launcher sets KRIYA_SANDBOX,
 # KRIYA_APPROVAL and KRIYA_PRESET from `--mode`; anything else falls back
 # to Ask (the HD-02 default: workspace-write, approvals ask). DSH's `never`
@@ -792,6 +837,12 @@
             config:
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
+                config:
+                  auto: !!js "process.env.KRIYA_COMPACT_CONTROLS === 'on' ? process.env.KRIYA_COMPACT_AUTO !== 'false' : true"
+                  thresholdRatio: !!js >-
+                    ((v) => Number.isFinite(v) && v >= 0.4 && v <= 0.95 ? v : 0.8)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ? Number(process.env.KRIYA_COMPACT_THRESHOLD || 0.8) : 0.8)
+                  retainRatio: !!js >-
+                    ((r, t) => Number.isFinite(r) && r >= 0.05 && r <= 0.4 && r < t / 2 ? r : 0.16)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ? Number(process.env.KRIYA_COMPACT_RETAIN || 0.16) : 0.16, ((t) => Number.isFinite(t) && t >= 0.4 && t <= 0.95 ? t : 0.8)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ? Number(process.env.KRIYA_COMPACT_THRESHOLD || 0.8) : 0.8))
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner
@@ -920,6 +971,12 @@
             config:
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
+                config:
+                  auto: !!js "process.env.KRIYA_COMPACT_CONTROLS === 'on' ? process.env.KRIYA_COMPACT_AUTO !== 'false' : true"
+                  thresholdRatio: !!js >-
+                    ((v) => Number.isFinite(v) && v >= 0.4 && v <= 0.95 ? v : 0.8)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ? Number(process.env.KRIYA_COMPACT_THRESHOLD || 0.8) : 0.8)
+                  retainRatio: !!js >-
+                    ((r, t) => Number.isFinite(r) && r >= 0.05 && r <= 0.4 && r < t / 2 ? r : 0.16)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ? Number(process.env.KRIYA_COMPACT_RETAIN || 0.16) : 0.16, ((t) => Number.isFinite(t) && t >= 0.4 && t <= 0.95 ? t : 0.8)(process.env.KRIYA_COMPACT_CONTROLS === 'on' ? Number(process.env.KRIYA_COMPACT_THRESHOLD || 0.8) : 0.8))
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner

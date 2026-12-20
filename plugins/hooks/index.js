@@ -1,11 +1,12 @@
 import { createUserMessage } from "@deepseek-ai/dsh-llm"
 
 import { projectsOf } from "../mission/index.js"
-import { commandsOf, hookPayload, hooksFor, HooksError, LIMITS, loadHooks, personalHooksFile, pluginHooksFiles, projectHooksFile, runHooks } from "../../src/hooks.js"
+import { commandsOf, hookPayload, hooksFor, HooksError, LIMITS, loadHooks, parsePromptDecision, personalHooksFile, pluginHooksFiles, projectHooksFile, PROMPT_CALLS_PER_TURN, PROMPT_SYSTEM, promptInput, runHooks } from "../../src/hooks.js"
 import { kriyaHome } from "../../src/paths.js"
 import { record } from "../../src/runrecord.js"
 import { projectRoot } from "../../src/skill-switches.js"
 import { trust, untrust } from "../../src/trust.js"
+import { hooksV2 } from "./v2.js"
 
 // Hooks, node half (Harness 3.0 HX14, HXD-12; Kriya-Tavi docs/kriya-harness/upgrade_3.0/CONNECTIVITY.md
 // §1). PreToolUse on tools/pre-execute (exit 2 denies; it never allows), PostToolUse on
@@ -20,10 +21,10 @@ export const inject = ["tools", "shell", "shellEnv"]
 export const ROUTE = "/api/kriya.hooks"
 const RECENT = 30
 
-const text = (s) => createUserMessage({ content: [{ type: "text", text: s }], source: { kind: "kriya-hooks", form: "notice", summary: "hook" } })
+export const text = (s) => createUserMessage({ content: [{ type: "text", text: s }], source: { kind: "kriya-hooks", form: "notice", summary: "hook" } })
 
 /** The page's route: every hooks file of the open projects and the person's, with its commands */
-export function hooksRoute({ projects = () => [], recent = [], home = kriyaHome() } = {}) {
+export function hooksRoute({ projects = () => [], recent = [], home = kriyaHome(), v2 = false } = {}) {
   const known = () => [...projects().filter((p) => p.directory).map((p) => projectHooksFile(projectRoot(p.directory))), personalHooksFile(home), ...pluginHooksFiles(home)]
   return async (request) => {
     const reply = (body, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } })
@@ -38,9 +39,9 @@ export function hooksRoute({ projects = () => [], recent = [], home = kriyaHome(
         return reply({ error: "Unknown action." }, 400)
       }
       const files = []
-      for (const p of projects().filter((x) => x.directory)) for (const f of loadHooks(projectRoot(p.directory), home).filter((x) => x.scope === "project")) files.push({ ...f, project: p.title })
-      for (const f of loadHooks(null, home)) files.push({ ...f, project: null })
-      return reply({ files: files.map(({ parsed, ...f }) => ({ ...f, commands: parsed ? commandsOf(parsed) : [], unsupported: parsed?.unsupported ?? [] })), recent })
+      for (const p of projects().filter((x) => x.directory)) for (const f of loadHooks(projectRoot(p.directory), home, { v2 }).filter((x) => x.scope === "project")) files.push({ ...f, project: p.title })
+      for (const f of loadHooks(null, home, { v2 })) files.push({ ...f, project: null })
+      return reply({ files: files.map(({ parsed, ...f }) => ({ ...f, commands: parsed ? commandsOf(parsed) : [], unsupported: parsed?.unsupported ?? [] })), recent, ...(v2 && { v2: true }) })
     } catch (error) {
       if (error instanceof HooksError || error instanceof SyntaxError) return reply({ error: error.message }, 400)
       return reply({ error: "Hooks couldn't do that; see the terminal." }, 500)
@@ -50,8 +51,15 @@ export function hooksRoute({ projects = () => [], recent = [], home = kriyaHome(
 
 export function apply(ctx, env = process.env) {
   for (const seam of ["on", "shell", "shellEnv", "tools"]) if (!ctx?.[seam]) throw new Error(`kriya-hooks: the DSH seam ctx.${seam} is missing; hooks can't load.`)
+  // Hooks v2 recursion guard: a Kriya started by one of the person's hook commands (only v2 sets this) runs no hooks
+  if (env.KRIYA_HOOKS_SUBCALL === "1") {
+    ctx.logger?.("kriya-hooks")?.warn?.("Started from a hook: hooks are off in this run so a hook can't start itself again.")
+    return
+  }
   const home = kriyaHome()
   const rec = env.KRIYA_RUN_RECORD === "on"
+  // Hooks v2 (switch hooks-v2, REAUDIT HXR-68): off, every line below runs exactly as v1
+  const v2 = env.KRIYA_HOOKS_V2 === "on"
   const recent = []
   const remember = (entry) => {
     recent.unshift({ at: new Date().toISOString(), ...entry })
@@ -66,9 +74,35 @@ export function apply(ctx, env = process.env) {
     const result = await (await ctx.shell.execute(spec)).result()
     return { exitCode: result.timedOut ? null : result.exitCode, timedOut: result.timedOut, stdout: result.stdout.text, stderr: result.stderr.text }
   }
-  const files = (agent) => loadHooks(projectRoot(cwdOf(agent)), home)
+  const files = (agent) => loadHooks(projectRoot(cwdOf(agent)), home, { v2 })
   const note = (agent, kind, fields) => rec && cwdOf(agent) && record(cwdOf(agent), agent.session.id, kind, fields)
   const failures = (agent, event, r) => r.failed.length && note(agent, "hooks", { event, failed: r.failed.length, timedOut: r.failed.filter((f) => f.timedOut).length })
+  // v2: prompt hooks (a bounded model call with no tools and no session id, deny-only, PROMPT_CALLS_PER_TURN a turn) and the
+  // subcall marker in every command's environment; v1: neither, so runHooks gets exactly v1's options
+  const turns = new WeakMap()
+  const promptRunner = (agent) => async (hook, payload) => {
+    const turn = turns.get(agent) ?? { n: 0 }
+    turns.set(agent, turn)
+    if (++turn.n > PROMPT_CALLS_PER_TURN) throw Object.assign(new Error(`more than ${PROMPT_CALLS_PER_TURN} prompt hooks this turn`), { capped: true })
+    const llm = ctx.get("llm")
+    if (!llm?.stream) throw new Error("the model service isn't loaded")
+    const header = agent?.session?.requestHeader?.()?.config
+    const provider = header?.provider ?? agent?.options?.provider
+    const allowed = String(env.KRIYA_ALLOWED_TIERS ?? "").split(",").filter(Boolean)
+    const model = provider === "kriya" && (!allowed.length || allowed.includes(hook.model)) ? hook.model : (header?.model ?? agent?.options?.model)
+    if (!provider || !model) throw new Error("no model to ask yet (send a message first)")
+    let text = ""
+    const signal = AbortSignal.timeout(hook.timeout * 1000)
+    for await (const chunk of llm.stream({ provider, model, system: PROMPT_SYSTEM, messages: [{ role: "user", content: [{ type: "text", text: promptInput(hook, payload) }] }], maxTokens: 300, signal })) {
+      if (chunk?.type === "text-delta") text += chunk.text
+      else if (chunk?.type === "finish" && (chunk.reason?.kind === "error" || chunk.reason?.kind === "aborted")) throw Object.assign(new Error(String(chunk.reason.failure?.message ?? `the model call ${chunk.reason.kind === "aborted" ? "was stopped" : "failed"}`).slice(0, 120)), { timedOut: signal.aborted })
+      if (text.length > 4000) break
+    }
+    const answer = parsePromptDecision(text)
+    note(agent, "hooks", { type: "prompt", event: payload.hook_event_name, decision: answer.decision, model })
+    return answer
+  }
+  const extras = (agent) => (v2 ? { prompt: promptRunner(agent), subcall: true } : {})
   // Silent-failure guard: once a session, the hooks it will run, or why none
   const told = new Set()
   ctx.on("agent/created", ({ agent }) => {
@@ -86,7 +120,7 @@ export function apply(ctx, env = process.env) {
     if (!agent || !cwdOf(agent)) return next()
     const list = hooksFor(files(agent), "PreToolUse", exec.name)
     if (!list.length) return next()
-    const r = await runHooks(list, { payload: hookPayload({ event: "PreToolUse", session: agent.session.id, cwd: cwdOf(agent), tool: exec.name, input: exec.arguments }), path: exec.arguments?.file_path, run: runner(agent, exec), limit: LIMITS.reason })
+    const r = await runHooks(list, { payload: hookPayload({ event: "PreToolUse", session: agent.session.id, cwd: cwdOf(agent), tool: exec.name, input: exec.arguments }), path: exec.arguments?.file_path, run: runner(agent, exec), limit: LIMITS.reason, ...extras(agent) })
     failures(agent, "PreToolUse", r)
     if (r.blocked) {
       note(agent, "hooks", { event: "PreToolUse", blocked: exec.name })
@@ -103,7 +137,7 @@ export function apply(ctx, env = process.env) {
     const list = hooksFor(files(agent), "PostToolUse", exec.name)
     if (!list.length) return decision
     const output = (decision.content ?? result?.content ?? []).filter((b) => b?.type === "text").map((b) => b.text).join("\n")
-    const r = await runHooks(list, { payload: hookPayload({ event: "PostToolUse", session: agent.session.id, cwd: cwdOf(agent), tool: exec.name, input: exec.arguments, output }), path: exec.arguments?.file_path, run: runner(agent, exec), limit: LIMITS.post })
+    const r = await runHooks(list, { payload: hookPayload({ event: "PostToolUse", session: agent.session.id, cwd: cwdOf(agent), tool: exec.name, input: exec.arguments, output }), path: exec.arguments?.file_path, run: runner(agent, exec), limit: LIMITS.post, ...extras(agent) })
     failures(agent, "PostToolUse", r)
     if (!r.text) return decision
     note(agent, "hooks", { event: "PostToolUse", chars: r.text.length })
@@ -124,7 +158,7 @@ export function apply(ctx, env = process.env) {
       started.add(sid)
       const list = hooksFor(all, "SessionStart")
       if (list.length) {
-        const r = await runHooks(list, { payload: hookPayload({ event: "SessionStart", session: sid, cwd: cwdOf(agent) }), run: runner(agent), limit: LIMITS.start })
+        const r = await runHooks(list, { payload: hookPayload({ event: "SessionStart", session: sid, cwd: cwdOf(agent) }), run: runner(agent), limit: LIMITS.start, ...extras(agent) })
         failures(agent, "SessionStart", r)
         if (r.text) messages = [text(`Session start (your hooks):\n${r.text}`), ...messages]
       }
@@ -136,7 +170,7 @@ export function apply(ctx, env = process.env) {
       out.push(m)
       if (m?.source?.kind !== "user") continue
       const prompt = (Array.isArray(m.content) ? m.content : []).filter((p) => p?.type === "text").map((p) => p.text).join("\n")
-      const r = await runHooks(prompts, { payload: hookPayload({ event: "UserPromptSubmit", session: sid, cwd: cwdOf(agent), prompt }), run: runner(agent), limit: LIMITS.prompt })
+      const r = await runHooks(prompts, { payload: hookPayload({ event: "UserPromptSubmit", session: sid, cwd: cwdOf(agent), prompt }), run: runner(agent), limit: LIMITS.prompt, ...extras(agent) })
       failures(agent, "UserPromptSubmit", r)
       if (r.blocked) {
         // Held: the message never reaches the model; the person sees why on the Hooks page and in the terminal
@@ -151,10 +185,11 @@ export function apply(ctx, env = process.env) {
   })
   const stopped = new Map()
   ctx.on("agent/turn-stopping", async ({ agent, turn }) => {
+    if (v2) turns.delete(agent)
     if (!agent || !cwdOf(agent) || stopped.get(agent) === turn) return
     const list = hooksFor(files(agent), "Stop")
     if (!list.length) return
-    const r = await runHooks(list, { payload: hookPayload({ event: "Stop", session: agent.session.id, cwd: cwdOf(agent) }), run: runner(agent), limit: LIMITS.stop })
+    const r = await runHooks(list, { payload: hookPayload({ event: "Stop", session: agent.session.id, cwd: cwdOf(agent) }), run: runner(agent), limit: LIMITS.stop, ...extras(agent) })
     failures(agent, "Stop", r)
     if (!r.blocked) return
     // Once a turn, like the Swarm nudge
@@ -162,6 +197,6 @@ export function apply(ctx, env = process.env) {
     note(agent, "hooks", { event: "Stop", continued: true })
     agent.steer(text(`Your hook asks for more before you finish:\n${r.blocked.slice(0, LIMITS.stop)}`))
   })
-  ctx.inject(["connection"], (web) => web.effect(() => web.connection.fetch.register({ path: ROUTE, methods: ["GET", "POST"], requestBody: "buffered", fetch: hooksRoute({ projects: () => projectsOf(ctx.get("workspaceRegistry")), recent, home }) })))
+  if (v2) hooksV2(ctx, { files, cwdOf, runner, extras, note, failures, remember })
+  ctx.inject(["connection"], (web) => web.effect(() => web.connection.fetch.register({ path: ROUTE, methods: ["GET", "POST"], requestBody: "buffered", fetch: hooksRoute({ projects: () => projectsOf(ctx.get("workspaceRegistry")), recent, home, v2 }) })))
 }
-

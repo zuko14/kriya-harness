@@ -80,6 +80,11 @@ export const LINKED = {
   "@kriya-ai/harness-ux": join(PACKAGE_ROOT, "plugins", "ux"),
   "@kriya-ai/harness-review": join(PACKAGE_ROOT, "plugins", "review"),
   "@kriya-ai/harness-activity-ui": join(PACKAGE_ROOT, "plugins", "activity-ui"),
+  "@kriya-ai/harness-compact-controls": join(PACKAGE_ROOT, "plugins", "compact-controls"),
+  "@kriya-ai/harness-settings-panel": join(PACKAGE_ROOT, "plugins", "settings-panel"),
+  "@kriya-ai/harness-web-browse": join(PACKAGE_ROOT, "plugins", "web-browse"),
+  "@kriya-ai/harness-inline-ui": join(PACKAGE_ROOT, "plugins", "inline-ui"),
+  "@kriya-ai/harness-github-write": join(PACKAGE_ROOT, "plugins", "github-write"),
 }
 
 function link(dir, name, target) {

@@ -44,7 +44,7 @@ test("activity-ui switch defaults off, is in HARNESS3_SWITCHES and STANDALONE_SW
   assert.ok(HARNESS3_SWITCHES.includes("activity-ui"))
   assert.ok(!WORKFORCE_SWITCHES.includes("activity-ui"))
   assert.ok(STANDALONE_SWITCHES.includes("activity-ui"))
-  assert.ok(!SAVED_SWITCHES.includes("activity-ui"))
+  assert.ok(SAVED_SWITCHES.includes("activity-ui"))
   for (const file of ["kriya.dump.yml", "kriya-run.dump.yml", "kriya-acp.dump.yml"]) {
     const dump = readFileSync(join(ROOT, "expected", file), "utf8")
     assert.match(dump, /- id: kriya-activity-ui\n\s+name: '@kriya-ai\/harness-activity-ui'\n\s+disabled: !!js process\.env\.KRIYA_ACTIVITY_UI !== 'on'/, file)

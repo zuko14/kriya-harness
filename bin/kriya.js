@@ -624,8 +624,10 @@ async function main(argv) {
       const root = projectRoot(process.cwd())
       const personal = flag(args, "--personal")
       const file = personal ? hk.personalHooksFile() : hk.projectHooksFile(root)
+      // Harness 3.1 hooks-v2: the four more events and prompt hooks are read (and shown) only with it on
+      const v2 = process.env.KRIYA_HOOKS_V2 === "on" || flag(args, "--hooks-v2")
       const show = (parsed) => {
-        for (const c of hk.commandsOf(parsed)) say(`  ${c.event.padEnd(17)} ${c.matcher.padEnd(12)} ${String(c.timeout).padStart(3)}s  ${c.command}`)
+        for (const c of hk.commandsOf(parsed)) say(`  ${c.event.padEnd(17)} ${c.matcher.padEnd(12)} ${String(c.timeout).padStart(3)}s  ${c.type === "prompt" ? `prompt hook (${c.model}-tier model call, no tools, can only block): ${c.prompt}` : c.command}`)
         if (parsed.unsupported.length) say(`  not supported, never run: ${parsed.unsupported.join(", ")}`)
       }
       try {
@@ -633,7 +635,7 @@ async function main(argv) {
         if (sub === "import") {
           const from = option(args, "--from") ?? join(root, ".claude", "settings.json")
           const yes = flag(args, "--yes")
-          const { text, parsed } = hk.importFrom(readFileSync(from, "utf8"))
+          const { text, parsed } = hk.importFrom(readFileSync(from, "utf8"), { v2 })
           say(`Hooks in ${from}:`)
           show(parsed)
           if (!yes) return say(`\nNothing written: run again with --yes to copy these to ${file} (untrusted until kriya hooks trust).`), 0
@@ -647,7 +649,7 @@ async function main(argv) {
           const target = option(args, "--file") ?? file
           if (!existsSync(target)) throw new hk.HooksError(`There's no ${target}.`)
           if (sub === "untrust") return (tr.untrust(target), say(`Stopped: ${target} won't run.`), 0)
-          const parsed = hk.parseHooks(readFileSync(target, "utf8"))
+          const parsed = hk.parseHooks(readFileSync(target, "utf8"), { v2 })
           say(`${target} runs these commands, in your session's sandbox:`)
           show(parsed)
           if (!flag(args, "--yes")) return say("\nNot trusted yet: read them, then run again with --yes. Any later change stops them until you trust again."), 0
@@ -655,7 +657,7 @@ async function main(argv) {
         }
         if (sub !== undefined && sub !== "list") throw new hk.HooksError("kriya hooks [list | trust [--personal | --file <path>] [--yes] | untrust | import --from .claude/settings.json [--personal] [--yes]]")
         say(`Hooks (${process.env.KRIYA_HOOKS === "on" ? "on" : "off; turn on with --hooks"}):`)
-        const all = hk.loadHooks(root)
+        const all = hk.loadHooks(root, undefined, { v2 })
         if (!all.length) say("  No hooks file (.kriya/hooks.json, ~/.kriya/hooks.json).")
         for (const f of all) {
           say(`  ${f.file} (${f.scope}): ${f.error ? `refused: ${f.error}` : f.trusted ? "trusted, runs" : "changed or never trusted: kriya hooks trust"}`)

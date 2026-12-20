@@ -1,0 +1,143 @@
+// Inline widgets, browser half (Harness 3.1, switch inline-ui; Kriya-Tavi REAUDIT HXR-70). DSH's keyed
+// `tool.call.toolview` slot draws render_widget's card: the title, the summary (the accessible text), the
+// widget in an <iframe sandbox="allow-scripts" referrerpolicy="no-referrer"> whose srcdoc came from code
+// and starts with Kriya's CSP, Expand / Collapse and Copy data. The frame is an opaque origin: no
+// allow-same-origin, top navigation, forms, popups or modals. The only message read from it is its height,
+// from that exact frame, a finite number clamped to 80–720 px. Kriya's theme reaches it as CSS variables
+// written into its own document. Off unless KRIYA_INLINE_UI=on (the row is disabled).
+window.__ModuleLoader__.load({
+  id: "@kriya-ai/harness-inline-ui",
+  factory: (require) => {
+    const React = require("react")
+    const { useEffect, useMemo, useRef, useState } = React
+    const h = React.createElement
+
+    const PLUGIN = "@kriya-ai/harness-inline-ui"
+    const TOOL = "render_widget"
+    const SANDBOX = "allow-scripts"
+    const HEIGHT = { min: 80, max: 720 }
+    const CSP_PREFIX = '<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\';'
+
+    const CSS = `
+.kh-wg { border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; margin: 6px 0; overflow: hidden; max-width: 100%; color: var(--dsw-alias-label-primary); font-size: 13px; }
+.kh-wg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--dsw-alias-border-l2); }
+.kh-wg-title { flex: 1 1 160px; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.kh-wg-btn { min-width: 44px; min-height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; cursor: pointer; }
+.kh-wg-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.kh-wg-btn:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
+.kh-wg-sum { margin: 0; padding: 6px 12px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.kh-wg-frame { display: block; width: 100%; border: 0; background: transparent; transition: height .15s ease; }
+.kh-wg-note { padding: 8px 12px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.kh-wg-err { padding: 8px 12px; color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 78%, var(--dsw-alias-label-primary)); font-size: 12px; overflow-wrap: anywhere; }
+`
+    function installStyles() {
+      const tag = document.createElement("style")
+      tag.dataset.plugin = PLUGIN
+      tag.textContent = CSS
+      document.head.appendChild(tag)
+      return () => tag.remove()
+    }
+
+    const clamp = (v) => (typeof v === "number" && Number.isFinite(v) ? Math.min(HEIGHT.max, Math.max(HEIGHT.min, Math.round(v))) : null)
+
+    // The page's theme as the widget's own variables: computed here, written into its document, nothing shared
+    function themed(srcdoc, root) {
+      const style = getComputedStyle(root ?? document.documentElement)
+      const pick = (name, fallback) => (style.getPropertyValue(name) || "").trim() || fallback
+      const dark = (() => {
+        const bg = pick("--dsw-alias-bg-layer-0", "")
+        const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(getComputedStyle(document.body).backgroundColor)
+        if (m) return (Number(m[1]) * 299 + Number(m[2]) * 587 + Number(m[3]) * 114) / 1000 < 128
+        return /^#(0|1|2)/.test(bg)
+      })()
+      const vars = {
+        "--kw-fg": pick("--dsw-alias-label-primary", dark ? "#e6edf3" : "#1f2328"),
+        "--kw-muted": pick("--dsw-alias-label-secondary", dark ? "#9da7b3" : "#57606a"),
+        "--kw-border": pick("--dsw-alias-border-l2", dark ? "#30363d" : "#d0d7de"),
+        "--kw-accent": pick("--dsw-alias-link", dark ? "#8ea2ff" : "#3b5bdb"),
+        "--kw-bg": "transparent",
+      }
+      // Only plain colour values pass: nothing that could close the style element or load anything
+      const safe = Object.entries(vars).filter(([, v]) => /^[#a-z0-9(),.%\s-]{1,64}$/i.test(v) && !/url|expression|import/i.test(v))
+      const theme = `<style>:root{${safe.map(([k, v]) => `${k}:${v}`).join(";")};color-scheme:${dark ? "dark" : "light"}}</style>`
+      // After the CSP meta (which must stay first), before everything else
+      return srcdoc.replace("</head>", `${theme}</head>`)
+    }
+
+    // The page's light/dark switch: DSH's body attribute and the system scheme. A frame keeps the theme it was
+    // made with otherwise, and a light frame on a dark page gets the browser's opaque white backdrop
+    function useThemeKey() {
+      const [key, setKey] = useState(0)
+      useEffect(() => {
+        const bump = () => setKey((k) => k + 1)
+        const media = globalThis.matchMedia?.("(prefers-color-scheme: dark)")
+        media?.addEventListener?.("change", bump)
+        const observer = typeof MutationObserver === "function" ? new MutationObserver(bump) : null
+        for (const el of [document.documentElement, document.body]) if (el) observer?.observe(el, { attributes: true, attributeFilter: ["data-ds-dark-theme"] })
+        return () => {
+          media?.removeEventListener?.("change", bump)
+          observer?.disconnect()
+        }
+      }, [])
+      return key
+    }
+
+    function Widget({ meta }) {
+      const frame = useRef(null)
+      const [height, setHeight] = useState(HEIGHT.min)
+      const [open, setOpen] = useState(true)
+      const [note, setNote] = useState(null)
+      const themeKey = useThemeKey()
+      // Same theme, same string: the frame only reloads when the theme really changed
+      const srcdoc = useMemo(() => themed(meta.srcdoc), [meta.srcdoc, themeKey])
+      useEffect(() => {
+        const onMessage = (event) => {
+          // That exact frame, that exact message shape, a finite height; anything else is ignored
+          if (!frame.current || event.source !== frame.current.contentWindow) return
+          const data = event.data
+          if (!data || typeof data !== "object" || data.kriyaWidget !== "height") return
+          const next = clamp(data.height)
+          if (next !== null) setHeight(next)
+        }
+        window.addEventListener("message", onMessage)
+        return () => window.removeEventListener("message", onMessage)
+      }, [])
+      const copy = () => navigator.clipboard?.writeText(meta.copy).then(() => setNote("Copied the widget's data.")).catch(() => setNote("Couldn't copy; select the summary instead."))
+      return h(
+        "div",
+        { className: "kh-wg", "data-kriya-widget": meta.kind },
+        h(
+          "div",
+          { className: "kh-wg-head" },
+          h("span", { className: "kh-wg-title" }, meta.title),
+          h("button", { type: "button", className: "kh-wg-btn", "aria-expanded": String(open), onClick: () => setOpen((o) => !o) }, open ? "Collapse" : "Expand"),
+          h("button", { type: "button", className: "kh-wg-btn", onClick: copy }, "Copy data")
+        ),
+        h("p", { className: "kh-wg-sum" }, meta.summary),
+        h("iframe", { ref: frame, className: "kh-wg-frame", title: `${meta.title} (interactive widget)`, sandbox: SANDBOX, referrerPolicy: "no-referrer", srcDoc: srcdoc, hidden: !open, style: open ? { height: `${height}px` } : { display: "none" } }),
+        note ? h("div", { className: "kh-wg-note", role: "status" }, note) : null
+      )
+    }
+
+    /** The toolview: a widget once the result is in, a quiet line before, the error if the check refused it */
+    function WidgetCall(props) {
+      if (props.phase !== "result") return h("div", { className: "kh-wg" }, h("div", { className: "kh-wg-note" }, "Preparing a widget…"))
+      const block = props.block
+      const meta = block?.meta
+      if (block?.isError) return h("div", { className: "kh-wg" }, h("div", { className: "kh-wg-err", role: "alert" }, `Widget refused: ${(block.content ?? []).filter((c) => c?.type === "text").map((c) => c.text).join(" ").slice(0, 400)}`))
+      // Only a document Kriya's code built: the exact CSP prefix, a string, within the size cap
+      const valid = meta && meta.kriyaWidget === 1 && typeof meta.srcdoc === "string" && meta.srcdoc.startsWith(CSP_PREFIX) && meta.srcdoc.length <= 256 * 1024 && typeof meta.title === "string" && typeof meta.summary === "string"
+      if (!valid) return h("div", { className: "kh-wg" }, h("div", { className: "kh-wg-note" }, (block?.content ?? []).filter((c) => c?.type === "text").map((c) => c.text).join(" ") || "A widget that can't be shown here."))
+      return h(Widget, { meta })
+    }
+
+    const inject = ["slots"]
+
+    function apply(ctx) {
+      if (typeof document !== "undefined") ctx.effect(installStyles, "kriya-inline-ui: styles")
+      ctx.slots.inject("tool.call.toolview", () => ctx.slots.register({ name: "tool.call.toolview", key: TOOL }, WidgetCall))
+    }
+
+    return { apply, inject, WidgetCall, Widget, clamp, themed, SANDBOX, CSP_PREFIX }
+  },
+})

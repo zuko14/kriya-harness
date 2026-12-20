@@ -1,0 +1,23 @@
+{
+  "name": "@kriya-ai/harness-github-write",
+  "description": "GitHub pull request writes for Kriya Harness: draft pull requests, comments, replies and reviews, each approved exactly; never a merge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ],
+      "platform": "web"
+    }
+  },
+  "license": "UNLICENSED"
+}

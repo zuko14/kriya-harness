@@ -207,7 +207,7 @@ test("HXT-UX-13: the features payload: every 3.0 switch, state, who set it, save
 })
 
 test("HXT-UX-14: only HXD-20's switches can be saved; a saved value applies at the next start, never over the person's flag", async () => {
-  assert.deepEqual(SAVED_SWITCHES, ["repo-tools", "provider-tools", "side", "agents", "commands", "diagnostics", "context-engine", "tool-search", "local-memory", "recall"])
+  assert.deepEqual(SAVED_SWITCHES, ["repo-tools", "provider-tools", "side", "agents", "commands", "diagnostics", "context-engine", "tool-search", "local-memory", "recall", "activity-ui", "compact-controls", "inline-ui"])
   const home = tmp("home")
   for (const name of ["automations", "hooks", "route-policy", "steer", "repo-tools"]) assert.throws(() => saveFeature(name, true, home), UxError, name)
   saveFeature("side", true, home)

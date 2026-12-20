@@ -18,7 +18,7 @@ window.__ModuleLoader__.load({
 .kh-hk-in { max-width: 900px; margin: 0 auto; padding: 20px 16px 40px; }
 .kh-hk h1 { margin: 0 0 4px; font-size: 20px; }
 .kh-hk h2 { margin: 20px 0 8px; font-size: 13px; font-weight: 600; }
-.kh-hk-dim { color: var(--dsw-alias-label-tertiary); font-size: 12px; }
+.kh-hk-dim { color: var(--dsw-alias-label-tertiary); font-size: 12px; overflow-wrap: anywhere; }
 .kh-hk-btn { min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid currentColor; background: transparent; color: var(--dsw-alias-link); font: inherit; cursor: pointer; }
 .kh-hk-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .kh-hk-btn.danger { color: var(--dsw-alias-state-error-primary); }
@@ -32,9 +32,11 @@ window.__ModuleLoader__.load({
 .kh-hk table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
 .kh-hk td, .kh-hk th { text-align: left; padding: 4px 6px; border-top: 1px solid var(--dsw-alias-border-l2); vertical-align: top; overflow-wrap: anywhere; }
 .kh-hk th { color: var(--dsw-alias-label-secondary); font-weight: 600; }
+/* Event names stay whole (PreToolUse, SubagentStop): the column widens to fit them */
+.kh-hk td:first-child { overflow-wrap: normal; }
 .kh-hk-err { color: var(--dsw-alias-state-error-primary); font-size: 12px; }
 .kh-hk-note { font-size: 12px; color: var(--dsw-alias-label-secondary); }
-@media (max-width: 600px) { .kh-hk th:nth-child(3), .kh-hk td:nth-child(3) { display: none; } }
+@media (max-width: 600px) { .kh-hk th:nth-child(3), .kh-hk td:nth-child(3) { display: none; } .kh-hk table { table-layout: auto; } }
 `
     function installStyles() {
       const tag = document.createElement("style")
@@ -77,6 +79,7 @@ window.__ModuleLoader__.load({
           { className: "kh-hk-in" },
           h("h1", null, "Hooks"),
           h("p", { className: "kh-hk-dim" }, "Your commands at lifecycle events (.kriya/hooks.json in a project, ~/.kriya/hooks.json for you). A file runs only while it's exactly as you trusted it; any change, including the agent's, stops it until you trust it again. A hook can block or add text, never approve."),
+          data.v2 ? h("p", { className: "kh-hk-note" }, "Hooks v2 is on: Notification (approvals, errors, waiting for you), SubagentStop, PreCompact (it can't stop compaction: DSH starts it before hooks run; its output is kept after) and SessionEnd (best effort, 5 s; deleting a session sends none) run too, and prompt hooks: a model call with no tools that can only block, at most 5 a turn.") : null,
           error ? h("p", { className: "kh-hk-err", role: "alert" }, error) : null,
           note ? h("p", { className: "kh-hk-note", role: "status" }, note) : null,
           data.files.length
@@ -91,7 +94,7 @@ window.__ModuleLoader__.load({
                     h("b", null, f.project ? `${f.project}: .kriya/hooks.json` : f.scope === "plugin" ? "From a Claude Code plugin" : "Yours: ~/.kriya/hooks.json"),
                     h("span", { className: "kh-hk-dim" }, f.file),
                     h("span", null, h("span", { className: `kh-hk-dot ${dot}`, "aria-hidden": true }), line),
-                    f.commands.length ? h("table", null, h("thead", null, h("tr", null, h("th", { style: { width: "22%" } }, "Event"), h("th", { style: { width: "18%" } }, "Tools"), h("th", { style: { width: "12%" } }, "Timeout"), h("th", null, "Command"))), h("tbody", null, ...f.commands.map((c, i) => h("tr", { key: i }, h("td", null, c.event), h("td", null, c.matcher), h("td", null, `${c.timeout}s`), h("td", null, h("code", null, c.command)))))) : null,
+                    f.commands.length ? h("table", null, h("thead", null, h("tr", null, h("th", { style: { width: "22%" } }, "Event"), h("th", { style: { width: "18%" } }, "Tools"), h("th", { style: { width: "12%" } }, "Timeout"), h("th", null, "Command"))), h("tbody", null, ...f.commands.map((c, i) => h("tr", { key: i }, h("td", null, c.event), h("td", null, c.matcher), h("td", null, `${c.timeout}s`), h("td", null, c.type === "prompt" ? h("span", null, h("b", null, "Prompt hook"), ` (a ${c.model}-tier model call, no tools; it can only block): `, h("code", null, c.prompt)) : h("code", null, c.command)))))) : null,
                     f.unsupported.length ? h("span", { className: "kh-hk-note" }, `Not supported, never run: ${f.unsupported.join(", ")}`) : null,
                     !f.error && h("div", { className: "kh-hk-row" }, f.trusted ? h("button", { className: "kh-hk-btn danger", onClick: () => act({ action: "untrust", file: f.file }, "Stopped: these hooks won't run.") }, "Stop trusting") : h("button", { className: "kh-hk-btn", onClick: () => act({ action: "trust", file: f.file }, "Trusted: these exact commands run from the next event.") }, "Trust these commands")),
                   )
@@ -99,7 +102,7 @@ window.__ModuleLoader__.load({
               )
             : h("p", { className: "kh-hk-dim" }, "No hooks files. Create .kriya/hooks.json, or import Claude Code's with kriya hooks import --from .claude/settings.json."),
           h("h2", null, "Recent blocks and held messages"),
-          data.recent.length ? h("ul", { className: "kh-hk-list" }, ...data.recent.map((r, i) => h("li", { key: i, className: "kh-hk-card" }, h("span", null, r.event === "PreToolUse" ? `Blocked ${r.tool}: ${r.blocked}` : `Held your message: ${r.held}`), h("span", { className: "kh-hk-dim" }, new Date(r.at).toLocaleString())))) : h("p", { className: "kh-hk-dim" }, "None in this run of Kriya."),
+          data.recent.length ? h("ul", { className: "kh-hk-list" }, ...data.recent.map((r, i) => h("li", { key: i, className: "kh-hk-card" }, h("span", null, r.event === "PreToolUse" ? `Blocked ${r.tool}: ${r.blocked}` : r.event === "SubagentStop" ? `A subagent's stop hook said: ${r.held}` : `Held your message: ${r.held}`), h("span", { className: "kh-hk-dim" }, new Date(r.at).toLocaleString())))) : h("p", { className: "kh-hk-dim" }, "None in this run of Kriya."),
         ),
       )
     }

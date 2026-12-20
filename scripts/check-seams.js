@@ -339,6 +339,73 @@ export const SEAMS = [
     must: [/"data-tool": "ask_user_question"/],
     users: "plugins/activity-ui (never hides interactive user questions)",
   },
+  // Harness 3.1 (Kriya-Tavi REAUDIT HXR-67…HXR-71), each behind its own default-off switch
+  {
+    seam: "compaction.compactNow takes an agent, a signal and an optional command id (no instructions)",
+    file: "dsh-compaction/lib/types/index.d.ts",
+    must: [/abstract compactNow\(agent: ManualCompactAgentContext, signal: AbortSignal, sourceCommandId\?: CommandId\): Promise<CompactionResult \| null>;/],
+    users: "plugins/compact-controls (/compact-focus, Compact now with focus)",
+  },
+  {
+    seam: "commands.execute runs a known command line for one agent (its scoped shadow first)",
+    file: "dsh-commands/lib/types/index.d.ts",
+    must: [/execute\(agent: Agent, line: string, submittedAttachments: readonly CommandSubmitAttachment\[\], signal: AbortSignal\): Promise<CommandExecution \| undefined>;/, /find\(agent: Agent, name: string\): CommandDefinition \| undefined;/],
+    users: "plugins/compact-controls (Web UI presets isolate compaction: DSH's own /compact runs it)",
+  },
+  {
+    seam: "Agent.inject queues a user message for the next step",
+    file: "dsh-agent/lib/types/runtime-types.d.ts",
+    must: [/inject\(message: UserMessage\): void;/],
+    users: "plugins/compact-controls (the focus note), plugins/hooks/v2.js (PreCompact output)",
+  },
+  {
+    seam: "compaction/start session event",
+    file: "dsh-compaction/lib/types/types.d.ts",
+    must: [/'compaction\/start': \{/],
+    users: "plugins/hooks/v2.js (PreCompact)",
+  },
+  {
+    seam: "approval/asked audit event",
+    file: "dsh-user-approval/lib/types/types.d.ts",
+    must: [/'approval\/asked': \{/],
+    users: "plugins/hooks/v2.js (Notification on a permission prompt)",
+  },
+  {
+    seam: "agent/disposed, agent/status and agent/error events",
+    file: "dsh-agent/lib/types/runtime-types.d.ts",
+    must: [/'agent\/disposed'\(this: Scoped<Agent>, payload: \{/, /'agent\/status'\(this: Scoped<Agent>, payload: \{/, /'agent\/error'\(this: Scoped<Agent>, payload: \{/],
+    users: "plugins/hooks/v2.js (SessionEnd, Notification)",
+  },
+  {
+    seam: "a session header's delegationDepth (0 for a lead agent)",
+    file: "dsh-agent/lib/types/index.d.ts",
+    must: [/readonly delegationDepth\?: number;/],
+    users: "plugins/hooks/v2.js (SubagentStop), plugins/compact-controls",
+  },
+  {
+    seam: "an LLM call takes a system prompt and no tools",
+    file: "dsh-llm/lib/types/types.d.ts",
+    must: [/system\?: string;/],
+    users: "plugins/hooks (type prompt hooks, v2)",
+  },
+  {
+    seam: "approval.request answers an ApprovalOutcome",
+    file: "dsh-user-approval/lib/types/index.d.ts",
+    must: [/request\(req: ApprovalRequest\): Promise<ApprovalOutcome>;/],
+    users: "plugins/web-browse (per origin and per action), plugins/github-write (per write)",
+  },
+  {
+    seam: "a tool's output.presentationMeta, persisted for the client and never shown to the model",
+    file: "dsh-tools/lib/types/index.d.ts",
+    must: [/presentationMeta\?\(args: unknown, value: JsonValue\): JsonValue;/],
+    users: "plugins/inline-ui (render_widget's document)",
+  },
+  {
+    seam: "the keyed tool.call.toolview client slot",
+    file: "dsh-client-ui-tool/lib/types/client/contract/slots.d.ts",
+    must: [/'tool\.call\.toolview': \{/],
+    users: "plugins/inline-ui/client.js",
+  },
 ]
 
 /**
