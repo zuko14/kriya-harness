@@ -37,7 +37,7 @@ window.__ModuleLoader__.load({
 .kh-sd-in { flex: 1; min-width: 0; min-height: 44px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; font: inherit; resize: vertical; }
 .kh-sd-tog { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; font-size: 12px; color: var(--dsw-alias-label-secondary); cursor: pointer; }
 .kh-sd-tog input { width: 18px; height: 18px; }
-.kh-sd-sel { min-height: 44px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; font: inherit; font-size: 12px; padding: 0 8px; }
+.kh-sd-sel { min-height: 44px; min-width: 0; max-width: 100%; flex: 1 1 auto; text-overflow: ellipsis; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; font: inherit; font-size: 12px; padding: 0 8px; }
 .kh-sd-empty { padding: 16px 4px; color: var(--dsw-alias-label-tertiary); line-height: 1.5; }
 .kh-sd-err { color: var(--dsw-alias-state-error-primary); font-size: 12px; }
 .kh-sd-ov { position: relative; display: inline-flex; }
@@ -182,7 +182,8 @@ window.__ModuleLoader__.load({
                 "select",
                 { className: "kh-sd-sel", "aria-label": "Side model", value: data.settings?.model ?? "", onChange: (e) => load({ action: "model", model: e.target.value || null }) },
                 h("option", { value: "" }, "Side model: the session's"),
-                ...data.models.map((m) => h("option", { key: m, value: m }, `Side model: ${m}`)),
+                // The main picker's models and names (the route sends { id, name })
+                ...data.models.map((m) => h("option", { key: m.id, value: m.id }, `Side model: ${m.name}`)),
               ),
           ),
         ),

@@ -5,6 +5,7 @@ import { brief,
   pickSkills,
 } from "../../src/intent.js"
 import { leanAgent } from "../../src/lean.js"
+import { workOf } from "../../src/work.js"
 import { noteInlined } from "../../src/usage.js"
 
 // The intent router (Kriya-Tavi docs/kriya-harness/INTENT_ROUTER_AND_LONG_HORIZON.md):
@@ -31,9 +32,17 @@ const textOf = (message) =>
 
 /**
  * The router's state, apart from DSH so tests drive it directly.
- * @param {{ listSkills: (agent?: any) => Promise<any[]>, toolNames: (agent?: any) => Iterable<string>, getSkill?: (name: string, agent?: any) => Promise<{ name: string, content: string } | undefined> }} host
+ * @param {{ listSkills: (agent?: any) => Promise<any[]>, toolNames: (agent?: any) => Iterable<string>, getSkill?: (name: string, agent?: any) => Promise<{ name: string, content: string } | undefined>, modeOf?: (agent?: any) => string | undefined }} host
  */
 export function router(host) {
+  // The agent's work mode for this message (src/work.js, set on the same inbox event), when modes are on
+  const modeOf = (agent) => {
+    try {
+      return host.modeOf?.(agent)
+    } catch {
+      return undefined
+    }
+  }
   const requests = new WeakMap()
   const catalogs = new WeakMap()
   // agent → { request, bodies }: the inlined picks for that request only
@@ -41,7 +50,7 @@ export function router(host) {
   const load = async (agent, request) => {
     if (!host.getSkill) return
     const catalog = catalogs.get(agent) ?? shared
-    const names = pickSkills(request, catalog).slice(0, INLINE_SKILLS + 1)
+    const names = pickSkills(request, catalog, undefined, modeOf(agent)).slice(0, INLINE_SKILLS + 1)
     // A lean agent's window is small: its best skill only
     const most = leanAgent(agent) ? 1 : INLINE_SKILLS
     const bodies = []
@@ -100,6 +109,7 @@ export function router(host) {
       const bodies = own?.request === request ? own.bodies : []
       const text = brief(request, catalogs.get(agent) ?? shared, tools,
         bodies.map((b) => b.name),
+        modeOf(agent),
       )
       return text && `${text}${inlineSkills(bodies)}`
     },
@@ -114,6 +124,7 @@ export async function apply(ctx) {
     // The session's folder selects workspace skills (project and .agents ones)
     listSkills: (agent) => ctx.skills.list({ cwd: cwdOf(agent), ...(agent && { scope: agent }) }),
     toolNames: (agent) => ctx.tools.schemas(agent).map((s) => s.name),
+    modeOf: workOf,
     getSkill: (name, agent) =>
       ctx.skills.get(name, {
         cwd: cwdOf(agent),

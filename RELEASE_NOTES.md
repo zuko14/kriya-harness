@@ -1,5 +1,12 @@
 # Kriya Harness release notes
 
+## 3.0.1
+
+- **Fixed:** work mode skill routing (mode skills prioritized and inlined when
+  `modes3` is on), session-scoped skill listing in the Context tab, Side tab
+  model picker labels/validation (`{ id, name }`), and work mode menu portal
+  positioning above the activity dock.
+
 ## 3.0.0
 
 - **Added:** 28 Harness 3.0 switches (`modes3`, `verify-at-end`, `custom-modes`,

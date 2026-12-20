@@ -12,7 +12,7 @@ import { createContext, runInContext } from "node:vm"
 const ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..")
 const CLIENT_SRC = readFileSync(join(ROOT, "plugins", "work", "client.js"), "utf8")
 
-function mountWorkClient(fetchImpl) {
+function mountWorkClient(fetchImpl, extra = {}) {
   let loaded = null
   let nextTimerId = 1
   const intervals = new Map()
@@ -60,11 +60,13 @@ function mountWorkClient(fetchImpl) {
     window: {
       __ModuleLoader__: {
         load: (mod) => {
-          loaded = mod.factory((id) => (id === "react" ? react : null))
+          loaded = mod.factory((id) => (id === "react" ? react : id === "react-dom" ? (extra.reactDom ?? null) : null))
         },
       },
+      ...extra.window,
     },
-    document: { addEventListener: () => {}, removeEventListener: () => {} },
+    document: extra.document ?? { addEventListener: () => {}, removeEventListener: () => {} },
+    Math,
     fetch: fetchImpl,
     URLSearchParams,
     setInterval: (fn, ms) => {
@@ -228,4 +230,55 @@ test("HXR-64: transient HTTP 500 and network errors do not permanently kill poll
 
   app.unmount()
   assert.equal(app.activeTimers(), 0)
+})
+
+test("MODE-MENU-01: the mode menu opens in <body> (portal), fixed above the chip, so the activity dock can't cover it", async () => {
+  const listeners = {}
+  const body = { tag: "body" }
+  const doc = { body, addEventListener: (k, fn) => (listeners[k] = fn), removeEventListener: (k) => delete listeners[k] }
+  const win = { innerWidth: 1280, innerHeight: 900, addEventListener: () => {}, removeEventListener: () => {} }
+  const reactDom = { createPortal: (el, into) => ({ portal: el, into }) }
+  const app = mountWorkClient(async () => ({ ok: true, status: 200, json: async () => sampleState("learn", "learn") }), { reactDom, document: doc, window: win })
+  const props = { sessionId: "s", pick: async () => null }
+  await app.render(props)
+  let tree = app.rerenderSync()
+  // The chip's own box: near the bottom of the window, as in the composer
+  tree.props.ref.current = { getBoundingClientRect: () => ({ left: 800, top: 1000 - 100, bottom: 932 }), contains: (t) => t === "chip", querySelector: () => null }
+  const chip = tree.children[0]
+  chip.props.onClick()
+  await app.render(props)
+  tree = app.rerenderSync()
+  const portal = tree.children[1]
+  assert.equal(portal.into, body)
+  const style = portal.portal.props.style
+  assert.equal(style.position, "fixed")
+  assert.equal(style.bottom, 900 - 900 + 8)
+  assert.equal(style.width, 360)
+  assert.equal(style.left, 800)
+  assert.equal(chip.props["aria-haspopup"], "menu")
+  // Clicks inside the portalled menu don't close it; outside ones do
+  portal.portal.props.ref.current = { contains: (t) => t === "inside" }
+  listeners.pointerdown({ target: "inside" })
+  assert.ok(app.rerenderSync().children[1], "still open after a click inside the menu")
+  listeners.pointerdown({ target: "elsewhere" })
+  assert.equal(app.rerenderSync().children[1], undefined, "closed after a click outside")
+  app.unmount()
+})
+
+test("MODE-MENU-02: on a 360 px screen the menu stays inside the viewport", async () => {
+  const win = { innerWidth: 360, innerHeight: 740, addEventListener: () => {}, removeEventListener: () => {} }
+  const doc = { body: {}, addEventListener: () => {}, removeEventListener: () => {} }
+  const app = mountWorkClient(async () => ({ ok: true, status: 200, json: async () => sampleState() }), { reactDom: { createPortal: (el) => ({ portal: el }) }, document: doc, window: win })
+  const props = { sessionId: "s", pick: async () => null }
+  await app.render(props)
+  let tree = app.rerenderSync()
+  tree.props.ref.current = { getBoundingClientRect: () => ({ left: 150, top: 660 }), contains: () => false, querySelector: () => null }
+  tree.children[0].props.onClick()
+  await app.render(props)
+  const style = app.rerenderSync().children[1].portal.props.style
+  assert.equal(style.width, 336)
+  assert.equal(style.left, 12)
+  assert.ok(style.left + style.width <= 360 - 12)
+  assert.equal(style.maxHeight, 560)
+  app.unmount()
 })

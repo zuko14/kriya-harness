@@ -108,9 +108,15 @@ export const MAX_BRIEF = 900
 const SMALL = 160
 
 /** The model-invocable skills of the catalog likely to help, best first (at most MAX_SKILLS) */
-export function pickSkills(request, skills, intents = classify(request)) {
+export function pickSkills(request, skills, intents = classify(request), mode) {
   const said = String(request ?? "").toLowerCase()
-  const usable = skills.filter((s) => s.invocation?.modelInvocable !== false && gateOpen(s.name, said))
+  const invocable = skills.filter((s) => s.invocation?.modelInvocable !== false)
+  // Harness 3.0 (only with modes3): the turn's work mode (the person's pick or code's) names its skills
+  // outright: first, and past the keyword gates (Frontend mode is the UI work the gates wait for). Only
+  // skills the catalog has; off, the picks are as before (HXT-REG-02)
+  const listed = new Set(invocable.map((s) => s.name))
+  const forMode = process.env.KRIYA_MODES3 !== "on" ? [] : (MODE_SKILLS[mode] ?? []).filter((n) => listed.has(n))
+  const usable = invocable.filter((s) => gateOpen(s.name, said))
   // The intents' own words join the query, so "it crashes" finds debugging skills
   const query = [request, ...intents.map((i) => i.label)].join(" ")
   // A skill whose own name the request says ("security", "review", "git") is offered first: the most deliberate signal
@@ -123,8 +129,28 @@ export function pickSkills(request, skills, intents = classify(request)) {
   const have = new Set(usable.map((s) => s.name))
   const meant = process.env.KRIYA_MODES3 !== "on" ? [] : [...intents.map((i) => INTENT_SKILLS[i.id]), ...Object.entries(SKILL_PHRASES).filter(([, words]) => words.some((w) => phrase(w).test(said))).map(([name]) => name)].filter((n) => n && have.has(n))
   const ranked = rankSkills(query, usable).filter((r) => r.matched >= MIN_MATCHED).map((r) => r.name)
-  return [...new Set([...named, ...meant, ...ranked])].slice(0, MAX_SKILLS)
+  return [...new Set([...forMode, ...named, ...meant, ...ranked])].slice(0, MAX_SKILLS)
 }
+
+// The shipped skills each work mode's job is (src/work.js and src/mode-catalog.js ids; 2026-12-20: in
+// Learn mode the model loaded no skill at all, because "explain the codebase" shares no two words with
+// one). Custom modes and Boost name none: the request's own words pick, as before
+export const MODE_SKILLS = Object.freeze({
+  quick: ["kriya-lean"],
+  lean: ["kriya-lean"],
+  investigate: ["kriya-debug", "kriya-research"],
+  marathon: ["kriya-plan", "kriya-verify"],
+  swarm: ["kriya-plan"],
+  design: ["kriya-brainstorm", "kriya-plan"],
+  review: ["kriya-review"],
+  test: ["kriya-tdd"],
+  refactor: ["kriya-lean", "kriya-verify"],
+  migrate: ["kriya-migrate"],
+  frontend: ["kriya-visual", "kriya-browser-test"],
+  ship: ["kriya-verify", "kriya-git"],
+  security: ["kriya-security"],
+  learn: ["kriya-research"],
+})
 
 // The shipped skill each intent's work is (src/intent.js INTENTS ids); classify itself is unchanged
 export const INTENT_SKILLS = Object.freeze({ fix: "kriya-debug", test: "kriya-tdd", review: "kriya-review", security: "kriya-security", git: "kriya-git", research: "kriya-research", web: "kriya-browser-test" })
@@ -204,10 +230,10 @@ export const SETUP_BRIEF = [
  * @param {Iterable<string>} toolNames the tools this agent has
  * @param {string[]} [loaded] the picks whose bodies the router attaches after the brief
  */
-export function brief(request, skills, toolNames, loaded = []) {
+export function brief(request, skills, toolNames, loaded = [], mode) {
   const have = new Set(toolNames)
   const intents = classify(request)
-  const picked = pickSkills(request, skills, intents)
+  const picked = pickSkills(request, skills, intents, mode)
   const seen = new Set()
   const tools = intents
     .flatMap((i) => i.tools)

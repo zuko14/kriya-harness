@@ -121,8 +121,31 @@ export function sideSettings(home = kriyaHome()) {
 export const offeredModels = (env = process.env) =>
   [...new Set([...(env.KRIYA_ALLOWED_TIERS ?? "").split(","), ...(env.KRIYA_OWN_MODEL_IDS ?? "").split(","), ...(env.KRIYA_LOCAL_MODEL_ID ? [env.KRIYA_LOCAL_MODEL_ID] : [])].filter((m) => m && m !== "none"))]
 
-export function saveSideModel(model, { home = kriyaHome(), env = process.env } = {}) {
-  if (model !== null && !offeredModels(env).includes(model)) throw new SideError("That model isn't one Kriya offers here.")
+/**
+ * The side picker's models, as the main chat's picker shows them: DSH's catalog of the kriya provider
+ * (the same list and names, own and local models included). Without it, the launcher's ids, named from
+ * KRIYA_MODEL_NAMES. Never from the browser.
+ * @returns {Promise<{ id: string, name: string }[]>}
+ */
+export async function pickerModels(llm, env = process.env) {
+  try {
+    const listed = await llm?.listModels("kriya")
+    if (Array.isArray(listed) && listed.length) return listed.map((m) => ({ id: String(m.id), name: String(m.name || m.id).slice(0, 120) }))
+  } catch {
+    // The launcher's list below
+  }
+  let names = {}
+  try {
+    names = JSON.parse(env.KRIYA_MODEL_NAMES || "{}") ?? {}
+  } catch {
+    names = {}
+  }
+  return offeredModels(env).map((id) => ({ id, name: typeof names[id] === "string" && names[id] ? names[id].slice(0, 120) : id }))
+}
+
+/** @param {{ home?: string, env?: NodeJS.ProcessEnv, offered?: string[] }} [options] offered: the ids the picker shows (default: the launcher's) */
+export function saveSideModel(model, { home = kriyaHome(), env = process.env, offered = offeredModels(env) } = {}) {
+  if (model !== null && !offered.includes(model)) throw new SideError("That model isn't one Kriya offers here.")
   mkdirSync(sideDir(home), { recursive: true, mode: 0o700 })
   writeFileSync(settingsFile(home), `${JSON.stringify({ model })}\n`, { mode: 0o600 })
   return { model }

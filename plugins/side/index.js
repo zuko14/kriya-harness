@@ -1,7 +1,7 @@
 import { buildDigest } from "../../src/digest.js"
 import { planStatus } from "../../src/loop.js"
 import { record } from "../../src/runrecord.js"
-import { appendSide, checkQuestion, READ_TOOLS, newThread, READ_MS, READ_STEPS, offeredModels, saveSideModel, sendMode, sideDeny, SideError, sideFile, sidePrompt, sideSettings, sideThread, storedAnswer, ZERO_MS } from "../../src/side.js"
+import { appendSide, checkQuestion, READ_TOOLS, newThread, READ_MS, READ_STEPS, pickerModels, saveSideModel, sendMode, sideDeny, SideError, sideFile, sidePrompt, sideSettings, sideThread, storedAnswer, ZERO_MS } from "../../src/side.js"
 import { projectRoot } from "../../src/skill-switches.js"
 import { readProgress } from "../../src/verify.js"
 import { workOf } from "../../src/work.js"
@@ -114,7 +114,9 @@ export function sideEngine(ctx, { env = process.env, home, now = Date.now } = {}
     const text = checkQuestion(question, thread)
     const subagents = ctx.get("subagents")
     if (!subagents) throw new SideError("Side questions need DSH's subagents, which aren't loaded here.")
-    const model = sideSettings(home).model
+    // The saved side model only while the picker still offers it (an own model removed since): else the session's
+    const saved = sideSettings(home).model
+    const model = saved && (await pickerModels(ctx.get("llm"), env)).some((m) => m.id === saved) ? saved : null
     appendSide(session, { kind: "question", text: storedAnswer(text), read, via }, home)
     const deny = sideDeny(ctx.tools.schemas().map((s) => s.name), read)
     pending.set(agent, { deny, read, session })
@@ -159,7 +161,7 @@ export function sideEngine(ctx, { env = process.env, home, now = Date.now } = {}
 }
 
 /** The route: the thread (GET), and new thread / refresh / side model (POST); never a question (that's /btw) */
-export function sideRoute({ engine, leadOf, env = process.env, home }) {
+export function sideRoute({ engine, leadOf, env = process.env, home, models = () => pickerModels(undefined, env) }) {
   return async (request) => {
     const url = new URL(request.url, "http://local")
     const session = url.searchParams.get("session") ?? ""
@@ -172,12 +174,12 @@ export function sideRoute({ engine, leadOf, env = process.env, home }) {
         else if (body.action === "refresh") {
           const lead = leadOf(session)
           appendSide(session, { kind: "refresh", text: lead ? engine.digestOf(lead) : "The main session isn't open here." }, home)
-        } else if (body.action === "model") saveSideModel(body.model === null ? null : String(body.model ?? ""), { home, env })
+        } else if (body.action === "model") saveSideModel(body.model === null ? null : String(body.model ?? ""), { home, env, offered: (await models()).map((m) => m.id) })
         else return reply({ error: "Unknown action." }, 400)
       }
       const thread = sideThread(session, home)
       const running = engine.isRunning(session)
-      return reply({ ...thread, running, send: sendMode(running, env), settings: sideSettings(home), models: offeredModels(env) })
+      return reply({ ...thread, running, send: sendMode(running, env), settings: sideSettings(home), models: await models() })
     } catch (error) {
       return reply({ error: error instanceof SideError || error instanceof SyntaxError ? error.message : "Kriya couldn't read the side thread." }, 400)
     }
@@ -217,6 +219,6 @@ export function apply(ctx) {
   const log = (error) => ctx.logger("kriya-side").warn(String(error?.message ?? error))
   ctx.commands.register({ name: "btw", description: "Ask a side question: the main session keeps working and never sees it", input: { hint: "<question>" }, recordInput: false, handler: btwHandler(engine, false, log) })
   ctx.commands.register({ name: "btw-read", description: "Ask a side question that may read files (read only, at most 6 steps)", input: { hint: "<question>" }, recordInput: false, handler: btwHandler(engine, true, log) })
-  const route = sideRoute({ engine, leadOf: (id) => leads.get(id) })
+  const route = sideRoute({ engine, leadOf: (id) => leads.get(id), models: () => pickerModels(ctx.get("llm")) })
   ctx.inject(["connection"], (web) => web.effect(() => web.connection.fetch.register({ path: ROUTE, methods: ["GET", "POST"], requestBody: "buffered", fetch: route })))
 }

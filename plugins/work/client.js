@@ -7,6 +7,9 @@ window.__ModuleLoader__.load({
   id: "@kriya-ai/harness-work",
   factory: (require) => {
     const React = require("react")
+    // The menu is portalled to <body> (as DSH's model picker does): inside the composer it sat under the
+    // activity dock above it, whatever its z-index (the composer is its own stacking context)
+    const ReactDOM = require("react-dom")
     const { useCallback, useEffect, useRef, useState } = React
     const h = React.createElement
 
@@ -22,7 +25,7 @@ window.__ModuleLoader__.load({
 .kh-wm-chip:focus-visible, .kh-wm-row:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: -2px; }
 .kh-wm-chip b { color: var(--dsw-alias-label-primary); font-weight: 600; }
 .kh-wm-chip.on { border-color: var(--dsw-alias-link); }
-.kh-wm-pop { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 50; width: min(360px, calc(100vw - 24px)); max-height: min(50vh, 560px); overflow: auto; padding: 6px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-l1, var(--dsw-alias-bg-primary, Canvas)); color: var(--dsw-alias-label-primary); box-shadow: 0 8px 28px rgba(0,0,0,.18); }
+.kh-wm-pop { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 1000; box-sizing: border-box; width: min(360px, calc(100vw - 24px)); max-height: min(50vh, 560px); overflow: auto; padding: 6px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-l1, var(--dsw-alias-bg-primary, Canvas)); color: var(--dsw-alias-label-primary); box-shadow: 0 8px 28px rgba(0,0,0,.18); }
 .kh-wm-group { margin: 8px 8px 2px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--dsw-alias-label-tertiary); }
 .kh-wm-row { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; min-height: 44px; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .kh-wm-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
@@ -32,7 +35,6 @@ window.__ModuleLoader__.load({
 .kh-wm-what { font-size: 12px; line-height: 1.4; color: var(--dsw-alias-label-secondary); }
 .kh-wm-guar { font-size: 11px; line-height: 1.4; color: var(--dsw-alias-label-tertiary); }
 .kh-wm-err { margin: 6px 10px; font-size: 12px; color: var(--dsw-alias-state-error-primary); }
-@media (max-width: 480px) { .kh-wm-pop { position: fixed; left: 12px; right: 12px; bottom: 84px; width: auto; } }
 `
 
     function installStyles() {
@@ -41,6 +43,12 @@ window.__ModuleLoader__.load({
       tag.textContent = CSS
       document.head.appendChild(tag)
       return () => tag.remove()
+    }
+
+    /** The element, in <body> where react-dom is there (always in DSH's web app), else in place */
+    const portal = (...args) => {
+      const el = h(...args)
+      return ReactDOM?.createPortal && typeof document !== "undefined" && document.body ? ReactDOM.createPortal(el, document.body) : el
     }
 
     // Set once /api/kriya.work answers 404 (route absent because modes3 is off) so polling stops
@@ -52,6 +60,8 @@ window.__ModuleLoader__.load({
       const [open, setOpen] = useState(false)
       const [error, setError] = useState(null)
       const box = useRef(null)
+      const pop = useRef(null)
+      const [pos, setPos] = useState(null)
       const mounted = useRef(true)
       const timerRef = useRef(null)
       const stopPolling = useCallback(() => {
@@ -95,17 +105,42 @@ window.__ModuleLoader__.load({
           stopPolling()
         }
       }, [sessionId, load, stopPolling])
+      // Above the chip, inside the viewport: fixed, from the chip's own box (the menu lives in <body>)
+      const place = useCallback(() => {
+        const chip = box.current?.getBoundingClientRect?.()
+        if (!chip || typeof window === "undefined") return
+        const width = Math.min(360, window.innerWidth - 24)
+        setPos({
+          position: "fixed",
+          left: Math.max(12, Math.min(chip.left, window.innerWidth - width - 12)),
+          bottom: Math.max(8, window.innerHeight - chip.top + 8),
+          width,
+          maxHeight: Math.max(160, Math.min(560, chip.top - 16)),
+        })
+      }, [])
       useEffect(() => {
         if (!open) return
-        const away = (e) => box.current && !box.current.contains(e.target) && setOpen(false)
-        const esc = (e) => e.key === "Escape" && setOpen(false)
+        place()
+        const away = (e) => !box.current?.contains(e.target) && !pop.current?.contains(e.target) && setOpen(false)
+        const esc = (e) => {
+          if (e.key !== "Escape") return
+          setOpen(false)
+          box.current?.querySelector?.("button")?.focus()
+        }
         document.addEventListener("pointerdown", away)
         document.addEventListener("keydown", esc)
+        window.addEventListener("resize", place)
+        window.addEventListener("scroll", place, true)
+        // Keyboard users land in the menu, on the current mode
+        const current = pop.current?.querySelector?.('[aria-checked="true"]') ?? pop.current?.querySelector?.("button")
+        current?.focus?.({ preventScroll: true })
         return () => {
           document.removeEventListener("pointerdown", away)
           document.removeEventListener("keydown", esc)
+          window.removeEventListener("resize", place)
+          window.removeEventListener("scroll", place, true)
         }
-      }, [open])
+      }, [open, place])
       if (!sessionId || !state?.groups) return null
       const modes = state.groups.flatMap((g) => g.modes)
       const label = (id) => modes.find((m) => m.id === id)?.label ?? id
@@ -129,11 +164,15 @@ window.__ModuleLoader__.load({
       return h(
         "span",
         { className: "kh-wm", ref: box },
-        h("button", { type: "button", className: `kh-wm-chip${state.chosen !== "auto" ? " on" : ""}`, "aria-haspopup": "menu", "aria-expanded": open, "aria-label": `Work mode: ${shown}. Change mode`, onClick: () => setOpen((o) => !o) }, "Mode ", h("b", null, shown)),
+        h("button", { type: "button", className: `kh-wm-chip${state.chosen !== "auto" ? " on" : ""}`, "aria-haspopup": "menu", "aria-expanded": open, "aria-label": `Work mode: ${shown}. Change mode`, onClick: () => {
+          // Placed before it opens, so its first frame is already above the chip
+          if (!open) place()
+          setOpen((o) => !o)
+        } }, "Mode ", h("b", null, shown)),
         open &&
-          h(
+          portal(
             "div",
-            { className: "kh-wm-pop", role: "menu", "aria-label": "Work mode" },
+            { ref: pop, className: "kh-wm-pop", role: "menu", "aria-label": "Work mode", style: pos ?? undefined },
             ...state.groups.flatMap((g) => (g.modes.length ? [h("div", { key: `g-${g.label}`, className: "kh-wm-group", role: "presentation" }, g.label), ...g.modes.map((m) => row(m, state.chosen === m.id))] : [])),
             h("div", { key: "g-auto", className: "kh-wm-group", role: "presentation" }, "Auto"),
             row({ id: "auto", label: "Auto", what: "Kriya picks per message, by code." }, state.chosen === "auto"),

@@ -61,7 +61,7 @@ export function skillSavings(installed, off) {
 
 /**
  * The route handler, separate from DSH so tests call it directly.
- * @param {{ live: (id: string) => any, window: (session: any) => number | undefined, skills: (cwd: string | undefined) => Promise<any[]>, mcp: () => any[], engine?: (id: string, session: any, installed: any[], last: any) => any }} host
+ * @param {{ live: (id: string) => any, window: (session: any) => number | undefined, skills: (cwd: string | undefined, id?: string) => Promise<any[]>, mcp: () => any[], engine?: (id: string, session: any, installed: any[], last: any) => any }} host
  */
 export function handler(host) {
   return async (request) => {
@@ -80,7 +80,7 @@ export function handler(host) {
     }
     let installed = []
     try {
-      installed = (await host.skills(session?.header?.cwd)).slice(0, MAX_SKILLS)
+      installed = (await host.skills(session?.header?.cwd, id)).slice(0, MAX_SKILLS)
     } catch {
       installed = []
     }
@@ -154,7 +154,12 @@ export function apply(ctx) {
       const w = ctx.get("sessionProjections")?.snapshot(session, ["contextPressure"])?.values?.contextPressure?.contextWindow
       return Number.isSafeInteger(w) && w > 0 ? w : undefined
     },
-    skills: async (cwd) => (await ctx.get("skills")?.list({ cwd: cwd ?? process.cwd() })) ?? [],
+    // In the session's agent scope: the profile mounts project and personal skill folders per agent
+    // (agent preset), so an unscoped list showed only Kriya's own and missed what the model is offered
+    skills: async (cwd, id) => {
+      const agent = id ? ctx.get("agents")?.get?.(id) : undefined
+      return (await ctx.get("skills")?.list({ cwd: cwd ?? process.cwd(), ...(agent && { scope: agent }) })) ?? []
+    },
     mcp: () => {
       try {
         return serverStatus()
