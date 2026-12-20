@@ -119,7 +119,7 @@ test("Kriya's own answers pass through: JSON errors with their status, and a str
 
 test("only the harness API's path is relayed, only to the signed-in Kriya; an unreachable Kriya is a 502", async () => {
   const up = await upstream((_r, res) => json(res, 200, {}))
-  const relay = await startGatewayProxy({ target: `${up.url}/ignored/path`, encode: true })
+  const relay = await startGatewayProxy({ target: `${up.url}/ignored/path`, encode: true, outageMs: 0 })
   for (const path of ["/", "/api/other", "/api/harness/v10", "/../api/harness/v1/x"]) {
     const res = await fetch(`${relay.url}${path}`)
     if (path.startsWith("/../")) continue // fetch normalises it into the harness path

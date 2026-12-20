@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -8,13 +8,14 @@ import { apply, ROUTE, settingsRoute } from "../plugins/settings-panel/index.js"
 import { compactFile, saveCompact } from "../src/compact-controls.js"
 import { SAVED_SWITCHES, SWITCHES } from "../src/modes.js"
 import { filterRows, GROUPS, projectSettings, PROPOSED_SAVED, RESET_WORD, resetSettings, saveSetting, SENSITIVE, settingsRows } from "../src/settings-panel.js"
+import { safeRealpath } from "../src/skill-switches.js"
 import { switchedRun } from "./fixtures/hx/silent.js"
 import { ROOT } from "./helpers.js"
 
 // Harness 3.1, switch settings-panel: every switch grouped, the HXD-20 boundary (sensitive switches never
 // saved), search and chips, read-only per-project settings, and reset behind the typed word.
 
-const tmp = (p) => realpathSync(mkdtempSync(join(tmpdir(), `kh-st-${p}-`)))
+const tmp = (p) => safeRealpath(mkdtempSync(join(tmpdir(), `kh-st-${p}-`)))
 const get = (q = "") => new Request(`http://kriya.test${ROUTE}${q}`)
 const post = (body) => new Request(`http://kriya.test${ROUTE}`, { method: "POST", body: JSON.stringify(body) })
 
