@@ -1,5 +1,37 @@
 # Kriya Harness release notes
 
+## 3.1.0
+
+- **Added:** 6 Harness 3.1 switches (`compact-controls`, `settings-panel`,
+  `hooks-v2`, `web-browse`, `inline-ui`, `github-write`), all **on by default in
+  Standalone Mode** (`--no-<name>` / `KRIYA_<NAME>=off` disables any individual
+  switch) and off by default in signed-in mode:
+  - `compact-controls`: Context tab Compaction card (`autoCompact`,
+    `thresholdRatio`, `retainRatio`, `/compact-focus <focus>`). Saved settings
+    apply on next start (`HXD-25`) in Kriya's own presets (`kriya-standard`,
+    `kriya-turbo`) and headless `kriya run`; DSH's `standard`/`ptc` presets keep
+    DSH defaults.
+  - `settings-panel`: "Kriya settings" page grouping all 69 switches with search,
+    state chips, read-only project settings, and reset behind a typed `reset`.
+  - `hooks-v2`: `Notification`, `SubagentStop`, `PreCompact` (observe/append),
+    `SessionEnd` (best effort, 5 s), and deny-only `type: "prompt"` hooks (same
+    SHA-256 trust, zero tools, at most 5 calls per turn, recursion guard).
+  - `web-browse`: isolated HTTPS web browser (`web_browse_*`) with per-origin
+    approval in `Ask` mode, loopback egress proxy blocking private/metadata
+    addresses on every redirect hop, CAPTCHA stop, and sensitive-field refusal.
+  - `inline-ui`: `render_widget` in an opaque `allow-scripts` sandboxed iframe
+    with strict CSP, forbidden-sink check, and 64 KB cap.
+  - `github-write`: `gh_pr_write` and "Post to GitHub" page with SHA-256
+    exact-action approval in `Ask` mode, stdin bodies, `APPROVE` guard, and no
+    merge/close/delete/force-push.
+- **Changed:**
+  - `HXR-73`: added `render_widget`, `web_browse_*`, and `gh_pr_write` to
+    `LEAN_TOOLS` so they stay available on local models when their switch is on.
+  - `HXD-20`: added UI-only `activity-ui`, `compact-controls`, and `inline-ui`
+    to `SAVED_SWITCHES` (13 total); `hooks`, `hooks-v2`, `automations`,
+    `route-policy`, `web-browse`, and `github-write` stay flag/mode-only.
+  - `HXR-79`: fixed Hooks page path wrapping and `< 600px` table layout.
+
 ## 3.0.1
 
 - **Fixed:** work mode skill routing (mode skills prioritized and inlined when
