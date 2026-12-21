@@ -262,13 +262,18 @@ export const SWITCHES = [
   ["inline-ui", "KRIYA_INLINE_UI", false],
   // GitHub pull request writes (src/github-write.js, plugins/github-write): exact per-call approval, never merge; needs repo-tools
   ["github-write", "KRIYA_GITHUB_WRITE", false],
+  // Tidy sidebar (plugins/sidebar-more, HXR-80): less-used pages fold into DSH's own "More" menu, saved per browser,
+  // so the session list (pin, rename, fork, archive, delete) keeps its room and Settings sits at the foot
+  ["sidebar-more", "KRIYA_SIDEBAR_MORE", false],
+  // /clear (plugins/clear, HXR-80): the model's context starts over in the same session; the chat stays visible
+  ["clear-command", "KRIYA_CLEAR_COMMAND", false],
 ]
 
 /** The Harness 3.0 switches (`--harness3` turns on the ones the person didn't set); in neither default list */
 export const HARNESS3_SWITCHES = Object.freeze(["run-record", "modes3", "verify-at-end", "kriya-presets", "custom-modes", "commands", "side", "agents", "best-of-n", "swarm2", "governor", "mission", "context-engine", "tool-search", "tool-repair", "route-policy", "diagnostics", "automations", "local-memory", "recall", "skill-drafts", "rules2", "hooks", "cc-compat", "mcp-oauth", "review-loop", "steer", "activity-ui"])
 
 /** The Harness 3.1 switches: off in SWITCHES/WORKFORCE_SWITCHES and not turned on by `--harness3`; on in STANDALONE_SWITCHES */
-export const HARNESS31_SWITCHES = Object.freeze(["compact-controls", "settings-panel", "hooks-v2", "web-browse", "inline-ui", "github-write"])
+export const HARNESS31_SWITCHES = Object.freeze(["compact-controls", "settings-panel", "hooks-v2", "web-browse", "inline-ui", "github-write", "sidebar-more", "clear-command"])
 
 /** The engines the work modes decide per session (src/work.js engines), on with them unless the person set one */
 export const WORK_ENGINES = Object.freeze(["critic", "milestones", "effort", "auto-continue"])

@@ -20,7 +20,7 @@ const get = (path) => new Request(`http://kriya.test${path}`)
 const post = (body) => new Request(`http://kriya.test${ROUTE}`, { method: "POST", body: JSON.stringify(body) })
 
 test("every 3.1 switch defaults off in SWITCHES/workforce/harness3, is on in Standalone, and only UI-only ones join SAVED_SWITCHES", () => {
-  assert.deepEqual(HARNESS31_SWITCHES, ["compact-controls", "settings-panel", "hooks-v2", "web-browse", "inline-ui", "github-write"])
+  assert.deepEqual(HARNESS31_SWITCHES, ["compact-controls", "settings-panel", "hooks-v2", "web-browse", "inline-ui", "github-write", "sidebar-more", "clear-command"])
   for (const flag of HARNESS31_SWITCHES) {
     const row = SWITCHES.find(([name]) => name === flag)
     assert.equal(row?.[2], false, flag)

@@ -752,6 +752,12 @@
 - id: kriya-github-write
   name: '@kriya-ai/harness-github-write'
   disabled: !!js process.env.KRIYA_GITHUB_WRITE !== 'on'
+- id: kriya-sidebar-more
+  name: '@kriya-ai/harness-sidebar-more'
+  disabled: !!js process.env.KRIYA_SIDEBAR_MORE !== 'on'
+- id: kriya-clear
+  name: '@kriya-ai/harness-clear'
+  disabled: !!js process.env.KRIYA_CLEAR_COMMAND !== 'on'
 - id: kriya-approvals
   name: '@kriya-ai/harness-approvals'
 - id: kriya-mirror

@@ -406,6 +406,31 @@ export const SEAMS = [
     must: [/'tool\.call\.toolview': \{/],
     users: "plugins/inline-ui/client.js",
   },
+  // Harness 3.1 sidebar and /clear (Kriya-Tavi REAUDIT HXR-80)
+  {
+    seam: "the sidebar folds unpinned panels into More once sidebar.panellist.actions has an entry, and its registration's inject carries setPinned",
+    file: "dsh-client-ui-sidebar/lib/client.js",
+    must: [/renderSlot\("sidebar\.panellist\.actions", \{\n\s*entries,\n\s*onOpen,\n\s*onPinnedChange,/, /entriesOfSlot\("sidebar\.panellist\.actions"\)\.length > 0/, /setPinned: panelPins\.setPinned/, /!unpinned\.includes\(id\)/],
+    users: "plugins/sidebar-more (the More menu and saved pins)",
+  },
+  {
+    seam: "the sidebar's layout classes the tidy-sidebar CSS sizes",
+    file: "dsh-client-ui-sidebar/lib/client.js",
+    must: [/"panelList": "hHd-Xa_panelList"/, /"regionArea": "hHd-Xa_regionArea"/, /"footArea": "hHd-Xa_footArea"/, /"collapsed": "hHd-Xa_collapsed"/],
+    users: "plugins/sidebar-more (CSS)",
+  },
+  {
+    seam: "Agent.runMaintenance reserves an idle agent, and a user/message may replace a surface range",
+    file: "dsh-agent/lib/types/runtime-types.d.ts",
+    must: [/runMaintenance<T>\(task: \(signal: AbortSignal\) => Promise<T>\): Promise<T>;/],
+    users: "plugins/clear (/clear)",
+  },
+  {
+    seam: "compaction's tool-pairing helpers and its surface replace (the shape /clear commits)",
+    file: "dsh-compaction-basic/lib/index.js",
+    must: [/session\.append\("user\/message", checkpointMessage, \{\n\s*surfaceOp: \{\n\s*op: "replace",/, /systemHead\(session, surfaceNodes\[0\]\) === void 0 \? 0 : 1/],
+    users: "plugins/clear (/clear)",
+  },
 ]
 
 /**

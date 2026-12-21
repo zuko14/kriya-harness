@@ -45,6 +45,8 @@ export const RESERVED_COMMANDS = Object.freeze([
   "mcp-prompt",
   "best-of-n",
   "rewind",
+  // Harness 3.1's /clear (plugins/clear, HXR-80)
+  "clear",
 ])
 export const COMMAND_FIELDS = Object.freeze(["mode", "description"])
 const MAX_TEMPLATE = 8000

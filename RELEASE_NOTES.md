@@ -1,5 +1,14 @@
 # Kriya Harness release notes
 
+## 3.1.1
+
+- **Added:** `sidebar-more` (`--sidebar-more`, `KRIYA_SIDEBAR_MORE`, on by
+  default in Standalone Mode) — folds less-used sidebar pages into DSH's
+  **More** menu with per-browser saved pins so the session list keeps room.
+- **Added:** `clear-command` (`--clear-command`, `KRIYA_CLEAR_COMMAND`, on by
+  default in Standalone Mode) — adds `/clear` to reset the model's context in
+  the same session while keeping the chat log intact.
+
 ## 3.1.0
 
 - **Added:** 6 Harness 3.1 switches (`compact-controls`, `settings-panel`,

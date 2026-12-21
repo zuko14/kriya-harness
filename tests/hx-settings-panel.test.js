@@ -40,7 +40,7 @@ test("groups: every switch once; approved UI-only switches join SAVED_SWITCHES; 
     assert.equal(rows.find((r) => r.switch === flag).group, "saveable", flag)
   }
   for (const flag of SAVED_SWITCHES) assert.equal(rows.find((r) => r.switch === flag).group, "saveable")
-  assert.ok(rows.filter((r) => r.era === "3.1").length === 6)
+  assert.ok(rows.filter((r) => r.era === "3.1").length === 8)
 })
 
 test("saving: a saveable switch saved for the next start shows 'needs restart'; bad values refused", () => {

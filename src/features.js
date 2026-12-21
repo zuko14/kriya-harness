@@ -65,6 +65,9 @@ const CHECKS = {
   "hooks-v2": ({ env }) => needs(env, ["KRIYA_HOOKS", "hooks"]),
   "web-browse": () => (browserTarget() ? undefined : "needs Google Chrome or another Chromium browser on this computer"),
   "inline-ui": () => undefined,
+  // HXR-80: a Web UI surface and a command, no other needs
+  "sidebar-more": () => undefined,
+  "clear-command": () => undefined,
   "github-write": ({ env }) => needs(env, ["KRIYA_REPO_TOOLS", "repo-tools"]) ?? (hasGh() ? undefined : "needs the GitHub CLI (gh) on this computer"),
 }
 

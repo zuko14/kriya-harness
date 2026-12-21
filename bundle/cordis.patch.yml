@@ -666,6 +666,21 @@
       name: '@kriya-ai/harness-github-write'
       disabled: !!js process.env.KRIYA_GITHUB_WRITE !== 'on'
 
+# Tidy sidebar (plugins/sidebar-more): less-used pages fold into DSH's own More menu
+# (sidebar.panellist.actions), saved per browser, so the session list keeps its room.
+# Off unless --sidebar-more (KRIYA_SIDEBAR_MORE=on)
+- insert:
+    - id: kriya-sidebar-more
+      name: '@kriya-ai/harness-sidebar-more'
+      disabled: !!js process.env.KRIYA_SIDEBAR_MORE !== 'on'
+
+# /clear (plugins/clear): the model's context starts over in the same session, through
+# the same surface replace DSH's compaction uses. Off unless --clear-command (KRIYA_CLEAR_COMMAND=on)
+- insert:
+    - id: kriya-clear
+      name: '@kriya-ai/harness-clear'
+      disabled: !!js process.env.KRIYA_CLEAR_COMMAND !== 'on'
+
 # Kriya modes (src/modes.js): the launcher sets KRIYA_SANDBOX,
 # KRIYA_APPROVAL and KRIYA_PRESET from `--mode`; anything else falls back
 # to Ask (the HD-02 default: workspace-write, approvals ask). DSH's `never`
