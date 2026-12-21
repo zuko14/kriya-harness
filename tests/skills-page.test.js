@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { test } from "node:test"
 
 import { answer, apply, handlers, inject, ROUTES } from "../plugins/skills/index.js"
@@ -57,7 +57,7 @@ test("list and read: what the catalog holds, linked or yours, never a path from 
   const read = await get(ROUTES.read, "?name=my-own")
   assert.equal(read.status, 200)
   assert.match(read.body.content, /^---\nname: my-own/)
-  assert.equal((await get(ROUTES.read, "?name=linked-one")).body.linkTarget.endsWith(join(plugin.split("/").pop(), "linked-one")), true)
+  assert.equal((await get(ROUTES.read, "?name=linked-one")).body.linkTarget.endsWith(join(basename(plugin), "linked-one")), true)
   // A path, an unknown name or nothing: refused
   for (const query of ["?name=../etc/passwd", "?name=nope", ""]) assert.equal((await get(ROUTES.read, query)).status, 400, query)
 })

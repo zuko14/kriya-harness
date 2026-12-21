@@ -119,9 +119,9 @@ export function syntaxCommand(paths, platform = process.platform) {
     ...py.map((p) => `${python(platform)} -c "import ast,sys; ast.parse(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1])" ${q(p)}`),
     ...json.map((p) => `node -e "JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8'))" ${q(p)}`),
   ] : [
-    ...js.map((p) => `node --check ${quote(p)}`),
-    ...py.map((p) => `python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' ${quote(p)}`),
-    ...json.map((p) => `node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' ${quote(p)}`),
+    ...js.map((p) => `node --check ${q(p)}`),
+    ...py.map((p) => `python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' ${q(p)}`),
+    ...json.map((p) => `node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' ${q(p)}`),
   ]
   return parts.length ? parts.join(" && ") : undefined
 }

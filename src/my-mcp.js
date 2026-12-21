@@ -235,7 +235,8 @@ const PROTOCOL = "2025-06-18"
 export function cmdArg(arg) {
   const a = String(arg)
   if (/["%!\r\n]/.test(a)) throw new McpError(`This argument can't be passed safely to a Windows command: ${a.slice(0, 60)}`)
-  return /^[\w@+=:,./\\-]+$/.test(a) ? a : `"${a}"`
+  // `~` is literal in cmd.exe (Windows 8.3 short paths such as RUNNER~1); spaces and cmd metacharacters are quoted
+  return /^[\w@+=:,./\\~-]+$/.test(a) ? a : `"${a}"`
 }
 
 /**

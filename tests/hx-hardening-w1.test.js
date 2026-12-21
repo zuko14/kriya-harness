@@ -78,6 +78,7 @@ test("W1-02: stdio MCP on Windows quotes every argument for cmd.exe and survives
   assert.equal(cmdArg("-y"), "-y")
   assert.equal(cmdArg("@playwright/mcp@0.0.85"), "@playwright/mcp@0.0.85")
   assert.equal(cmdArg("a&b"), '"a&b"')
+  assert.equal(cmdArg("C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\x\\playwright"), "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\x\\playwright")
   assert.equal(cmdArg("C:\\Users\\A B\\play"), '"C:\\Users\\A B\\play"')
   for (const bad of ['a"b', "%PATH%", "x!y", "a\nb"]) assert.throws(() => cmdArg(bad), /safely/)
   const home = freshHome()

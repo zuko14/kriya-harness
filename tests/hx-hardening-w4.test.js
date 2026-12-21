@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { EventEmitter } from "node:events"
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -26,11 +26,12 @@ import { stepsProof } from "../src/proof.js"
 import { stepLabel } from "../src/verify.js"
 import { WebBrowser } from "../src/web-browse.js"
 import { freshHome, ROOT } from "./helpers.js"
+import { safeRealpath } from "../src/skill-switches.js"
 
 // Harness 3.1.x hardening, Wave 4 (owner brief in chat, 2026-12-21; Kriya-Tavi CHANGE_IMPACT_AND_SAFETY §3): MCP OAuth
 // lifecycle, browser resilience, automations, UI races, route guards and bounded maps. Fakes and loopback only.
 
-const tmp = (name) => realpathSync(mkdtempSync(join(tmpdir(), `kriya-w4-${name}-`)))
+const tmp = (name) => safeRealpath(mkdtempSync(join(tmpdir(), `kriya-w4-${name}-`)))
 const sh = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" })
 const writeJson = (file, value) => writeFileSync(file, `${JSON.stringify(value)}\n`, { mode: 0o600 })
 const json = (body, status = 200) => ({ ok: status < 400, status, json: async () => body })

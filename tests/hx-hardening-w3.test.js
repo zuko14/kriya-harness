@@ -15,7 +15,7 @@ import { confirmMemory, listMemory, saveMemory, searchMemory } from "../src/memo
 import { detectCheckers } from "../src/diagnostics.js"
 import { writeAtomic } from "../src/paths.js"
 import { findProjects } from "../src/projects.js"
-import { affectedTests, importGraph, insideFolder, ReconError, targetedTests } from "../src/recon.js"
+import { affectedTests, importers, importGraph, insideFolder, ReconError, targetedTests } from "../src/recon.js"
 import { recordedPath } from "../src/runrecord.js"
 import { safeRealpath } from "../src/skill-switches.js"
 import { ladder, syntaxCommand } from "../src/strict.js"
@@ -75,9 +75,10 @@ test("W3-02a: recon: a root session folder, `..foo`, Windows slashes and _test.g
   assert.throws(() => insideFolder(dir, "../x"), ReconError)
   assert.throws(() => insideFolder(dir, ".."), ReconError)
   assert.throws(() => insideFolder(`${dir}x`, join(dir, "a")), ReconError)
-  // Windows' `\` and Go's _test.go count as tests
+  // Windows' `\` and Go's _test.go count as tests; POSIX `/` graph keys resolve on Windows too
   const graph = { files: ["pkg/a.go", "pkg/a_test.go"], importedBy: new Map([["src/a.js", new Set(["tests\\a.spec.js"])]]), text: () => "" }
   assert.deepEqual(targetedTests(dir, ["src/a.js", "pkg/a.go"], graph), ["pkg/a_test.go", "tests\\a.spec.js"])
+  assert.deepEqual(importers(dir, "src\\a.js", graph), ["tests\\a.spec.js"])
 })
 
 test("W3-02b: recon: an unreadable folder doesn't stop the walk; affectedTests builds one graph", { skip: !POSIX && "chmod 000 and the git shim are POSIX-only" }, () => {

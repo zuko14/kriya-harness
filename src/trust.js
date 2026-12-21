@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { dirname, join } from "node:path"
 
 import { kriyaHome } from "./paths.js"
+import { canonicalPath } from "./skill-switches.js"
 
 // Trust by hash (Harness 3.0 HX14, HXD-12; Kriya-Tavi docs/kriya-harness/upgrade_3.0/CONNECTIVITY.md §1).
 // A file of the person's commands (hooks) runs only while the sha256 of its exact bytes is in
@@ -40,10 +41,19 @@ function writeTrust(value, home) {
   renameSync(temp, file)
 }
 
+// Canonical key so Windows 8.3 short paths (RUNNER~1), symlinks and letter case match projectRoot(cwd)
+const trustKey = (path) => {
+  const key = canonicalPath(path)
+  return process.platform === "win32" ? key.toLowerCase() : key
+}
+
 /** Whether the file's bytes right now are the ones the person trusted */
 export function isTrusted(path, home = kriyaHome()) {
   const hash = fileHash(path)
-  return Boolean(hash) && readTrust(home).files[resolve(path)] === hash
+  if (!hash) return false
+  const files = readTrust(home).files
+  const key = canonicalPath(path)
+  return files[key] === hash || (process.platform === "win32" && Object.entries(files).some(([k, v]) => v === hash && k.toLowerCase() === trustKey(path)))
 }
 
 /** The person trusts the file as it is now (CLI or the Hooks page; no tool calls this) */
@@ -51,13 +61,15 @@ export function trust(path, home = kriyaHome()) {
   const hash = fileHash(path)
   if (!hash) throw new Error(`Can't read ${path}.`)
   const value = readTrust(home)
-  value.files[resolve(path)] = hash
+  value.files[canonicalPath(path)] = hash
   writeTrust(value, home)
   return hash
 }
 
 export function untrust(path, home = kriyaHome()) {
   const value = readTrust(home)
-  delete value.files[resolve(path)]
+  const key = canonicalPath(path)
+  delete value.files[key]
+  if (process.platform === "win32") for (const k of Object.keys(value.files)) if (k.toLowerCase() === key.toLowerCase()) delete value.files[k]
   writeTrust(value, home)
 }

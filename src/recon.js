@@ -107,7 +107,10 @@ function sourceFiles(root) {
 
 const SPECIFIER = /(?:from\s+|import\s+|require\(\s*|import\(\s*|vi\.mock\(\s*)["']([^"']+)["']/g
 const PY_IMPORT = /^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))/gm
-const stem = (rel) => rel.replace(/\.[^./]+$/, "").replace(/\/index$/, "")
+const toPosix = (rel) => String(rel).replaceAll("\\", "/")
+const stem = (rel) => toPosix(rel).replace(/\.[^./]+$/, "").replace(/\/index$/, "")
+// git ls-files emits `/`, while Windows walk/normalize emits `\`; look up verbatim first, then POSIX
+const lookupGraph = (map, rel) => map.get(rel) ?? map.get(toPosix(rel))
 
 // tsconfig's `paths` ("@/*": ["./*"]): how most TypeScript projects import across folders
 function pathAliases(root) {
@@ -158,8 +161,8 @@ export function importGraph(root) {
     }
     if (rel.endsWith(".py"))
       for (const [, a, b] of text.matchAll(PY_IMPORT)) {
-        const dotted = (a ?? b).replaceAll(".", sep)
-        edge(rel, stems.get(dotted) ?? [...stems.keys()].filter((k) => k.endsWith(`${sep}${dotted}`)).map((k) => stems.get(k))[0])
+        const dotted = (a ?? b).replaceAll(".", "/")
+        edge(rel, stems.get(dotted) ?? [...stems.keys()].filter((k) => k.endsWith(`/${dotted}`)).map((k) => stems.get(k))[0])
       }
   }
   return { root, files, importedBy, importsOf, text: (rel) => texts.get(rel) ?? "" }
@@ -167,7 +170,7 @@ export function importGraph(root) {
 
 /** Project files that import `target`, by what their import statements resolve to */
 export function importers(root, target, graph = importGraph(root)) {
-  return [...(graph.importedBy.get(normalize(target)) ?? [])]
+  return [...(lookupGraph(graph.importedBy, normalize(target)) ?? [])]
 }
 
 const TEST_PATH = /(^|\/)(tests?|__tests__|spec|specs)\/|\.(test|spec)\.[^/]+$|(^|\/)test_[^/]+\.py$|_test\.(py|go)$/
@@ -211,7 +214,7 @@ export function targetedTests(root, changed, graph = importGraph(root)) {
   for (let hop = 0; hop < 2 && frontier.length; hop++) {
     const next = []
     for (const rel of frontier)
-      for (const by of graph.importedBy.get(rel) ?? []) {
+      for (const by of lookupGraph(graph.importedBy, rel) ?? []) {
         if (TEST.test(by)) tests.add(by)
         else if (!seen.has(by)) (seen.add(by), next.push(by))
       }
@@ -258,7 +261,7 @@ export function blastRadius(graph, diffs, { depth = 3 } = {}) {
   let frontier = [...changed]
   for (let level = 1; level <= depth && frontier.length; level++) {
     const next = []
-    for (const rel of frontier) for (const by of graph.importedBy.get(rel) ?? []) if (!seen.has(by)) (seen.set(by, level), next.push(by))
+    for (const rel of frontier) for (const by of lookupGraph(graph.importedBy, rel) ?? []) if (!seen.has(by)) (seen.set(by, level), next.push(by))
     frontier = next
   }
   const symbols = [...new Set(diffs.flatMap((d) => changedSymbols(d.before, d.after, extname(d.rel))))].slice(0, MAX_SYMBOLS_TRACED)
