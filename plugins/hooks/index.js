@@ -139,11 +139,14 @@ export function apply(ctx, env = process.env) {
     const output = (decision.content ?? result?.content ?? []).filter((b) => b?.type === "text").map((b) => b.text).join("\n")
     const r = await runHooks(list, { payload: hookPayload({ event: "PostToolUse", session: agent.session.id, cwd: cwdOf(agent), tool: exec.name, input: exec.arguments, output }), path: exec.arguments?.file_path, run: runner(agent, exec), limit: LIMITS.post, ...extras(agent) })
     failures(agent, "PostToolUse", r)
-    if (!r.text) return decision
-    note(agent, "hooks", { event: "PostToolUse", chars: r.text.length })
+    // Exit 2 after a tool ran: the tool can't be undone, but the objection reaches the model and the Hooks page
+    if (r.blocked) remember({ event: "PostToolUse", tool: exec.name, held: r.blocked })
+    const shown = [r.text, r.blocked && `A hook objected to this result (exit 2): ${r.blocked}`].filter(Boolean).join("\n")
+    if (!shown) return decision
+    note(agent, "hooks", { event: "PostToolUse", chars: shown.length, ...(r.blocked && { blocked: true }) })
     if (Object.hasOwn(decision, "value")) return decision
     const content = decision.content ?? result?.content ?? []
-    return { ...decision, content: [...content, { type: "text", text: `Hook output:\n${r.text}` }] }
+    return { ...decision, content: [...content, { type: "text", text: `Hook output:\n${shown}` }] }
   })
   // UserPromptSubmit and SessionStart: at the step that takes the person's message in
   const started = new Set()
@@ -154,8 +157,9 @@ export function apply(ctx, env = process.env) {
     let messages = decision.messages
     const all = files(agent)
     const sid = agent.session.id
-    if (!started.has(sid)) {
-      started.add(sid)
+    // Counted as started only once its first message got through (a held one starts it again next time)
+    const starting = !started.has(sid)
+    if (starting) {
       const list = hooksFor(all, "SessionStart")
       if (list.length) {
         const r = await runHooks(list, { payload: hookPayload({ event: "SessionStart", session: sid, cwd: cwdOf(agent) }), run: runner(agent), limit: LIMITS.start, ...extras(agent) })
@@ -164,7 +168,10 @@ export function apply(ctx, env = process.env) {
       }
     }
     const prompts = hooksFor(all, "UserPromptSubmit")
-    if (!prompts.length) return messages === decision.messages ? decision : { ...decision, messages }
+    if (!prompts.length) {
+      if (starting) started.add(sid)
+      return messages === decision.messages ? decision : { ...decision, messages }
+    }
     const out = []
     for (const m of messages) {
       out.push(m)
@@ -181,6 +188,7 @@ export function apply(ctx, env = process.env) {
       } else if (r.text) out.push(text(`Context from your hooks:\n${r.text}`))
     }
     if (!out.some((m) => m?.source?.kind === "user") && messages.some((m) => m?.source?.kind === "user")) return { kind: "reject" }
+    if (starting) started.add(sid)
     return { ...decision, messages: out }
   })
   const stopped = new Map()

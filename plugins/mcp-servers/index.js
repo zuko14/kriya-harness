@@ -1,7 +1,7 @@
 import { oauthStatus, signIn, signOut } from "../../src/mcp-oauth.js"
 import { addServer, keyStatus, PRESETS, readServers, removeServer, ServersError, setServerKey, updateServer } from "../../src/my-mcp.js"
 import { clearSearchKey, saveSearchKey, SEARCH_PROVIDERS, SearchError, searchStatus } from "../../src/web-search.js"
-import { serverStatus, syncServers } from "../my-mcp/index.js"
+import { oauthFailed, serverStatus, syncServers } from "../my-mcp/index.js"
 
 // The MCP page, node half (Kriya-Tavi docs/kriya-harness/MCP_SERVERS.md):
 // routes inside Connection's fence, as plugins/skills. Every write is the
@@ -75,7 +75,12 @@ export function handlers(host = {}) {
       const id = String((await json(request)).id ?? "")
       const server = readServers(host.home).find((s) => s.id === id && s.oauth)
       if (!server) throw new ServersError("No such OAuth server.")
-      Promise.resolve((host.signIn ?? signIn)(server, { home: host.home })).then(() => sync(), () => {})
+      oauthFailed(server.id, null)
+      // A failed sign-in is kept for the page (serverStatus), not swallowed
+      Promise.resolve((host.signIn ?? signIn)(server, { home: host.home })).then(
+        () => sync(),
+        (error) => oauthFailed(server.id, error),
+      )
       return { ...list(), started: server.id }
     },
     logout: async (request) => {
@@ -83,6 +88,7 @@ export function handlers(host = {}) {
       const server = readServers(host.home).find((s) => s.id === id && s.oauth)
       if (!server) throw new ServersError("No such OAuth server.")
       signOut(server.id, host.home)
+      oauthFailed(server.id, null)
       return changed()
     },
     remove: async (request) => {

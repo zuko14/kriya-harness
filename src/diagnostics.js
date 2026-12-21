@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve, sep } from "node:path"
 
-import { kriyaHome } from "./paths.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 import { canonicalPath, projectRoot } from "./skill-switches.js"
 
 // Diagnostics after edits (Harness 3.0 HX12, switch diagnostics; Kriya-Tavi
@@ -37,9 +37,13 @@ export function detectCheckers(cwd, { path = onPath, platform = process.platform
   const out = []
   const tsc = firstBin(root, ["node_modules/.bin/tsc"], platform)
   if (tsc && has(root, "tsconfig.json")) {
-    // Incremental, with the build info in the OS temp folder (allowed by the folder sandbox; HXR-10)
+    // Incremental, with the build info in the OS temp folder (allowed by the folder sandbox; HXR-10).
+    // Not on Linux: bwrap's workspace-write mounts a fresh /tmp per command, so the build info never
+    // survives, and the repository is no place for it. shortcut: also skipped when Linux runs unsandboxed;
+    // pass the session's sandbox mode in if a plain `tsc --noEmit` proves too slow there.
     const info = join(tmpdir(), `kriya-tsc-${createHash("sha256").update(root).digest("hex").slice(0, 12)}.tsbuildinfo`)
-    out.push({ id: "tsc", label: "TypeScript (tsc --noEmit)", files: /\.[cm]?tsx?$/, scope: "file", command: () => callBin(tsc, `--noEmit --incremental --tsBuildInfoFile ${q(info, platform)} -p tsconfig.json --pretty false`, platform) })
+    const incremental = platform === "linux" ? "" : ` --incremental --tsBuildInfoFile ${q(info, platform)}`
+    out.push({ id: "tsc", label: "TypeScript (tsc --noEmit)", files: /\.[cm]?tsx?$/, scope: "file", command: () => callBin(tsc, `--noEmit${incremental} -p tsconfig.json --pretty false`, platform) })
   }
   const eslint = firstBin(root, ["node_modules/.bin/eslint"], platform)
   if (eslint && has(root, "eslint.config.js", "eslint.config.mjs", "eslint.config.cjs", "eslint.config.ts", ".eslintrc", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.json", ".eslintrc.yml", ".eslintrc.yaml"))
@@ -78,8 +82,7 @@ export function confirmChecker(cwd, ids, home = kriyaHome()) {
   else delete all[root]
   const file = confirmedFile(home)
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-  writeFileSync(`${file}.tmp`, JSON.stringify(all, null, 2), { mode: 0o600 })
-  renameSync(`${file}.tmp`, file)
+  writeAtomic(file, JSON.stringify(all, null, 2))
   return all[root] ?? []
 }
 
@@ -148,7 +151,15 @@ export function diagnosticsHook(host) {
         const left = BUDGET_MS - (now() - started)
         if (left <= 0 || stop.signal.aborted) break
         const signal = exec.signal ? AbortSignal.any([exec.signal, stop.signal]) : stop.signal
-        const ran = await host.run(checker.command(file), exec, root, { timeoutMs: left, signal })
+        let ran
+        try {
+          ran = await host.run(checker.command(file), exec, root, { timeoutMs: left, signal })
+        } catch (e) {
+          // A checker that throws never fails the write or edit that already succeeded
+          if (e?.name === "AbortError" || signal.aborted) return decision
+          host.note?.(exec, "skip", { engine: "diagnostics", reason: "checker failed to run", checker: checker.id })
+          return decision
+        }
         if (ran.aborted || stop.signal.aborted) {
           host.note?.(exec, "skip", { engine: "diagnostics", reason: "superseded by a newer edit", checker: checker.id })
           return decision

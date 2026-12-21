@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
@@ -6,6 +7,21 @@ import { fileURLToPath } from "node:url"
 
 // Where things live: this package, the pinned DSH it launches, and the
 // Kriya home (DSH_HOME for every profile it boots).
+
+/**
+ * Writes `file` whole or not at all: through a temp file of this process and call (two processes
+ * writing at once never share one), renamed over it; the temp is removed when either step fails.
+ */
+export function writeAtomic(file, data, mode = 0o600) {
+  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temp, data, { mode })
+    renameSync(temp, file)
+  } catch (error) {
+    rmSync(temp, { force: true })
+    throw error
+  }
+}
 
 export const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 

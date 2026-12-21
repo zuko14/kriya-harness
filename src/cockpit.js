@@ -103,17 +103,23 @@ export function githubSignIn({ spawnImpl = spawn, env = process.env } = {}) {
       }
       child.stdout?.on("data", read)
       child.stderr?.on("data", read)
-      child.on("error", (e) => Object.assign(run, { status: "failed", error: e.code === "ENOENT" ? "The GitHub CLI (gh) isn't installed." : "gh couldn't start." }))
+      child.on("error", (e) => {
+        clearTimeout(run.timer)
+        Object.assign(run, { status: "failed", error: e.code === "ENOENT" ? "The GitHub CLI (gh) isn't installed." : "gh couldn't start." })
+      })
       child.on("close", (exit) => {
+        clearTimeout(run.timer)
         if (run.status === "failed") return
         Object.assign(run, exit === 0 ? { status: "done" } : { status: "failed", error: "GitHub sign-in didn't finish. Try again, or run gh auth login in a terminal." })
       })
       const timer = setTimeout(() => run.status === "waiting" || run.status === "starting" ? (child.kill("SIGTERM"), Object.assign(run, { status: "failed", error: "GitHub sign-in timed out after 10 minutes." })) : null, 10 * 60_000)
       timer.unref?.()
+      run.timer = timer
       return this.state()
     },
     cancel() {
       if (current && (current.status === "waiting" || current.status === "starting")) {
+        clearTimeout(current.timer)
         current.child.kill("SIGTERM")
         Object.assign(current, { status: "failed", error: "Canceled." })
       }
@@ -178,8 +184,15 @@ export async function servers(folder, run = runner({ timeoutMs: 10_000 })) {
 /** Stops one listed server: only a pid the current list shows for this project */
 export async function stopServer(folder, pid, run, kill = process.kill.bind(process)) {
   const { list } = await servers(folder, run)
-  if (!list.some((s) => s.pid === pid)) throw new CockpitError("That server isn't running in this project any more.")
-  kill(pid, "SIGTERM")
+  if (!Array.isArray(list) || !list.some((s) => s.pid === pid)) throw new CockpitError("That server isn't running in this project any more.")
+  try {
+    kill(pid, "SIGTERM")
+  } catch (error) {
+    // Gone between the list and the kill, or not ours to stop
+    if (error?.code === "ESRCH") throw new CockpitError("That server already stopped.")
+    if (error?.code === "EPERM") throw new CockpitError("Kriya isn't allowed to stop that process.")
+    throw error
+  }
   return { stopped: pid }
 }
 
@@ -232,7 +245,7 @@ export async function ignoreSecrets(folder, files, run = runner()) {
   const root = (await run("git", ["-C", folder, "rev-parse", "--show-toplevel"])).stdout.trim()
   const file = join(root, ".gitignore")
   const current = existsSync(file) ? readFileSync(file, "utf8") : ""
-  const lines = wanted.map((f) => `/${f}`).filter((l) => !current.split("\n").includes(l))
+  const lines = wanted.map((f) => `/${f}`).filter((l) => !current.split(/\r?\n/).includes(l))
   if (lines.length) appendFileSync(file, `${current && !current.endsWith("\n") ? "\n" : ""}# Secrets (added by Kriya Harness)\n${lines.join("\n")}\n`)
   return { added: lines }
 }

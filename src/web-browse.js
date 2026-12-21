@@ -223,6 +223,39 @@ const VISIBLE_TEXT = () => {
   return out.join("").replace(/ *\n */g, "\n")
 }
 
+/**
+ * One element, described in the page (Playwright serializes this function: no closure over this module). Read and
+ * act share it, so a field's sensitivity is judged the same way both times: `hints` joins every name a person sees
+ * (aria-label, placeholder, title, <label for>, a wrapping <label>). Field values are never read.
+ */
+export function describeElement(el) {
+  const r = el.getBoundingClientRect()
+  const s = getComputedStyle(el)
+  const field = el.tagName === "INPUT" || el.tagName === "TEXTAREA"
+  const aria = el.getAttribute("aria-label") || ""
+  const placeholder = el.getAttribute("placeholder") || ""
+  const title = el.getAttribute("title") || ""
+  const labelled = (el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.innerText : "") || el.closest("label")?.innerText || ""
+  const label = aria || (field ? "" : el.innerText) || placeholder || title || labelled || ""
+  return {
+    visible: r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none",
+    tag: el.tagName.toLowerCase(),
+    role: el.getAttribute("role") || el.tagName.toLowerCase(),
+    type: el.getAttribute("type") || "",
+    name: el.getAttribute("name") || "",
+    id: el.id || "",
+    autocomplete: el.getAttribute("autocomplete") || "",
+    inputmode: el.getAttribute("inputmode") || "",
+    label: String(label).replace(/\s+/g, " ").trim().slice(0, 80),
+    hints: [aria, placeholder, title, labelled].join(" ").replace(/\s+/g, " ").trim().slice(0, 300),
+    inPasswordForm: Boolean((el.form ?? el.closest("form"))?.querySelector("input[type=password]")),
+  }
+}
+/** A control that sends a form holding a password field (buttons, role=button, submit and image inputs) */
+export const submitsPasswordForm = (info) => Boolean(info?.inPasswordForm) && (info.tag === "button" || info.role === "button" || ["submit", "image"].includes(String(info.type).toLowerCase()))
+/** sensitiveField over every name the element shows, not only the one listed */
+export const isSensitive = (info) => sensitiveField({ ...info, label: `${info.label} ${info.hints ?? ""}` })
+
 const INTERACTIVE = "a[href], button, input:not([type=hidden]), select, textarea, summary, [role=button], [role=link], [role=checkbox], [role=tab], [role=menuitem]"
 
 /**
@@ -241,6 +274,7 @@ export class WebBrowser {
     this.pages = new Map()
     this.refs = new Map()
     this.blocked = []
+    this.opening = 0
   }
 
   async context() {
@@ -297,6 +331,17 @@ export class WebBrowser {
       // A close that fails means the popup or the browser is already gone; its requests went through the proxy either way
       if (![...this.pages.values()].includes(page) && !this.opening) page.close().catch(() => {})
     })
+    // The browser crashed or was closed under us: forget it, so the next call starts a fresh one
+    const ctx = this.ctx
+    ctx.on("close", () => {
+      if (this.ctx !== ctx) return
+      this.ctx = undefined
+      this.pages.clear()
+      this.refs.clear()
+      const proxy = this.proxy
+      this.proxy = undefined
+      proxy?.close().catch(() => {})
+    })
     return this.ctx
   }
 
@@ -311,13 +356,14 @@ export class WebBrowser {
       // Already closed (or the browser is gone): nothing is left to close
       await page.close().catch(() => {})
     }
-    this.opening = true
+    // A counter: two sessions opening at once mustn't let the first finish mark the second's page a popup
+    this.opening++
     try {
       const page = await ctx.newPage()
       this.pages.set(session, page)
       return page
     } finally {
-      this.opening = false
+      this.opening--
     }
   }
 
@@ -402,18 +448,10 @@ export class WebBrowser {
     const elements = []
     for (const handle of handles) {
       if (elements.length >= ELEMENTS) break
-      const info = await handle
-        .evaluate((el) => {
-          const r = el.getBoundingClientRect()
-          const s = getComputedStyle(el)
-          const label = el.getAttribute("aria-label") || (el.tagName === "INPUT" || el.tagName === "TEXTAREA" ? "" : el.innerText) || el.getAttribute("placeholder") || el.getAttribute("title") || ""
-          const labelled = el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.innerText : ""
-          return { visible: r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none", tag: el.tagName.toLowerCase(), role: el.getAttribute("role") || el.tagName.toLowerCase(), type: el.getAttribute("type") || "", name: el.getAttribute("name") || "", id: el.id || "", autocomplete: el.getAttribute("autocomplete") || "", inputmode: el.getAttribute("inputmode") || "", label: String(label || labelled || "").replace(/\s+/g, " ").trim().slice(0, 80) }
-        })
-        .catch(() => null)
+      const info = await handle.evaluate(describeElement).catch(() => null)
       if (!info?.visible) continue
       refs.push(handle)
-      elements.push({ ref: `w${refs.length}`, role: info.role, ...(info.type && { type: info.type }), name: info.label, ...(sensitiveField(info) && { sensitive: true }) })
+      elements.push({ ref: `w${refs.length}`, role: info.role, ...(info.type && { type: info.type }), name: info.label, ...(isSensitive(info) && { sensitive: true }) })
     }
     this.refs.set(session, refs)
     const text = await page.evaluate(VISIBLE_TEXT)
@@ -430,7 +468,7 @@ export class WebBrowser {
     const page = await this.requireOpen(session)
     const handle = this.refs.get(session)?.[Number(/^w(\d{1,4})$/.exec(String(ref ?? ""))?.[1]) - 1]
     if (!handle) throw new WebBrowseError("That ref isn't on the page: call web_browse_read again.")
-    const info = await handle.evaluate((el) => ({ tag: el.tagName.toLowerCase(), type: el.getAttribute("type") || "", name: el.getAttribute("name") || "", id: el.id || "", autocomplete: el.getAttribute("autocomplete") || "", inputmode: el.getAttribute("inputmode") || "", label: el.getAttribute("aria-label") || "", inPasswordForm: Boolean(el.form?.querySelector("input[type=password]")) })).catch(() => null)
+    const info = await handle.evaluate(describeElement).catch(() => null)
     if (!info) throw new WebBrowseError("That element is gone: call web_browse_read again.")
     return { page, handle, info }
   }
@@ -455,8 +493,8 @@ export class WebBrowser {
 
   async click(session, ref) {
     const { page, handle, info } = await this.element(session, ref)
-    if (sensitiveField(info)) throw new WebBrowseError("That's a password, code or payment field: Kriya never touches those. The person types it themselves.")
-    if (info.inPasswordForm && (info.tag === "button" || info.type === "submit")) throw new WebBrowseError("That button sends a sign-in form: signing in is the person's own step.")
+    if (isSensitive(info)) throw new WebBrowseError("That's a password, code or payment field: Kriya never touches those. The person types it themselves.")
+    if (submitsPasswordForm(info)) throw new WebBrowseError("That button sends a sign-in form: signing in is the person's own step.")
     const watch = this.watchNav(page)
     const before = page.url()
     await handle.click({ timeout: 10_000 })
@@ -465,7 +503,7 @@ export class WebBrowser {
 
   async type(session, ref, text) {
     const { page, handle, info } = await this.element(session, ref)
-    if (sensitiveField(info)) throw new WebBrowseError("That's a password, code or payment field: Kriya never types into those. The person types it themselves.")
+    if (isSensitive(info)) throw new WebBrowseError("That's a password, code or payment field: Kriya never types into those. The person types it themselves.")
     if (typeof text !== "string" || text.length > TYPE_CHARS) throw new WebBrowseError(`Text is at most ${TYPE_CHARS} characters.`)
     await handle.fill(text, { timeout: 10_000 })
     return { url: page.url(), origin: new URL(page.url()).origin, typed: text.length }
@@ -474,7 +512,7 @@ export class WebBrowser {
   /** Submits the form an element belongs to; a form with a password field is never submitted by Kriya */
   async submit(session, ref) {
     const { page, handle, info } = await this.element(session, ref)
-    if (sensitiveField(info) || info.inPasswordForm) throw new WebBrowseError("That form asks for a password: signing in is the person's own step.")
+    if (isSensitive(info) || info.inPasswordForm) throw new WebBrowseError("That form asks for a password: signing in is the person's own step.")
     const watch = this.watchNav(page)
     const before = page.url()
     await handle.evaluate((el) => (el.form ?? el.closest("form"))?.requestSubmit())

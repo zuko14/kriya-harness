@@ -7,7 +7,8 @@ import { createHash } from "node:crypto"
 // `cache:break`; a tool list that only gained tools is one `cache:expose` per
 // tool (HXS-6). Late sections change by design and aren't flagged.
 
-export const VOLATILE = /loop-state|anchor|digest|repo-map|work|mode|env|time|date|context|state|memory/i
+// Exact Kriya section names that change by design (a substring match also skipped stable DSH sections such as tool:workflow)
+export const VOLATILE = /^kriya:(?:loop-state|anchor|digest|repo-map|work|memory)$/
 export const MAX_BREAKS = 50
 export const MAX_SECTIONS = 400
 const MAX_SESSIONS = 200
@@ -29,12 +30,11 @@ export function collectSections(sections, result) {
 export function cacheTracker({ sections, onEvent = () => {} }) {
   const sessions = new Map()
   const of = (id) => {
-    let s = sessions.get(id)
-    if (!s) {
-      s = { sections: new Map(), tools: null, requests: 0, last: null, cached: 0, input: 0, reported: false, breaks: [], children: 0, spentIn: 0, spentOut: 0 }
-      sessions.set(id, s)
-      if (sessions.size > MAX_SESSIONS) sessions.delete(sessions.keys().next().value)
-    }
+    // LRU: a busy long session is never evicted by many short ones
+    const s = sessions.get(id) ?? { sections: new Map(), tools: null, requests: 0, last: null, cached: 0, input: 0, reported: false, breaks: [], children: 0, spentIn: 0, spentOut: 0 }
+    sessions.delete(id)
+    sessions.set(id, s)
+    if (sessions.size > MAX_SESSIONS) sessions.delete(sessions.keys().next().value)
     return s
   }
   const note = (id, s, event) => {
@@ -47,7 +47,8 @@ export function cacheTracker({ sections, onEvent = () => {} }) {
       const s = of(id)
       s.requests++
       s.last = null
-      const system = (options?.messages ?? []).filter((m) => m?.role === "system").map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content))).join("")
+      // DSH sends the system prompt as options.system; older callers as system messages
+      const system = (typeof options?.system === "string" ? options.system : "") + (options?.messages ?? []).filter((m) => m?.role === "system").map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content))).join("")
       for (const [name, text] of sections) {
         if (VOLATILE.test(name)) continue
         const probe = String(text ?? "").split("{{")[0]
@@ -87,6 +88,10 @@ export function cacheTracker({ sections, onEvent = () => {} }) {
     },
     view(id) {
       const s = sessions.get(id)
+      if (s) {
+        sessions.delete(id)
+        sessions.set(id, s)
+      }
       const share = (cached, input) => (cached === null || !input ? null : Math.round((cached / input) * 1000) / 10)
       if (!s) return { request: null, session: null, breaks: [], requests: 0, children: 0, spent: { input: 0, output: 0 } }
       return {

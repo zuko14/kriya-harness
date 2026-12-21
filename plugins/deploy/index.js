@@ -68,8 +68,12 @@ export function personsOnlyGuard(record) {
   }
 }
 
+// A provider's deploy builds and uploads: minutes, not the 60 s a git command gets
+export const DEPLOY_TIMEOUT_MS = 10 * 60_000
+
 export function deployTools(host) {
   const run = host.runCli ?? runner()
+  const runDeploy = host.runCli ?? runner({ timeoutMs: DEPLOY_TIMEOUT_MS })
   const git = async (root, args) => (await run("git", args, root)).stdout.trim()
   const rootOf = async (exec) => {
     if (!exec.agent) throw new ReleaseError("This tool needs a session.")
@@ -114,7 +118,7 @@ export function deployTools(host) {
     const { id, adapter, release } = adapterOf(root)
     const argv = adapter[target]
     if (!(await host.approve(exec, `Deploy ${target} with ${id}: \`${adapter.cli} ${argv.join(" ")}\` of commit ${commit.slice(0, 12)} in this project`))) throw new ReleaseError(DECLINED)
-    const out = await run(adapter.cli, argv, root)
+    const out = await runDeploy(adapter.cli, argv, root)
     if (out.missing) throw new ReleaseError(`The ${id} CLI isn't installed. The person installs it and signs in (${adapter.cli} login) in a terminal.`)
     if (out.code !== 0) throw new ReleaseError(`${adapter.cli} exited ${out.code}: ${String(out.stderr || out.stdout).trim().split("\n").slice(-3).join(" ").slice(0, 400)}`)
     const url = captureUrl(`${out.stdout}\n${out.stderr}`, adapter, release?.domain)
@@ -130,7 +134,7 @@ export function deployTools(host) {
       const rollback = `${adapter.cli} ${adapter.rollback.join(" ")}`
       forPerson(root, rollback, "rolls production back after a failed smoke check")
       if (await host.approve(exec, `The production smoke check failed. Roll back with \`${rollback}\`?`)) {
-        const back = await run(adapter.cli, adapter.rollback, root)
+        const back = await runDeploy(adapter.cli, adapter.rollback, root)
         result.rollback = back.code === 0 ? "rolled back" : `rollback failed (${back.code}); the person runs ${rollback}`
       } else result.rollback = `not run; the person can run ${rollback}`
     }
@@ -191,8 +195,11 @@ export function apply(ctx) {
       return cwd
     },
     readOnly: (exec) => sandboxPolicy?.resolve({ session: exec.agent?.session })?.mode === "read-only",
-    approve: async (exec, reason) =>
-      (await ctx.get("approval").request({ agent: exec.agent, toolName: exec.name ?? "kriya_deploy", callId: exec.callId, reason, signal: exec.signal })) === "allowed-once",
+    approve: async (exec, reason) => {
+      const approval = ctx.get("approval")
+      if (!approval) throw new ReleaseError("Releases need DSH's approvals, which aren't loaded here, so Kriya can't ask you.")
+      return (await approval.request({ agent: exec.agent, toolName: exec.name ?? "kriya_deploy", callId: exec.callId, reason, signal: exec.signal })) === "allowed-once"
+    },
     // The confirmed build runs the way the person's check does: under the session's sandbox
     async runCheck(exec, command, workdir) {
       const policy = sandboxPolicy?.resolve({ session: exec.agent.session })

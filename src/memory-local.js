@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { appendFileSync, chmodSync, mkdirSync, readFileSync } from "node:fs"
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { kriyaHome } from "./paths.js"
@@ -55,14 +55,45 @@ export function refusal(text) {
   return undefined
 }
 
-// Sessions that have seen untrusted content (web, MCP, browser, recall, PR comments): in this process only
+// Sessions that have seen untrusted content (web, MCP, browser, recall, PR comments, REA targets): kept in
+// this process and as an empty marker file per session, so a resumed session stays untrusted after a restart
 const untrusted = new Set()
-export const UNTRUSTED_TOOL = /^(?:web_fetch|web_search|browser_|mcp__|session_|pr_comments|pr_view|issue_read|ci_logs|tool_search)/
-/** A tool result arrived in `session`: content from outside makes later saves untrusted */
-export function noteToolResult(session, tool) {
-  if (session && UNTRUSTED_TOOL.test(String(tool ?? ""))) untrusted.add(String(session))
+export const UNTRUSTED_TOOL = /^(?:web_fetch|web_search|web_browse_|browser_|mcp__|mcp_resources|mcp_read_resource|rea_call|rea_tools|session_|pr_comments|pr_view|issue_read|ci_logs|tool_search)/
+const SESSION_ID = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/
+export const MAX_MARKERS = 2000
+export const untrustedDir = (home = kriyaHome()) => join(memoryDir(home), "untrusted")
+/** Marks `session` untrusted: later saves in it are never bulk-confirmed (also after a restart) */
+export function markSessionUntrusted(session, home = kriyaHome()) {
+  if (!session) return
+  const id = String(session)
+  untrusted.delete(id)
+  untrusted.add(id)
+  // shortcut: past 4,000 sessions in one process the oldest leaves memory (its marker file, kept for the newest 2,000, still holds); upgrade to a disk-only check if a process ever runs that many
+  if (untrusted.size > MAX_MARKERS * 2) untrusted.delete(untrusted.values().next().value)
+  if (!SESSION_ID.test(id)) return
+  const dir = untrustedDir(home)
+  const file = join(dir, id)
+  try {
+    if (existsSync(file)) return
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    writeFileSync(file, "", { mode: 0o600 })
+    // Bounded: the oldest markers go first (an old session resumed after that is untrusted again on its first outside read)
+    const names = readdirSync(dir)
+    if (names.length > MAX_MARKERS)
+      names
+        .map((n) => ({ n, at: statSync(join(dir, n)).mtimeMs }))
+        .sort((a, b) => a.at - b.at)
+        .slice(0, names.length - MAX_MARKERS)
+        .forEach(({ n }) => rmSync(join(dir, n), { force: true }))
+  } catch {
+    // The in-process mark still holds
+  }
 }
-export const sessionUntrusted = (session) => untrusted.has(String(session))
+/** A tool result arrived in `session`: content from outside makes later saves untrusted */
+export function noteToolResult(session, tool, home = kriyaHome()) {
+  if (session && UNTRUSTED_TOOL.test(String(tool ?? ""))) markSessionUntrusted(session, home)
+}
+export const sessionUntrusted = (session, home = kriyaHome()) => untrusted.has(String(session)) || (SESSION_ID.test(String(session)) && existsSync(join(untrustedDir(home), String(session))))
 
 function readEvents(file) {
   let text = ""
@@ -123,7 +154,7 @@ export function saveMemory({ cwd, content, session = null, scope = "project", ho
     append(file, { op: "forget", id: old.id, at: new Date().toISOString(), reason: "full" })
   }
   const id = randomUUID().slice(0, 12)
-  const isUntrusted = marked || sessionUntrusted(session)
+  const isUntrusted = marked || (session !== null && sessionUntrusted(session, home))
   append(file, { op: "save", id, content: text, scope, session, untrusted: isUntrusted, at: new Date().toISOString() })
   return { id, confirmed: false, untrusted: isUntrusted }
 }
@@ -177,7 +208,8 @@ export function memorySection(cwd, home = kriyaHome()) {
 
 /** Confirmed notes and this session's own unconfirmed ones (marked), matching any word of the query */
 export function searchMemory({ cwd, query, session = null, limit = 8, home = kriyaHome() }) {
-  const words = String(query ?? "").toLowerCase().split(/\W+/).filter((w) => w.length > 1).slice(0, 20)
+  // Letters, their combining marks (Devanagari, Telugu and Tamil vowel signs) and digits of any script
+  const words = String(query ?? "").toLowerCase().split(/[^\p{L}\p{M}\p{N}_]+/u).filter((w) => w.length > 1).slice(0, 20)
   const n = Math.min(SEARCH_LIMIT, Math.max(1, Math.trunc(Number(limit) || 8)))
   return listMemory(cwd, home)
     .filter((e) => e.confirmed || (session && e.session === String(session)))

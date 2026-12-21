@@ -35,19 +35,45 @@ export function withThinking(body, env = process.env) {
   return Buffer.from(JSON.stringify({ ...value, reasoning_effort: "none" }))
 }
 
+/** Python's True/False/None as JSON, only outside string literals ("d = {'a': True}" inside a string stays) */
+export function pythonLiterals(text) {
+  const words = { True: "true", False: "false", None: "null" }
+  let out = ""
+  let inString = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (inString) {
+      out += c
+      if (c === "\\") out += text[++i] ?? ""
+      else if (c === '"') inString = false
+      continue
+    }
+    if (c === '"') inString = true
+    const word = /^(True|False|None)(?!\w)/.exec(text.slice(i, i + 6))
+    if (word && !/\w/.test(text[i - 1] ?? "")) {
+      out += words[word[1]]
+      i += word[1].length - 1
+      continue
+    }
+    out += c
+  }
+  return out
+}
+
+const isObjectJson = (s) => {
+  try {
+    const v = JSON.parse(s)
+    return Boolean(v) && typeof v === "object" && !Array.isArray(v)
+  } catch {
+    return false
+  }
+}
+
 /** A tool call's arguments as JSON text: unchanged when they parse, else repaired when that's possible */
 export function repairArguments(text) {
   const raw = String(text ?? "").trim()
   if (!raw) return "{}"
-  const parses = (s) => {
-    try {
-      const v = JSON.parse(s)
-      return v && typeof v === "object" && !Array.isArray(v)
-    } catch {
-      return false
-    }
-  }
-  if (parses(raw)) return text
+  if (isObjectJson(raw)) return text
   let s = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "")
   const start = s.indexOf("{")
   const end = s.lastIndexOf("}")
@@ -56,38 +82,55 @@ export function repairArguments(text) {
     (x) => x,
     (x) => x.replace(/,\s*([}\]])/g, "$1"),
     (x) => x.replace(/([{,]\s*)([A-Za-z_][\w-]*)\s*:/g, '$1"$2":'),
-    (x) => x.replace(/:\s*True\b/g, ": true").replace(/:\s*False\b/g, ": false").replace(/:\s*None\b/g, ": null"),
+    pythonLiterals,
   ]
   let candidate = s
   for (const step of steps) {
     candidate = step(candidate)
-    if (parses(candidate)) return candidate
+    if (isObjectJson(candidate)) return candidate
   }
   return text
+}
+
+const SEP = /\r?\n\r?\n/
+const dataOf = (event) => event.split(/\r?\n/).find((l) => l.startsWith("data:"))?.slice(5).trim()
+const parsedOf = (event) => {
+  const data = dataOf(event)
+  if (!data || data === "[DONE]") return { done: data === "[DONE]" }
+  try {
+    return { value: JSON.parse(data) }
+  } catch {
+    return {}
+  }
 }
 
 /**
  * An SSE stream's tool-call fragments held back and sent once, repaired, just before the chunk that
  * finishes the answer; every other event passes through as it came. A model that called a tool but
  * said "stop" finishes with "tool_calls", which is what it did.
+ * passthrough (own models and Kriya's gateway): from the first tool-call fragment, events are held as they
+ * came until the answer finishes, then forwarded byte for byte when every call's arguments parse (valid
+ * streams are never altered); only a stream with broken arguments is rewritten, as above.
  * @returns {TransformStream<Uint8Array, Uint8Array>}
  */
-export function repairingStream() {
+export function repairingStream({ passthrough = false } = {}) {
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   let buffer = ""
-  const calls = []
+  // By the stream's own index (sparse or out of order), sent compacted 0, 1, 2…
+  const calls = new Map()
   let flushed = false
   const emitCalls = (controller, template) => {
-    if (flushed || !calls.length) return
+    if (flushed || !calls.size) return
     flushed = true
-    const tool_calls = calls.map((c, index) => ({ index, ...(c.id && { id: c.id }), type: "function", function: { name: c.name, arguments: repairArguments(c.arguments) } }))
+    const tool_calls = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, c], index) => ({ index, ...(c.id && { id: c.id }), type: "function", function: { name: c.name, arguments: repairArguments(c.arguments) } }))
     const chunk = { ...template, choices: [{ index: 0, delta: { tool_calls }, finish_reason: null }] }
     controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`))
   }
   let template = { object: "chat.completion.chunk" }
+  const nextIndex = () => (calls.size ? Math.max(...calls.keys()) + 1 : 0)
   const handle = (event, controller) => {
-    const data = event.split("\n").find((l) => l.startsWith("data:"))?.slice(5).trim()
+    const data = dataOf(event)
     if (!data) return controller.enqueue(encoder.encode(`${event}\n\n`))
     if (data === "[DONE]") {
       emitCalls(controller, template)
@@ -104,11 +147,14 @@ export function repairingStream() {
     const fragments = choice?.delta?.tool_calls
     if (Array.isArray(fragments)) {
       for (const f of fragments) {
-        const i = Number.isInteger(f?.index) ? f.index : calls.length
-        calls[i] ??= { id: undefined, name: "", arguments: "" }
-        if (f.id) calls[i].id = f.id
-        if (f.function?.name) calls[i].name += f.function.name
-        if (typeof f.function?.arguments === "string") calls[i].arguments += f.function.arguments
+        // A negative or non-integer index names no call: that fragment is dropped
+        if (f?.index !== undefined && !(Number.isInteger(f.index) && f.index >= 0)) continue
+        const i = f?.index ?? nextIndex()
+        if (!calls.has(i)) calls.set(i, { id: undefined, name: "", arguments: "" })
+        const call = calls.get(i)
+        if (f.id) call.id = f.id
+        if (f.function?.name) call.name += f.function.name
+        if (typeof f.function?.arguments === "string") call.arguments += f.function.arguments
       }
       const { tool_calls: _held, ...delta } = choice.delta
       const rest = Object.keys(delta).some((k) => delta[k] !== undefined && delta[k] !== null && delta[k] !== "")
@@ -117,22 +163,53 @@ export function repairingStream() {
     }
     if (choice?.finish_reason) {
       emitCalls(controller, template)
-      if (calls.length && choice.finish_reason === "stop") value = { ...value, choices: [{ ...value.choices[0], finish_reason: "tool_calls" }] }
+      if (calls.size && choice.finish_reason === "stop") value = { ...value, choices: [{ ...value.choices[0], finish_reason: "tool_calls" }] }
     }
     controller.enqueue(encoder.encode(`data: ${JSON.stringify(value)}\n\n`))
+  }
+  // passthrough: the held events, as { text, raw }
+  let held = null
+  const ends = ({ done, value }) => Boolean(done || value?.choices?.[0]?.finish_reason)
+  const broken = (events) => {
+    const args = new Map()
+    for (const { text } of events)
+      for (const f of parsedOf(text).value?.choices?.[0]?.delta?.tool_calls ?? []) {
+        const i = Number.isInteger(f?.index) ? f.index : `n${args.size}`
+        if (typeof f?.function?.arguments === "string") args.set(i, (args.get(i) ?? "") + f.function.arguments)
+      }
+    return [...args.values()].some((a) => a.trim() !== "" && !isObjectJson(a.trim()))
+  }
+  const settle = (controller) => {
+    const events = held
+    held = null
+    if (!broken(events)) return controller.enqueue(encoder.encode(events.map((e) => e.raw).join("")))
+    for (const e of events) if (e.text.trim()) handle(e.text, controller)
+    emitCalls(controller, template)
+  }
+  const take = (text, raw, controller) => {
+    if (!passthrough) return text.trim() && handle(text, controller)
+    const parsed = parsedOf(text)
+    if (!held && !Array.isArray(parsed.value?.choices?.[0]?.delta?.tool_calls)) return controller.enqueue(encoder.encode(raw))
+    held ??= []
+    held.push({ text, raw })
+    if (ends(parsed)) settle(controller)
   }
   return new TransformStream({
     transform(chunk, controller) {
       buffer += decoder.decode(chunk, { stream: true })
-      let at
-      while ((at = buffer.indexOf("\n\n")) >= 0) {
-        const event = buffer.slice(0, at)
-        buffer = buffer.slice(at + 2)
-        if (event.trim()) handle(event, controller)
+      for (let m = SEP.exec(buffer); m; m = SEP.exec(buffer)) {
+        const end = m.index + m[0].length
+        take(buffer.slice(0, m.index), buffer.slice(0, end), controller)
+        buffer = buffer.slice(end)
       }
     },
     flush(controller) {
       buffer += decoder.decode()
+      if (passthrough) {
+        if (buffer) take(buffer, buffer, controller)
+        if (held) settle(controller)
+        return
+      }
       if (buffer.trim()) handle(buffer.trim(), controller)
       emitCalls(controller, template)
     },

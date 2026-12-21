@@ -4,8 +4,10 @@
 // micro-USD; Kriya never prices a model itself. Local models cost nothing and are never counted.
 // Checked before each request, so the day can end at most one request past the limit.
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync } from "node:fs"
 import { dirname } from "node:path"
+
+import { writeAtomic } from "./paths.js"
 
 // The most a person can set (a typo of 5000 for 0.50 shouldn't read as a limit)
 export const MAX_CAP_MICRO_USD = 1_000_000_000
@@ -49,8 +51,7 @@ export function spendGuard({ file, capMicroUsd, now = () => new Date() }) {
       else day.unpriced += 1
       try {
         mkdirSync(dirname(file), { recursive: true })
-        writeFileSync(`${file}.tmp`, JSON.stringify(day), { mode: 0o600 })
-        renameSync(`${file}.tmp`, file)
+        writeAtomic(file, JSON.stringify(day))
       } catch {
         // Counting goes on in the next answer's read
       }

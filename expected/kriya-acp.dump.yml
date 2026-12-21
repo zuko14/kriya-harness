@@ -140,8 +140,10 @@
           limits[m.id].maxTokens }))) .map((m) =>
           (process.env.KRIYA_EFFORT_MODELS || '').split(',').includes(m.id) ? {
           ...m, reasoningEfforts: { low: 'low', medium: 'medium', high: 'high',
-          xhigh: 'xhigh' }, compat: { thinkingFormat: 'openrouter' } } : m))
-          ((() => { try { return JSON.parse(process.env.KRIYA_MODEL_NAMES ||
+          xhigh: 'xhigh' }, compat: { thinkingFormat: 'openrouter' } } : m)
+          .map((m) => !m.input && (process.env.KRIYA_MODEL_IMAGES ||
+          '').split(',').includes(m.id) ? { ...m, input: ['text', 'image'] } :
+          m)) ((() => { try { return JSON.parse(process.env.KRIYA_MODEL_NAMES ||
           '{}') } catch { return {} } })(), Object.assign((() => { try { return
           JSON.parse(process.env.KRIYA_MODEL_LIMITS || '{}') } catch { return {}
           } })(), Object.fromEntries((() => { try { return

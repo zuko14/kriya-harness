@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { basename, join, sep } from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
 import { gzipSync } from "node:zlib"
 
 import { BASE_PATH, call, KriyaError, models } from "./api.js"
@@ -413,11 +414,12 @@ export async function runDaemon(options) {
       if (signal?.aborted) break
       if (error instanceof KriyaError && error.status === 404) {
         log("kriya daemon: the Control Center isn't on for this Kriya yet; trying again in a minute.")
-        await new Promise((done) => setTimeout(done, 60_000))
+        await sleep(60_000, undefined, { signal }).catch(() => {})
       } else {
         const wait = BACKOFF_MS[Math.min(failures++, BACKOFF_MS.length - 1)]
         log(`kriya daemon: ${error.message}; trying again in ${wait / 1000} s`)
-        await new Promise((done) => setTimeout(done, wait))
+        // Ctrl-C during the wait stops at once, not after it
+        await sleep(wait, undefined, { signal }).catch(() => {})
       }
     }
     if (options.once) break

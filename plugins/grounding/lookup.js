@@ -139,7 +139,8 @@ export function typesEntry(root, name) {
 
 /* ────────────────────────────── lookup ────────────────────────────── */
 
-const RE_EXPORT = /^\s*export\s+(?:\*|\{[^}]*\}|\*\s+as\s+\w+)\s+from\s+["'](\.{1,2}\/[^"']+)["']/gm
+// `export type { … } from` and `export type * from` (TypeScript 3.8 / 5.0) re-export declarations too
+const RE_EXPORT = /^\s*export\s+(?:type\s+)?(?:\*|\{[^}]*\}|\*\s+as\s+\w+)\s+from\s+["'](\.{1,2}\/[^"']+)["']/gm
 const REFERENCE = /^\s*\/\/\/\s*<reference\s+path=["']([^"']+)["']/gm
 
 /** The declaration files reachable from an entry through relative re-exports (bounded). */

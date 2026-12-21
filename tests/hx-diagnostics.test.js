@@ -102,8 +102,12 @@ test("HXT-DIAG-03: confirmed runs go through the host's run in the project folde
   await diagnosticsHook(a.host)(edit(), ok, accept)
   assert.equal(a.runs.length, 1)
   assert.equal(a.runs[0].workdir, dir)
-  assert.match(a.runs[0].command, /--noEmit --incremental --tsBuildInfoFile '/)
-  assert.ok(a.runs[0].command.includes(`'${join(tmpdir(), "kriya-tsc-")}`))
+  // Linux: bwrap's workspace-write gives each command a fresh /tmp, so no build info at all (3.1.x Wave 3)
+  if (process.platform === "linux") assert.doesNotMatch(a.runs[0].command, /--incremental|tsbuildinfo/)
+  else {
+    assert.match(a.runs[0].command, /--noEmit --incremental --tsBuildInfoFile '/)
+    assert.ok(a.runs[0].command.includes(`'${join(tmpdir(), "kriya-tsc-")}`))
+  }
   assert.ok(!a.runs[0].command.includes(home))
 })
 

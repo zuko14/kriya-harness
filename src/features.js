@@ -29,14 +29,14 @@ const CHECKS = {
   "verify-at-end": ({ env }) => needs(env, ["KRIYA_WORK_MODES", "work-modes"], ["KRIYA_LOOP", "loop"]),
   // Presets are rows of the web profile: nothing else to need
   "kriya-presets": () => undefined,
-  "custom-modes": ({ env }) => needs(env, ["KRIYA_MODES3", "modes3"], ["KRIYA_WORK_MODES", "work-modes"]),
-  // Custom commands are registered by the work plugin, which loads with work modes
-  commands: ({ env }) => needs(env, ["KRIYA_WORK_MODES", "work-modes"]),
+  "custom-modes": ({ env }) => needs(env, ["KRIYA_MODES3", "modes3"], ["KRIYA_WORK_MODES", "work-modes"], ["KRIYA_LOOP", "loop"]),
+  // Custom commands are registered by the work plugin, which loads with work modes and the loop (bundle row kriya-work)
+  commands: ({ env }) => needs(env, ["KRIYA_WORK_MODES", "work-modes"], ["KRIYA_LOOP", "loop"]),
   // Wave C (HX6–HX9; ARCHITECTURE §4 "Needs")
   side: () => undefined,
   agents: () => undefined,
   "best-of-n": ({ env }) => needs(env, ["KRIYA_LOOP", "loop"]) ?? (hasGit() ? undefined : "needs git on this computer (candidates are worktrees)"),
-  swarm2: ({ env }) => needs(env, ["KRIYA_WORK_MODES", "work-modes"]),
+  swarm2: ({ env }) => needs(env, ["KRIYA_WORK_MODES", "work-modes"], ["KRIYA_LOOP", "loop"]),
   governor: () => undefined,
   mission: ({ env }) => needs(env, ["KRIYA_GOVERNOR", "governor"]),
   // Wave D (HX11, HX12): the engines live in the loop plugin (and my-mcp for tool search)

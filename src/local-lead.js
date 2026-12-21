@@ -157,7 +157,7 @@ export function advicePrompt({ step, n, question }) {
 export async function headCall({ model, user, env = process.env, fetchImpl = fetch, timeoutMs = HEAD_MS, maxTokens = HEAD_ANSWER_TOKENS }) {
   const gateway = env.KRIYA_GATEWAY_URL
   if (!gateway || !env.KRIYA_DEVICE_TOKEN) throw new Error("no gateway")
-  const answer = await fetchImpl(`${gateway}/chat/completions`, {
+  const answer = await fetchImpl(`${gateway.replace(/\/+$/, "")}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${env.KRIYA_DEVICE_TOKEN}`, "x-kriya-harness": env.KRIYA_CLIENT_VERSION ?? "0.0.0" },
     body: JSON.stringify({ model, stream: false, max_tokens: maxTokens, messages: [{ role: "system", content: HEAD_SYSTEM }, { role: "user", content: user }] }),
@@ -185,7 +185,10 @@ export function headBudget(cap = headCallCap()) {
       if (now.total >= cap) return false
       now.total += 1
       now.kinds[kind] = (now.kinds[kind] ?? 0) + 1
+      // Least recently used first out past 500 sessions; a session still calling its head is the newest
+      used.delete(id)
       used.set(id, now)
+      if (used.size > 500) used.delete(used.keys().next().value)
       return true
     },
   }

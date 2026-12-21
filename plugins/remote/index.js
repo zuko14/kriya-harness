@@ -1,5 +1,5 @@
-import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { basename, join } from "node:path"
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { basename, dirname, join } from "node:path"
 
 import { deviceSender, externalDaemon, offeredProjects, runDaemon } from "../../src/daemon.js"
 import { liveChange } from "../../src/live.js"
@@ -74,6 +74,8 @@ export function remote(host) {
 
   const save = () => {
     const temporary = `${file}.tmp`
+    // A first run, before anything made the Kriya home
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
     writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 })
     if (process.platform !== "win32") chmodSync(temporary, 0o600)
     renameSync(temporary, file)

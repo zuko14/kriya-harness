@@ -595,7 +595,8 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
       builders.at(-1).rolledBack = true
       previous.note = `The last ${BROKEN_ATTEMPTS} attempts broke the build, so all their changes were undone: the files are as they were before this step. Start again, smaller, and run the check as you go.`
     }
-    if (v2) {
+    // A strict rollback just put the step's starting files back: restoring an earlier attempt over them would undo it
+    if (v2 && !builders.at(-1).rolledBack) {
       const rank = RANK[checked.failure] ?? RANK.unknown
       if (best?.tree && v2.restore && rank < best.rank) {
         await v2.restore(best.tree, `back to attempt ${best.attempt} of step ${n}`)

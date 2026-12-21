@@ -1,6 +1,6 @@
 import { execFile, spawn as spawnProcess } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path"
 
 import { kriyaHome, PACKAGE_ROOT } from "./paths.js"
@@ -209,6 +209,12 @@ const pidAlive = (pid) => {
   }
 }
 
+const writable = (file) => {
+  try {
+    chmodSync(file, 0o600)
+  } catch {}
+}
+
 // A folder from before `.owner` existed is left alone this long, in case its run is still going
 const UNCLAIMED_GRACE_MS = 60 * 60_000
 
@@ -236,7 +242,12 @@ export async function sweepRunDirs(home = kriyaHome(), { alive = pidAlive, now =
         try {
           owner = JSON.parse(readFileSync(join(run, ".owner"), "utf8"))
         } catch {}
-        const live = owner ? Number.isSafeInteger(owner.pid) && alive(owner.pid) : now - statSync(run).mtimeMs < UNCLAIMED_GRACE_MS
+        let live
+        try {
+          live = owner ? Number.isSafeInteger(owner.pid) && alive(owner.pid) : now - statSync(run).mtimeMs < UNCLAIMED_GRACE_MS
+        } catch {
+          continue // Gone since it was listed
+        }
         if (live) {
           kept.push(run)
           continue
@@ -252,10 +263,16 @@ export async function sweepRunDirs(home = kriyaHome(), { alive = pidAlive, now =
             await git(root, ["worktree", "prune"]).catch(() => undefined)
           }
         }
-        rmSync(run, { recursive: true, force: true })
-        removed.push(run)
+        try {
+          rmSync(run, { recursive: true, force: true })
+          removed.push(run)
+        } catch {
+          kept.push(run) // A file still open (Windows) or not ours to delete: the next start tries again
+        }
       }
-      if (!subdirs(group).length) rmSync(group, { recursive: true, force: true })
+      try {
+        if (!subdirs(group).length) rmSync(group, { recursive: true, force: true })
+      } catch {}
     }
   return { removed, kept }
 }
@@ -264,7 +281,9 @@ export async function sweepRunDirs(home = kriyaHome(), { alive = pidAlive, now =
 export async function removeWorktrees(root, trees, dir) {
   for (const tree of trees) await git(root, ["worktree", "remove", "--force", tree]).catch(() => undefined)
   await git(root, ["worktree", "prune"]).catch(() => undefined)
-  if (dir) rmSync(dir, { recursive: true, force: true })
+  try {
+    if (dir) rmSync(dir, { recursive: true, force: true })
+  } catch {} // sweepRunDirs removes it at a later start
 }
 
 /**
@@ -402,6 +421,8 @@ async function runSwarm2({ root, parts: input, run, signal, home, env, local }) 
         const touched = []
         for (const [f, bytes] of originals) {
           const now = existsSync(join(tree, f)) ? readFileSync(join(tree, f)) : null
+          // Writable again once compared: Windows' rmSync and the retry's `git clean -fdx` refuse a read-only file (EPERM)
+          if (now) writable(join(tree, f))
           if (now && now.equals(bytes)) rmSync(join(tree, f), { force: true })
           else touched.push(f)
         }

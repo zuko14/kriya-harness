@@ -67,6 +67,8 @@ export function validateAction(input) {
     if (head === base) throw new GithubWriteError("head and base are different branches.")
     if (PROTECTED_BRANCHES.includes(head)) throw new GithubWriteError(`A pull request from ${head} isn't opened by Kriya: work on a branch of its own.`)
     if (!title || title.length > TITLE_CHARS) throw new GithubWriteError(`The title is 1–${TITLE_CHARS} characters.`)
+    const inTitle = secretsIn(title)
+    if (inTitle.length) throw new GithubWriteError(`The title looks like it holds ${inTitle.join(", ")}: remove it, then preview again.`)
     return { action, repo, target: { head, base, title }, body }
   }
   const pr = positive(input.pr, "pr")

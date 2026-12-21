@@ -92,6 +92,7 @@ export function apply(ctx) {
         const cwd = agent?.session?.header?.cwd
         if (typeof id !== "string" || !cwd || told.has(id)) return
         told.add(id)
+        if (told.size > 500) told.delete(told.keys().next().value)
         for (const s of skips.slice(0, 20)) record(cwd, id, "skip", { engine: "commands", name: s.name, reason: s.reason })
       })
     }

@@ -78,7 +78,9 @@ export async function discover(serverUrl, { fetchImpl = fetch } = {}) {
   const base = new URL(serverUrl)
   const resource = await getJson(fetchImpl, new URL("/.well-known/oauth-protected-resource", base))
   const issuer = httpsOrLocal(resource?.authorization_servers?.[0] ?? base.origin)
-  const meta = (await getJson(fetchImpl, new URL("/.well-known/oauth-authorization-server", issuer))) ?? (await getJson(fetchImpl, new URL("/.well-known/openid-configuration", issuer)))
+  // RFC 8414 §3.1: an issuer with a path puts the well-known part before it; the root form as a fallback
+  const path = issuer.pathname.replace(/\/+$/, "")
+  const meta = (path && (await getJson(fetchImpl, new URL(`/.well-known/oauth-authorization-server${path}`, issuer)))) || (await getJson(fetchImpl, new URL("/.well-known/oauth-authorization-server", issuer))) || (await getJson(fetchImpl, new URL("/.well-known/openid-configuration", issuer)))
   if (!meta?.authorization_endpoint || !meta?.token_endpoint) throw new McpError("The server doesn't publish OAuth metadata, so Kriya can't sign in to it. Add it with a token instead.")
   if (meta.code_challenge_methods_supported && !meta.code_challenge_methods_supported.includes("S256")) throw new McpError("The server's sign-in doesn't support PKCE (S256).")
   return { issuer: issuer.href, authorization: httpsOrLocal(meta.authorization_endpoint).href, token: httpsOrLocal(meta.token_endpoint).href, registration: meta.registration_endpoint ? httpsOrLocal(meta.registration_endpoint).href : null, resource: base.href, scopes: Array.isArray(resource?.scopes_supported) ? resource.scopes_supported.slice(0, 20) : null }
@@ -92,10 +94,16 @@ async function postForm(fetchImpl, url, form) {
   return body
 }
 
+/** The command that opens `url` in the person's browser; only an https or loopback http URL. Windows: no cmd.exe (it splits at `&`) */
+export function browserCommand(url, platform = process.platform) {
+  const href = httpsOrLocal(url).href
+  return platform === "darwin" ? ["open", [href]] : platform === "win32" ? ["rundll32", ["url.dll,FileProtocolHandler", href]] : ["xdg-open", [href]]
+}
+
 function openBrowser(url) {
-  const [command, args] = process.platform === "darwin" ? ["open", [url]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]]
   try {
-    spawn(command, args, { stdio: "ignore", detached: true }).on("error", () => {}).unref()
+    const [command, args] = browserCommand(url)
+    spawn(command, args, { stdio: "ignore", detached: true, windowsHide: true }).on("error", () => {}).unref()
   } catch {}
 }
 
@@ -113,10 +121,12 @@ export async function signIn(server, { home = kriyaHome(), fetchImpl = fetch, op
   const loopback = createServer((req, res) => {
     const u = new URL(req.url, "http://127.0.0.1")
     if (u.pathname !== CALLBACK) return res.writeHead(404).end()
-    const ok = u.searchParams.get("state") === state && u.searchParams.get("code")
+    const error = u.searchParams.get("error")
+    const ok = !error && u.searchParams.get("state") === state && u.searchParams.get("code")
     res.writeHead(ok ? 200 : 400, { "content-type": "text/html; charset=utf-8" }).end(ok ? "<p>Signed in. You can close this tab and go back to Kriya Harness.</p>" : "<p>That sign-in didn't match. Start again from Kriya Harness.</p>")
     if (ok) done.resolve(u.searchParams.get("code"))
-    else done.reject(new McpError(u.searchParams.get("error") ? `The sign-in was refused (${String(u.searchParams.get("error")).slice(0, 60)}).` : "The sign-in's state didn't match; nothing was saved."))
+    // A stray request (wrong state, no code) gets 400 and the flow keeps waiting; only a refusal or the timeout ends it
+    else if (error) done.reject(new McpError(`The sign-in was refused (${String(error).slice(0, 60)}).`))
   })
   await new Promise((r) => loopback.listen(0, "127.0.0.1", r))
   const redirect = `http://127.0.0.1:${loopback.address().port}${CALLBACK}`
@@ -141,16 +151,18 @@ export async function signIn(server, { home = kriyaHome(), fetchImpl = fetch, op
     return oauthStatus(server.id, home, now())
   } finally {
     clearTimeout(timer)
+    loopback.closeAllConnections?.()
     loopback.close()
   }
 }
 
 /** The access token to send, refreshed first when it's about to expire; null when there's none */
-export async function freshToken(id, { home = kriyaHome(), fetchImpl = fetch, now = Date.now } = {}) {
+export async function freshToken(id, { home = kriyaHome(), fetchImpl = fetch, now = Date.now, force = false } = {}) {
   const meta = readJson(metaFile(home))[id]
   const secret = readJson(secretsFile(home))[id] ?? {}
   if (!meta || typeof secret.token !== "string") return null
-  if (!meta.expiresAt || meta.expiresAt - now() > REFRESH_EARLY_MS || typeof secret.refresh !== "string") return secret.token
+  // `force`: the server just answered 401, so the stored token is no good whatever its expiry says
+  if (typeof secret.refresh !== "string" || (!force && (!meta.expiresAt || meta.expiresAt - now() > REFRESH_EARLY_MS))) return secret.token
   const tokens = await postForm(fetchImpl, meta.token, { grant_type: "refresh_token", refresh_token: secret.refresh, client_id: meta.clientId, resource: meta.resource })
   saveTokens(id, { refresh_token: secret.refresh, ...tokens }, meta, home, now())
   return tokens.access_token

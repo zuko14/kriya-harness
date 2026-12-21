@@ -235,6 +235,7 @@ export function promptRules(cwd, now = () => new Date()) {
   for (const p of mine.confirmed) if (ranked.some(({ r }) => r.sig === p.sig && r.scope === "personal")) ((p.usedAt = stamp), (personalTouched = true))
   if (personalTouched) storePersonal(mine)
   chosen.set(root, lines)
+  if (chosen.size > 200) chosen.delete(chosen.keys().next().value)
   return lines
 }
 

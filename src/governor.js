@@ -132,10 +132,13 @@ export function createGovernor({ rpm = START_RPM, remote = REMOTE_SLOTS, local =
   }
 
   return {
-    /** Waits for a slot; resolves with release(). Refuses background/sub work past the spend window */
-    acquire({ role = "main", local: server = null } = {}) {
+    /**
+     * Waits for a slot; resolves with release(). Refuses background/sub work past the spend window, only for a
+     * request billed to the person's own paid keys (`ownPaid`): a local model or Kriya's own tiers cost them nothing here
+     */
+    acquire({ role = "main", local: server = null, ownPaid = true } = {}) {
       const r = roleOf(role)
-      const s = spend?.()
+      const s = ownPaid ? spend?.() : null
       if (s && s.cap > 0 && STOP_AT[r] !== undefined && s.used >= s.cap * STOP_AT[r]) {
         counts.refused += 1
         return Promise.reject(new GovernorRefusal(`Kriya paused ${r === "sub" ? "subagent" : "background"} work: today's spend window is nearly used (main work goes on).`, "kriya_spend_window"))

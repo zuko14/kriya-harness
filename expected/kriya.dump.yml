@@ -135,8 +135,10 @@
           limits[m.id].maxTokens }))) .map((m) =>
           (process.env.KRIYA_EFFORT_MODELS || '').split(',').includes(m.id) ? {
           ...m, reasoningEfforts: { low: 'low', medium: 'medium', high: 'high',
-          xhigh: 'xhigh' }, compat: { thinkingFormat: 'openrouter' } } : m))
-          ((() => { try { return JSON.parse(process.env.KRIYA_MODEL_NAMES ||
+          xhigh: 'xhigh' }, compat: { thinkingFormat: 'openrouter' } } : m)
+          .map((m) => !m.input && (process.env.KRIYA_MODEL_IMAGES ||
+          '').split(',').includes(m.id) ? { ...m, input: ['text', 'image'] } :
+          m)) ((() => { try { return JSON.parse(process.env.KRIYA_MODEL_NAMES ||
           '{}') } catch { return {} } })(), Object.assign((() => { try { return
           JSON.parse(process.env.KRIYA_MODEL_LIMITS || '{}') } catch { return {}
           } })(), Object.fromEntries((() => { try { return
@@ -837,7 +839,9 @@
 - id: agent-preset-registry
   name: '@deepseek-ai/dsh-agent-preset-registry'
   config:
-    default: !!js 'process.env.KRIYA_PRESETS === ''on'' ? ''kriya-standard'' : ''standard'''
+    default: !!js >-
+      process.env.KRIYA_PRESETS === 'on' && ctx.get('profileContext')?.name ===
+      'kriya' ? 'kriya-standard' : 'standard'
 # == @deepseek-ai/dsh-web-app
 - id: preset-standard
   name: '@deepseek-ai/dsh-agent-preset'

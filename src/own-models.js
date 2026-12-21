@@ -38,10 +38,12 @@ const empty = () => ({ version: 1, keys: {}, models: [], orchestra: null })
 export function readOwn(file = ownFile()) {
   try {
     const v = JSON.parse(readFileSync(file, "utf8"))
+    const keys = v.keys && typeof v.keys === "object" ? Object.fromEntries(Object.entries(v.keys).filter(([p, k]) => PROVIDERS.some((x) => x.id === p) && typeof k?.key === "string" && KEY.test(k.key))) : {}
     return {
       version: 1,
-      keys: v.keys && typeof v.keys === "object" ? Object.fromEntries(Object.entries(v.keys).filter(([p, k]) => PROVIDERS.some((x) => x.id === p) && typeof k?.key === "string" && KEY.test(k.key))) : {},
-      models: Array.isArray(v.models) ? v.models.filter((m) => typeof m?.id === "string" && MODEL.test(m.model ?? "") && v.keys?.[m.provider]).slice(0, MAX_MODELS) : [],
+      keys,
+      // Only models whose provider has a valid key and an address (a broken file never reaches launchOwn's routes)
+      models: Array.isArray(v.models) ? v.models.filter((m) => typeof m?.id === "string" && MODEL.test(m.model ?? "") && Object.hasOwn(keys, m.provider) && typeof providerUrl(m.provider, keys[m.provider]) === "string").slice(0, MAX_MODELS) : [],
       orchestra: v.orchestra && typeof v.orchestra.head === "string" && typeof v.orchestra.worker === "string" ? { head: v.orchestra.head, worker: v.orchestra.worker,
               ...(typeof v.orchestra.coder === "string" &&
                 v.orchestra.coder && { coder: v.orchestra.coder }),
@@ -98,14 +100,14 @@ export function removeKey(provider, file = ownFile()) {
   return write(state, file)
 }
 
-export function addModel(provider, model, contextWindow, file = ownFile()) {
+export function addModel(provider, model, contextWindow, file = ownFile(), { vision = false } = {}) {
   const state = readOwn(file)
   if (!state.keys[provider]) throw new OwnModelsError("Add that provider's key first.")
   if (!MODEL.test(String(model ?? ""))) throw new OwnModelsError("That isn't a model id.")
   if (state.models.some((m) => m.provider === provider && m.model === model)) return state
   if (state.models.length >= MAX_MODELS) throw new OwnModelsError(`At most ${MAX_MODELS} of your own models; remove one first.`)
   const n = Math.max(0, ...state.models.map((m) => Number(/-(\d+)$/.exec(m.id)?.[1] ?? 0))) + 1
-  state.models.push({ id: `own-${n}`, provider, model, contextWindow: clampContext(contextWindow) })
+  state.models.push({ id: `own-${n}`, provider, model, contextWindow: clampContext(contextWindow), ...(vision === true && { vision: true }) })
   return write(state, file)
 }
 
@@ -194,7 +196,8 @@ export const keyHashes = (file = ownFile()) => Object.values(readOwn(file).keys)
  */
 export function launchOwn(file = ownFile(), { allowed = TIERS, local = false } = {}) {
   const s = readOwn(file)
-  const models = s.models.map((m) => ({ id: m.id, name: label(m), contextWindow: clampContext(m.contextWindow) }))
+  // `vision: true` only when the person declared it: the picker then lets the model take images
+  const models = s.models.map((m) => ({ id: m.id, name: label(m), contextWindow: clampContext(m.contextWindow), ...(m.vision === true && { vision: true }) }))
   const routes = Object.fromEntries(s.models.map((m) => [m.id, { url: providerUrl(m.provider, s.keys[m.provider]), model: m.model, key: s.keys[m.provider].key, provider: m.provider }]))
   const usable = (id) => allowed.includes(id) || Boolean(routes[id]) || (id === "local" && local)
   const both = s.orchestra && usable(s.orchestra.head) && usable(s.orchestra.worker)

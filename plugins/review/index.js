@@ -23,7 +23,8 @@ export function reviewRoute({ projects = () => [], run = runner() } = {}) {
     try {
       const n = url.searchParams.get("number")
       const pr = await createRepo({ root: projectRoot(project.directory), run }).prComments(n ? { number: Number(n) } : {})
-      const groups = {}
+      // No prototype: a comment on a file named "constructor" or "__proto__" is just a path
+      const groups = Object.create(null)
       for (const c of pr.comments) (groups[c.path || "(general)"] ??= []).push(c)
       return reply({ projects: list.map(({ directory, ...p }) => p), project: id, number: pr.number, url: pr.url, reviews: pr.reviews, groups: Object.entries(groups).map(([path, comments]) => ({ path, comments })) })
     } catch (error) {

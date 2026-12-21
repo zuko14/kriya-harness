@@ -6,7 +6,6 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
-  realpathSync,
   renameSync,
   rmdirSync,
   rmSync,
@@ -20,7 +19,7 @@ import { pathToFileURL } from "node:url"
 import { dirname, join, relative, resolve } from "node:path"
 
 import { PACKAGE_ROOT, kriyaHome } from "./paths.js"
-import { offFor, projectRoot } from "./skill-switches.js"
+import { offFor, projectRoot, safeRealpath as realPath } from "./skill-switches.js"
 
 // `kriya skills`: local SKILL.md skills (superpowers, ponytail, ECC, your
 // own) for the agent on this machine. DSH reads them from the folder's
@@ -255,13 +254,8 @@ function describe(skill, off = new Map()) {
   }
 }
 
-function safeRealpath(path) {
-  try {
-    return realpathSync(path)
-  } catch {
-    return null
-  }
-}
+// skill-switches' resolver (realpathSync.native on Windows: 8.3 names, letter case); null when nothing is there
+const safeRealpath = (path) => (path && existsSync(path) ? realPath(path) : null)
 
 /** Everything the Skills page shows for the folder the agent works in. */
 export async function skillsPage(cwd, roots = {}) {

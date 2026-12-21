@@ -79,7 +79,7 @@ function describe(path, root, home) {
  */
 export function findProjects({ home = homedir(), cwd = process.cwd(), extra = process.env.KRIYA_PROJECT_ROOTS ?? "" } = {}) {
   const roots = [
-    ...extra.split(delimiter).filter(Boolean).map((path) => resolve(home, path.replace(/^~(?=$|\/)/, home))),
+    ...extra.split(delimiter).filter(Boolean).map((path) => resolve(home, path.replace(/^~(?=$|[\\/])/, home))),
     ...ROOTS.map((name) => join(home, name)),
   ].filter((dir, i, all) => all.indexOf(dir) === i && existsSync(dir))
   const budget = { left: BUDGET }
@@ -89,6 +89,7 @@ export function findProjects({ home = homedir(), cwd = process.cwd(), extra = pr
     if (project && !found.has(project.path)) found.set(project.path, project)
   }
   for (const root of roots) {
+    if (found.size >= LIMIT) break
     const label = root.startsWith(home + sep) ? "~" + root.slice(home.length) : root
     for (const dir of children(root, budget)) {
       if (found.size >= LIMIT) break

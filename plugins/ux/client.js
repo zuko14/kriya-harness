@@ -13,7 +13,7 @@ window.__ModuleLoader__.load({
   id: "@kriya-ai/harness-ux",
   factory: (require) => {
     const React = require("react")
-    const { useCallback, useEffect, useState } = React
+    const { useCallback, useEffect, useRef, useState } = React
     const h = React.createElement
 
     const PLUGIN = "@kriya-ai/harness-ux"
@@ -102,22 +102,34 @@ window.__ModuleLoader__.load({
       },
     })
 
-    function useUx(sessionId, visible) {
+    // `light`: only whether the session runs (the steer hint), not the plans and findings
+    function useUx(sessionId, visible, light = false) {
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
+      // The session on screen now: an answer for one the person already left is dropped
+      const current = useRef(sessionId)
+      current.current = sessionId
+      useEffect(() => {
+        setData(null)
+        setError(null)
+      }, [sessionId])
       const load = useCallback(async () => {
         if (!sessionId) return
+        const asked = sessionId
         try {
-          setData(await call(`${API.ux}?${new URLSearchParams({ session: sessionId })}`))
+          const got = await call(`${API.ux}?${new URLSearchParams({ session: sessionId, ...(light && { only: "running" }) })}`)
+          if (current.current !== asked) return
+          setData(got)
           setError(null)
         } catch (e) {
-          setError(e.message)
+          if (current.current === asked) setError(e.message)
         }
-      }, [sessionId])
+      }, [sessionId, light])
       useEffect(() => {
         if (!visible) return
         load()
-        const timer = setInterval(load, REFRESH_MS)
+        // A hidden browser tab doesn't poll
+        const timer = setInterval(() => (typeof document !== "undefined" && document.hidden ? undefined : load()), REFRESH_MS)
         return () => clearInterval(timer)
       }, [load, visible])
       return { data, error, load }
@@ -125,7 +137,7 @@ window.__ModuleLoader__.load({
 
     /* ── Steer label (UX_SPEC §1 composer; AGENTS §8) ── */
     function SteerHint({ sessionId }) {
-      const { data } = useUx(sessionId, true)
+      const { data } = useUx(sessionId, true, true)
       if (!data?.running) return null
       return h("span", { className: "kh-ux-steer", role: "note", title: "While the agent works: Enter adds your message for its next turn; the steer shortcut gives it before its next step." }, h("kbd", null, "Enter"), "\u00a0queues ·\u00a0", h("kbd", null, MAC ? "⌘↵" : "Ctrl+Enter"), "\u00a0steers")
     }
@@ -140,6 +152,14 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState(false)
       const [status, setStatus] = useState(null)
       const [confirm, setConfirm] = useState(false)
+      // Another session: no draft, pick or note of the last one carries over
+      useEffect(() => {
+        setPick(null)
+        setOpen({})
+        setNotes({})
+        setStatus(null)
+        setConfirm(false)
+      }, [sessionId])
       if (!sessionId) return h("div", { className: "kh-ux" }, h("div", { className: "kh-ux-in kh-ux-dim" }, "Open a session to see its plan."))
       if (!data) return h("div", { className: "kh-ux" }, h("div", { className: "kh-ux-in" }, error ? h("p", { className: "kh-ux-err", role: "alert" }, error, " ", h("button", { className: "kh-ux-btn", onClick: load }, "Retry")) : h("p", { className: "kh-ux-dim" }, "Loading…")))
       if (!data.plans.length) return h("div", { className: "kh-ux" }, h("div", { className: "kh-ux-in" }, h("p", { className: "kh-ux-dim" }, "No plan yet. Pick the Design mode and describe the feature: its plan shows here, with a comment box on every section and step.")))
@@ -216,6 +236,7 @@ window.__ModuleLoader__.load({
       const { tab } = useTabInfo()
       const { data, error, load } = useUx(sessionId, tab?.visible !== false)
       const [status, setStatus] = useState(null)
+      useEffect(() => setStatus(null), [sessionId])
       if (!sessionId) return h("div", { className: "kh-ux" }, h("div", { className: "kh-ux-in kh-ux-dim" }, "Open a session to see its findings."))
       if (!data) return h("div", { className: "kh-ux" }, h("div", { className: "kh-ux-in" }, error ? h("p", { className: "kh-ux-err", role: "alert" }, error, " ", h("button", { className: "kh-ux-btn", onClick: load }, "Retry")) : h("p", { className: "kh-ux-dim" }, "Loading…")))
       const f = data.findings

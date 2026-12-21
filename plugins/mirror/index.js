@@ -1,5 +1,5 @@
-import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { basename, join } from "node:path"
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { basename, dirname, join } from "node:path"
 
 import { call, deviceFromEnv } from "../../src/api.js"
 import { returnOutcomes, shareStatus, takeOutcomes } from "../../src/outcomes.js"
@@ -71,6 +71,8 @@ export function apply(ctx, config = {}) {
   }
   const save = () => {
     const temporary = `${file}.tmp`
+    // A first run, before anything made the Kriya home
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
     writeFileSync(temporary, JSON.stringify(queue), { mode: 0o600 })
     if (process.platform !== "win32") chmodSync(temporary, 0o600)
     renameSync(temporary, file)
@@ -112,6 +114,7 @@ export function apply(ctx, config = {}) {
         })
         session = { sessionId: made.sessionId, mirror: made.mirror }
         opened.set(entry.deviceSessionId, session)
+        if (opened.size > 500) opened.delete(opened.keys().next().value)
       }
       const body = { seq: entry.seq, text: entry.text, tools: entry.tools }
       if (session.mirror === "full" && entry.full) body.full = entry.full
@@ -158,6 +161,7 @@ export function apply(ctx, config = {}) {
         failures = 0
         if (outcome === "drop") {
           opened.set(entry.deviceSessionId, "off")
+          if (opened.size > 500) opened.delete(opened.keys().next().value)
           queue = queue.filter((e) => e.deviceSessionId !== entry.deviceSessionId)
         } else queue.shift()
         save()
@@ -187,7 +191,11 @@ export function apply(ctx, config = {}) {
     const id = typeof session?.id === "string" ? session.id.slice(0, 100) : ""
     if (disposed || !id || opened.get(id) === "off" || !deviceFromEnv()) return
     let state = live.get(id)
-    if (!state) live.set(id, (state = { title: "", project: projectOf(session), turn: null }))
+    if (!state) state = { title: "", project: projectOf(session), turn: null }
+    // Least recently used first out past 500 sessions: a session in use is always the newest
+    live.delete(id)
+    live.set(id, state)
+    if (live.size > 500) live.delete(live.keys().next().value)
     const data = event.data
     const turn = state.turn
     switch (event.type) {
@@ -197,6 +205,7 @@ export function apply(ctx, config = {}) {
           state.title = cut(textOf(data.content).trim().split("\n")[0], 80)
         break
       case "turn/start":
+        if (data?.turn == null) break
         state.turn = { seq: data.turn, texts: [], calls: new Map(), tools: [] }
         break
       case "tool/call":

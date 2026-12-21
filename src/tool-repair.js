@@ -1,4 +1,7 @@
+import { homedir } from "node:os"
 import { isAbsolute, relative, resolve, sep } from "node:path"
+
+import { canonicalPath } from "./skill-switches.js"
 
 // Tool-call repair (Harness 3.0 HX11, switch tool-repair; Kriya-Tavi
 // docs/kriya-harness/upgrade_3.0/PERFORMANCE_ENGINE.md §4, fixes HXF-12). Small models send
@@ -20,12 +23,20 @@ export const DEFAULTS = Object.freeze({
 })
 const isKriya = (name) => /^kriya_/.test(String(name))
 const isMcp = (name) => String(name).startsWith("mcp__")
+// DSH's file tools take `file_path`; small models send these names for it (seen live: read({ filePath }) three times)
+const FILE_TOOLS = new Set(["read", "edit", "write"])
+const FILE_ALIASES = ["filePath", "filepath", "file", "path"]
+// Nested JSON strings are parsed for Kriya's tools and rea_call's `args` object
+const nestedJson = (name, key) => isKriya(name) || (name === "rea_call" && key === "args")
+// Beyond this, the repaired call isn't quoted back (cut JSON would be invalid): the repairs are listed instead
+export const QUOTE_LIMIT = 4000
 
 /** A path inside root, made relative; undefined when it isn't absolute or isn't inside */
 export function insidePath(root, value) {
   if (typeof value !== "string" || !isAbsolute(value) || !root) return undefined
-  const rel = relative(resolve(root), resolve(value))
-  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return rel === "" ? "." : undefined
+  // Canonical on both sides: a symlinked root (/var vs /private/var) or a Windows 8.3 name still matches
+  const rel = relative(canonicalPath(root), canonicalPath(value))
+  if (!rel || /^\.\.(?:[\\/]|$)/.test(rel) || isAbsolute(rel)) return rel === "" ? "." : undefined
   return rel.split(sep).join("/")
 }
 
@@ -91,10 +102,19 @@ export function repairArgs({ name, args, root, properties }) {
   }
   if (!out || typeof out !== "object" || Array.isArray(out)) return repairs.length ? { args: out, repairs } : undefined
   out = { ...out }
+  // A file tool's path under another name: renamed (only when file_path is missing and the schema has no such field)
+  if (FILE_TOOLS.has(name) && out.file_path === undefined)
+    for (const alias of FILE_ALIASES)
+      if (typeof out[alias] === "string" && out[alias] && !(properties && Object.hasOwn(properties, alias))) {
+        out.file_path = out[alias]
+        delete out[alias]
+        repairs.push({ kind: "alias", field: alias, to: "file_path" })
+        break
+      }
   for (const [key, value] of Object.entries(out)) {
     if (CONTENT.has(key)) continue
-    // Nested JSON strings in a Kriya tool's object or array fields
-    if (isKriya(name) && typeof value === "string" && ["object", "array"].includes(properties?.[key]?.type) && /^[[{]/.test(value.trim())) {
+    // Nested JSON strings in a Kriya tool's object or array fields (and rea_call's args)
+    if (nestedJson(name, key) && typeof value === "string" && ["object", "array"].includes(properties?.[key]?.type) && /^[[{]/.test(value.trim())) {
       try {
         out[key] = JSON.parse(value)
         repairs.push({ kind: "json-string", field: key })
@@ -135,6 +155,39 @@ export function repairArgs({ name, args, root, properties }) {
   return repairs.length ? { args: out, repairs } : undefined
 }
 
+/**
+ * What to tell the model when no repaired call can be derived but the failure says what to do: rea_call without
+ * `tool`, or glob refused by the system after searching the whole home folder. Undefined otherwise.
+ * @returns {{ kind: string, text: string } | undefined}
+ */
+export function guidance({ name, args, failure = "", root, home = homedir() }) {
+  if (name === "rea_call" && (typeof args?.tool !== "string" || !args.tool.trim()))
+    return { kind: "rea-tool", text: 'rea_call needs `tool`: the exact name of an REA tool. Call rea_tools({ "query": "<what you need>" }) to find it, rea_tools({ "tool": "<name>" }) for its input schema, then rea_call({ "tool": "<name>", "args": { … } }).' }
+  if (name === "glob" && /operation not permitted|EPERM|EACCES|permission denied/i.test(failure)) {
+    const base = root ?? home
+    const searched = typeof args?.path === "string" && args.path ? resolve(base, args.path) : base
+    const rel = relative(searched, resolve(home))
+    // The home folder itself or a folder above it: the system's protected folders (macOS Library containers) refuse
+    if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)))
+      return { kind: "glob-scope", text: `glob searched ${rel === "" ? "the whole home folder" : searched}, where the system refuses some folders (Operation not permitted). Call glob again with \`path\` set to the project's folder or a narrower one${root && resolve(root) !== resolve(home) ? ` (this project: ${root})` : ""}, and a pattern for the files you need.` }
+  }
+  return undefined
+}
+
+/** One repair as an instruction, for a call too long to quote back */
+const describe = (r, args) =>
+  r.kind === "alias"
+    ? `rename \`${r.field}\` to \`${r.to}\``
+    : r.kind === "absolute-path"
+      ? `give \`${r.field}\` relative to the project folder: ${JSON.stringify(args?.[r.field]).slice(0, 300)}`
+      : r.kind === "json-string"
+        ? r.field
+          ? `send \`${r.field}\` as a JSON value, not a string`
+          : "send the arguments as a JSON object, not a string"
+        : r.kind === "unknown-field"
+          ? `drop \`${r.field}\``
+          : `fill \`${r.field}\` with its documented default`
+
 const errorText = (result) =>
   (result?.content ?? [])
     .filter((b) => b?.type === "text")
@@ -146,14 +199,16 @@ const errorText = (result) =>
 /**
  * tools/post-execute (tool-repair): a failed call whose valid form code can derive gets that form back
  * instead of the bare error; an unknown tool close to a real one gets "did you mean".
- * @param {{ root: (exec: any) => Promise<string | undefined>, schema: (name: string) => any, names: () => string[], note?: (exec: any, fields: any) => void }} host
+ * Names and schemas are the calling agent's own view (`exec` is passed), so a hidden tool is never suggested.
+ * Another listener's content is kept: the repair is added after it. Arguments are never rewritten (HXR-37).
+ * @param {{ root: (exec: any) => Promise<string | undefined>, schema: (name: string, exec?: any) => any, names: (exec?: any) => string[], note?: (exec: any, fields: any) => void }} host
  */
 export function repairHook(host) {
   const counts = new WeakMap()
   return async (exec, result, next) => {
     const decision = await next()
-    if (decision.kind !== "accept" || !result?.isError || !exec.agent || Object.hasOwn(decision, "content")) return decision
-    const names = host.names()
+    if (decision.kind !== "accept" || !result?.isError || !exec.agent) return decision
+    const names = host.names(exec)
     const failure = errorText(result)
     let text
     let kinds
@@ -163,15 +218,30 @@ export function repairHook(host) {
       kinds = ["tool-name"]
       text = `There is no tool \`${exec.name}\`. Did you mean \`${near}\`?`
     } else {
-      const repaired = repairArgs({ name: exec.name, args: exec.arguments, root: await host.root(exec).catch(() => undefined), properties: host.schema(exec.name)?.parameters?.properties })
-      if (!repaired) return decision
-      kinds = [...new Set(repaired.repairs.map((r) => r.kind))]
-      const dropped = repaired.repairs.filter((r) => r.kind === "unknown-field").map((r) => r.field)
-      text = [
-        `This call failed: ${failure || "invalid arguments"}`,
-        `Kriya repaired its arguments by code (${kinds.join(", ")}${dropped.length ? `; dropped: ${dropped.join(", ")}` : ""}). Call \`${exec.name}\` again with exactly these arguments:`,
-        JSON.stringify(repaired.args).slice(0, 4000),
-      ].join("\n")
+      const root = await host.root(exec).catch(() => undefined)
+      const repaired = repairArgs({ name: exec.name, args: exec.arguments, root, properties: host.schema(exec.name, exec)?.parameters?.properties })
+      if (!repaired) {
+        const guide = guidance({ name: exec.name, args: exec.arguments, failure, root })
+        if (!guide) return decision
+        kinds = [guide.kind]
+        text = `This call failed: ${failure || "invalid arguments"}\n${guide.text}`
+      } else {
+        kinds = [...new Set(repaired.repairs.map((r) => r.kind))]
+        const dropped = repaired.repairs.filter((r) => r.kind === "unknown-field").map((r) => r.field)
+        const json = JSON.stringify(repaired.args)
+        text =
+          json.length > QUOTE_LIMIT
+            ? [
+                `This call failed: ${failure || "invalid arguments"}`,
+                `Kriya found what to fix by code (${kinds.join(", ")}). The arguments are too long to quote back: call \`${exec.name}\` again with the same arguments, corrected:`,
+                ...[...new Set(repaired.repairs.map((r) => `- ${describe(r, repaired.args)}`))],
+              ].join("\n")
+            : [
+                `This call failed: ${failure || "invalid arguments"}`,
+                `Kriya repaired its arguments by code (${kinds.join(", ")}${dropped.length ? `; dropped: ${dropped.join(", ")}` : ""}). Call \`${exec.name}\` again with exactly these arguments:`,
+                json,
+              ].join("\n")
+      }
     }
     const seen = counts.get(exec.agent) ?? new Map()
     counts.set(exec.agent, seen)
@@ -182,7 +252,27 @@ export function repairHook(host) {
       if (n === HINT_AFTER) hints.push(HINTS[kind])
     }
     host.note?.(exec, { tool: exec.name, repairs: kinds })
-    return { ...decision, content: [{ type: "text", text: [text, ...hints.filter(Boolean)].join("\n\n") }] }
+    const block = { type: "text", text: [text, ...hints.filter(Boolean)].join("\n\n") }
+    // Another listener already shaped the content: the repair comes after it, never instead of it
+    return { ...decision, content: Array.isArray(decision.content) ? [...decision.content, block] : [block] }
+  }
+}
+
+/**
+ * tools/post-execute (tool-repair): `read_image` under a model that doesn't declare image input says why, so the
+ * model stops retrying a call that can never show it the picture. Unknown modalities: nothing added.
+ * @param {{ model: (exec: any) => Promise<{ id: string, image: boolean | undefined } | undefined> }} host
+ */
+export function visionHook(host) {
+  return async (exec, result, next) => {
+    const decision = await next()
+    if (exec.name !== "read_image" || !exec.agent || decision.kind !== "accept") return decision
+    const model = await host.model(exec).catch(() => undefined)
+    if (!model || model.image !== false) return decision
+    const failure = result?.isError ? errorText(result) : ""
+    const text = `${failure ? `This call failed: ${failure}\n` : ""}The current model (${model.id}) doesn't declare image input, so it can't see images. Don't call read_image again in this session: ask the person to switch to a model that takes images, or to describe the image.`
+    const block = { type: "text", text }
+    return { ...decision, content: Array.isArray(decision.content) ? [...decision.content, block] : [block] }
   }
 }
 
@@ -193,4 +283,7 @@ export const HINTS = Object.freeze({
   "unknown-field": "Hint: use only the fields a tool's schema lists.",
   default: "Hint: include every field the tool documents.",
   "tool-name": "Hint: call tools only by the exact names you were given.",
+  alias: "Hint: use each tool's exact field names (read, edit and write take file_path).",
+  "rea-tool": "Hint: find an REA tool with rea_tools before rea_call.",
+  "glob-scope": "Hint: give glob a path inside the project.",
 })

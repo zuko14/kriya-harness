@@ -36,6 +36,7 @@ export function memoryRoute({ projects = () => [], eligible = new Map(), env = p
     try {
       if (request.method === "POST") {
         const body = JSON.parse((await request.text()) || "{}")
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw new MemoryError("Send a JSON object.")
         const a = body.action
         if (a === "draft-approve") return reply({ skill: approveDraft(String(body.name), { text: body.text }) })
         if (a === "draft-discard") return (discardDraft(String(body.name)), reply({ ok: true }))
@@ -87,9 +88,11 @@ export function apply(ctx, env = process.env) {
     const cwd = cwdOf(agent)
     if (!rec || !id || !cwd || seen.has(id)) return
     seen.add(id)
+    if (seen.size > 500) seen.delete(seen.keys().next().value)
     if (localMemory) record(cwd, id, standalone ? "engine" : "skip", { engine: "local-memory", ...(!standalone && { reason: "signed in: Kriya's memory is used (local memory is Standalone only)" }) })
     if (on(env, "KRIYA_RECALL")) {
-      const has = ctx.tools.schemas().some((s) => RECALL_TOOLS.includes(s.name))
+      // The agent's own view: a tool hidden from it isn't "in this profile" for it
+      const has = ctx.tools.schemas(agent).some((s) => RECALL_TOOLS.includes(s.name))
       record(cwd, id, has ? "engine" : "skip", { engine: "recall", ...(!has && { reason: "DSH's session-search tools aren't in this profile" }) })
     }
     if (on(env, "KRIYA_RULES2")) record(cwd, id, "engine", { engine: "rules2" })
@@ -100,20 +103,24 @@ export function apply(ctx, env = process.env) {
     const fixed = new Map()
     ctx.systemPrompt.section({
       name: "kriya:memory",
-      order: 10240,
+      order: 10239,
       interpolate: false,
       text: ({ scope }) => {
         const id = scope?.session?.id
         const cwd = scope?.session?.header?.cwd
         if (!id || !cwd) return ""
-        if (!fixed.has(id)) fixed.set(id, memorySection(cwd))
-        return fixed.get(id)
+        const section = fixed.get(id) ?? memorySection(cwd)
+        // Least recently used first out past 500 sessions: a live session keeps its section (and its cached prefix)
+        fixed.delete(id)
+        fixed.set(id, section)
+        if (fixed.size > 500) fixed.delete(fixed.keys().next().value)
+        return section
       },
     })
   }
   if (on(env, "KRIYA_RECALL")) {
     ctx.on("tools/post-execute", labelRecall)
-    ctx.systemPrompt.section({ name: "kriya:recall", order: 10241, interpolate: false, text: ({ scope }) => (scope && ctx.tools.schemas().some((s) => s.name === "session_search") ? RECALL_GUIDANCE : "") })
+    ctx.systemPrompt.section({ name: "kriya:recall", order: 10241, interpolate: false, text: ({ scope }) => (scope && ctx.tools.schemas(scope).some((s) => s.name === "session_search") ? RECALL_GUIDANCE : "") })
   }
   // Learning at a lead's turn end, from its ledger (code only; proposals wait for the person)
   const eligible = new Map()

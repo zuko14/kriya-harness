@@ -148,7 +148,8 @@ test("HXT-MCP2-03: a sign-in whose state doesn't match saves nothing", async () 
   try {
     addServer({ id: "docs", transport: "http", url: fx.url, oauth: true }, home)
     const server = readServers(home)[0]
-    await assert.rejects(signIn(server, { home, open: () => {}, say: browser }), /state didn't match/)
+    // Wave 4: the forged callback gets 400 and the flow keeps waiting (a stray request can't end it) until the timeout
+    await assert.rejects(signIn(server, { home, open: () => {}, say: browser, timeoutMs: 1500 }), /wasn't finished/)
     assert.deepEqual(oauthStatus("docs", home), { signedIn: false })
   } finally {
     await fx.close()
@@ -165,9 +166,10 @@ test("HXT-MCP2-04: an OAuth session sends the token, refreshes it before it expi
     assert.equal(fx.st.refreshed, 1)
     assert.ok(fx.st.seen.every((r) => r.token === REFRESHED))
     assert.equal(await freshToken("docs", { home }), REFRESHED)
-    // Revoked by the server: one retry with a fresh read, then the server's refusal
+    // Revoked by the server: the 401 retry forces a refresh even though the stored token looks valid (Wave 4)
     fx.st.tokens.clear()
-    await assert.rejects(s.tools(), /refused the token \(401/)
+    assert.deepEqual((await s.tools()).map((t) => t.name), ["docs_search"])
+    assert.equal(fx.st.refreshed, 2)
     signOut("docs", home)
     assert.ok(!readFileSync(join(home, "mcp-secrets.json"), "utf8").includes("refresh-1"))
     await assert.rejects(oauthSession(server, { home }).open(), /kriya mcp login docs/)

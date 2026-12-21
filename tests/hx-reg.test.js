@@ -49,9 +49,23 @@ const COMPACT_BLOCK = [
   "      Number(process.env.KRIYA_COMPACT_THRESHOLD || 0.8) : 0.8))",
   "",
 ].join("\n")
+// 3. the picker's models expression gains one final map (3.1.x hardening Wave 2, vision): only ids the launcher lists in
+// KRIYA_MODEL_IMAGES that have no `input` yet change, so 2.6.0's environment evaluates identically (hx-hardening-w2).
+const VISION_BEFORE = [
+  "          xhigh: 'xhigh' }, compat: { thinkingFormat: 'openrouter' } } : m))",
+  "          ((() => { try { return JSON.parse(process.env.KRIYA_MODEL_NAMES ||",
+].join("\n")
+const VISION_AFTER = [
+  "          xhigh: 'xhigh' }, compat: { thinkingFormat: 'openrouter' } } : m)",
+  "          .map((m) => !m.input && (process.env.KRIYA_MODEL_IMAGES ||",
+  "          '').split(',').includes(m.id) ? { ...m, input: ['text', 'image'] } :",
+  "          m)) ((() => { try { return JSON.parse(process.env.KRIYA_MODEL_NAMES ||",
+].join("\n")
 const ALLOWED = [
-  ["    default: standard", "    default: !!js 'process.env.KRIYA_PRESETS === ''on'' ? ''kriya-standard'' : ''standard'''"],
+  // Wave 5: only in Kriya's own profile (preset-kriya-standard's guard); still `standard` with the switch off
+  ["    default: standard", "    default: !!js >-\n      process.env.KRIYA_PRESETS === 'on' && ctx.get('profileContext')?.name ===\n      'kriya' ? 'kriya-standard' : 'standard'"],
   ["", COMPACT_BLOCK],
+  [VISION_BEFORE, VISION_AFTER],
 ]
 // The dump folds a long `disabled` expression over lines (`!!js >-`); read it as the one line it is
 const unfold = (row) => row.replace(/disabled: !!js >-\n((?:[ ]{4,}.*(?:\n|$))+)/, (_, body) => `disabled: !!js ${body.split("\n").map((l) => l.trim()).filter(Boolean).join(" ")}\n`)

@@ -1,5 +1,6 @@
 import { addAutomation, applyEntry, AutomationError, automationsBlocked, discardEntry, loadAutomations, overview, removeAutomation, runAutomation, showEntry, startTimer } from "../../src/automations.js"
 import { kriyaHome } from "../../src/paths.js"
+import { record } from "../../src/runrecord.js"
 
 // Automations, node half (Harness 3.0 HX10, HXD-09; Kriya-Tavi docs/kriya-harness/upgrade_3.0/
 // AGENTS_AND_PARALLELISM.md §7). The timer runs while the Kriya host runs (no new service); the page's
@@ -30,7 +31,12 @@ export function automationsRoute({ home = kriyaHome(), env = process.env, run } 
           const def = loadAutomations(home).automations.find((a) => a.id === id)
           if (!def) return reply({ error: `There's no automation ${id}.` }, 404)
           // In the background: the page polls the queue
-          runAutomation(def, { home, env, ...(run && { run }) }).catch(() => {})
+          // A failure (no git, a broken worktree) goes to the project's run record, as the timer's do
+          runAutomation(def, { home, env, ...(run && { run }) }).catch((error) => {
+            try {
+              record(def.project, `automation-${def.id}`, "skip", { engine: "automations", reason: String(error?.message ?? error).slice(0, 300) }, { home })
+            } catch {}
+          })
           return reply({ started: id })
         }
         return reply({ error: "Unknown action." }, 400)

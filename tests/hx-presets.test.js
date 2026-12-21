@@ -9,7 +9,8 @@ import { HARNESS3_SWITCHES, SWITCHES } from "../src/modes.js"
 import { freshHome, ROOT } from "./helpers.js"
 import { scriptedLocal } from "./fixtures/hx/local-model.js"
 
-const REGISTRY_DEFAULT = "default: !!js 'process.env.KRIYA_PRESETS === ''on'' ? ''kriya-standard'' : ''standard'''"
+// Wave 5: the default names kriya-standard only in Kriya's own profile (preset-kriya-standard's own guard)
+const REGISTRY_DEFAULT = "default: !!js >-\n      process.env.KRIYA_PRESETS === 'on' && ctx.get('profileContext')?.name ===\n      'kriya' ? 'kriya-standard' : 'standard'"
 
 // Harness 3.0 HX4: Kriya presets (MODES §5). HXT-PRE-01…04 and HXT-SIL-kriya-presets.
 
@@ -73,10 +74,12 @@ test("HXT-PRE-02: DSH's presets stay defined and enabled; the default moves only
     assert.doesNotMatch(r.split("\n").slice(0, 3).join("\n"), /disabled/, `${id} must stay selectable: stored sessions resume on it`)
   }
   assert.ok(row(text, "agent-preset-registry").includes(REGISTRY_DEFAULT))
-  // The expression the registry evaluates, off and on
-  const pick = (env) => (env.KRIYA_PRESETS === "on" ? "kriya-standard" : "standard")
-  assert.equal(pick({}), "standard")
-  assert.equal(pick({ KRIYA_PRESETS: "on" }), "kriya-standard")
+  // The expression the registry evaluates (as the loader does, with the entry's ctx), off and on, in each profile
+  const expr = REGISTRY_DEFAULT.split("\n").slice(1).map((l) => l.trim()).join(" ")
+  const pick = (env, profile) => new Function("process", "ctx", `return (${expr})`)({ env }, { get: (k) => (k === "profileContext" ? { name: profile } : undefined) })
+  assert.equal(pick({}, "kriya"), "standard")
+  assert.equal(pick({ KRIYA_PRESETS: "on" }, "kriya"), "kriya-standard")
+  assert.equal(pick({ KRIYA_PRESETS: "on" }, "kriya-run"), "standard", "headless: never a preset that is disabled there")
   // Headless profiles compose the rows disabled and never join agents to presets (HXS-3)
   assert.match(row(dump("kriya-run"), "preset-kriya-standard") ?? "disabled: !!js", /disabled: !!js/)
 })

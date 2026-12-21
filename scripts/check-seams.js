@@ -416,7 +416,7 @@ export const SEAMS = [
   {
     seam: "the sidebar's layout classes the tidy-sidebar CSS sizes",
     file: "dsh-client-ui-sidebar/lib/client.js",
-    must: [/"panelList": "hHd-Xa_panelList"/, /"regionArea": "hHd-Xa_regionArea"/, /"footArea": "hHd-Xa_footArea"/, /"collapsed": "hHd-Xa_collapsed"/],
+    must: [/"root": "hHd-Xa_root"/, /"panelList": "hHd-Xa_panelList"/, /"regionArea": "hHd-Xa_regionArea"/, /"footArea": "hHd-Xa_footArea"/, /"collapsed": "hHd-Xa_collapsed"/],
     users: "plugins/sidebar-more (CSS)",
   },
   {

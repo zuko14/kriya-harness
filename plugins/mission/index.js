@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync } from "node:fs"
-import { join } from "node:path"
+import { readdirSync, readFileSync, statSync } from "node:fs"
+import nodePath, { join } from "node:path"
 
 import { governorSettings, governorStateFile, saveGovernorSettings } from "../../src/governor.js"
 import { attention, canStart, checkTask, insights, MissionError, remember, stateOf, summary, taskQueue } from "../../src/mission.js"
@@ -16,6 +16,12 @@ import { workNames, workOf } from "../../src/work.js"
 // the cap (governor.json maxSessions, default 3) they wait in a queue here and are handed out one
 // at a time. Notifications are the browser's (badge, title count, OS notifications only with the
 // person's opt-in on this computer, never with content). Off unless KRIYA_MISSION=on.
+
+/** `cwd` is `dir` or a folder inside it, by the platform's own rules (`C:\a\b` in `C:\a`; never `/ab` in `/a`) */
+export const underFolder = (cwd, dir, path = nodePath) => {
+  const rel = path.relative(dir, cwd)
+  return rel === "" || (!/^\.\.(?:[\\/]|$)/.test(rel) && !path.isAbsolute(rel))
+}
 
 export const name = "kriya-mission"
 export const inject = ["tools"]
@@ -66,7 +72,7 @@ export function missionBoard({ now = Date.now, home } = {}) {
     },
     usage(sessionId, usage) {
       const c = cardOf(sessionId)
-      if (c) c.tokens += (usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0)
+      if (c) c.tokens += (usage?.inputTokens ?? 0) + (usage?.cacheReadTokens ?? 0) + (usage?.cacheWriteTokens ?? 0) + (usage?.outputTokens ?? 0)
     },
     /** The cards as the page shows them: project, mode, model, state, elapsed, tokens, verdict, last tool */
     view(projects = []) {
@@ -77,7 +83,7 @@ export function missionBoard({ now = Date.now, home } = {}) {
           const run = c.cwd && lead ? readProgress(projectRoot(c.cwd), String(lead.id)).runs.at(-1) : null
           verdict = run?.status ?? null
         } catch {}
-        const project = projects.find((p) => p.directory && c.cwd && (c.cwd === p.directory || c.cwd.startsWith(`${p.directory}/`)))
+        const project = projects.find((p) => p.directory && c.cwd && underFolder(c.cwd, p.directory))
         return {
           session: c.session,
           project: project?.title ?? (c.cwd ? c.cwd.split(/[\\/]/).pop() : "?"),
@@ -115,18 +121,34 @@ const governorState = (home) => {
   }
 }
 
-// Insights from the run records (HX13), recomputed at most once a minute; counts only
-let insightCache = { at: 0, value: [] }
+// Insights from the run records (HX13), recomputed at most once a minute per Kriya home; counts only
+const insightCache = new Map()
+const oldestToNewest = (folder) =>
+  readdirSync(folder)
+    .map((file) => {
+      try {
+        return [file, statSync(join(folder, file)).mtimeMs]
+      } catch {
+        return null
+      }
+    })
+    .filter(Boolean)
+    .sort((a, b) => a[1] - b[1])
+    .map(([file]) => file)
 export function recordInsights(home, now = Date.now()) {
-  if (now - insightCache.at < 60_000) return insightCache.value
+  const hit = insightCache.get(home)
+  if (hit && now - hit.at < 60_000) return hit.value
   const sessions = []
   try {
     const dir = runsDir(home)
+    // The 200 most recently written run records of each project (names sort by session id, not by time)
     for (const project of readdirSync(dir).slice(0, 200))
-      for (const file of readdirSync(join(dir, project)).slice(-200)) sessions.push(readRecord(join(dir, project, file)))
+      for (const file of oldestToNewest(join(dir, project)).slice(-200)) sessions.push(readRecord(join(dir, project, file)))
   } catch {}
-  insightCache = { at: now, value: insights(sessions) }
-  return insightCache.value
+  insightCache.delete(home)
+  insightCache.set(home, { at: now, value: insights(sessions) })
+  if (insightCache.size > 20) insightCache.delete(insightCache.keys().next().value)
+  return insightCache.get(home).value
 }
 
 /** The route: the board (GET); a new task, a claimed start, settings (POST) */
@@ -140,6 +162,7 @@ export function missionRoute({ board, projects, env = process.env, home }) {
     try {
       if (request.method === "POST") {
         const body = JSON.parse((await request.text()) || "{}")
+        if (!body || typeof body !== "object" || Array.isArray(body)) return reply({ error: "Send a JSON object." }, 400)
         if (body.action === "task") {
           const task = checkTask(body, list, workNames(env))
           if (free && !board.queue.next(true)) return reply({ start: task })

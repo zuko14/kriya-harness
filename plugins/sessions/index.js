@@ -24,9 +24,17 @@ const inFlight = new Map()
 /** The session's folders: sessions/<project>/<id>, the id being "session-<uuid>" (DSH's layout, pinned by tests/sessions.test.js) */
 export function sessionFolders(id, root = join(kriyaHome(), "sessions")) {
   const found = []
-  for (const project of readdirSync(root, { withFileTypes: true })) {
+  // No sessions folder yet (or a project folder removed meanwhile): nothing found, never a crash
+  const list = (dir) => {
+    try {
+      return readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return []
+    }
+  }
+  for (const project of list(root)) {
     if (!project.isDirectory()) continue
-    for (const entry of readdirSync(join(root, project.name), { withFileTypes: true }))
+    for (const entry of list(join(root, project.name)))
       if (entry.isDirectory() && entry.name === id) found.push(join(root, project.name, entry.name))
   }
   return found

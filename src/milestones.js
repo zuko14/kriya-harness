@@ -157,7 +157,8 @@ export function syncMilestones(cwd, sessionId, { now = () => new Date().toISOStr
     const m = current?.milestones?.[i]
     if (!m || m.plan?.sessionId !== sessionId || m.plan.hash !== hash) return undefined
     const verdicts = rows.map((r) => ({ n: r.n, title: r.title, status: r.status }))
-    const status = rows.every((r) => r.status === "pass") ? "done" : rows.some((r) => r.status === "blocked") ? "blocked" : "active"
+    // A plan with no steps proves nothing: never "done"
+    const status = rows.length > 0 && rows.every((r) => r.status === "pass") ? "done" : rows.some((r) => r.status === "blocked") ? "blocked" : "active"
     current.milestones[i] = { ...m, status, verdicts, ...(status === "done" && { doneAt: now() }) }
     return current
   })

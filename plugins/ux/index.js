@@ -17,6 +17,12 @@ export const name = "kriya-ux"
 export const inject = []
 export const ROUTES = { ux: "/api/kriya.ux", features: "/api/kriya.features" }
 
+// `null`, an array or a number is a bad request (400), not a crash (500)
+const objectBody = (text) => {
+  const body = JSON.parse(text || "{}")
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new UxError("Send a JSON object.")
+  return body
+}
 const reply = (body, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } })
 const isLead = (agent) => agent && !agent.session?.header?.delegationDepth
 
@@ -31,6 +37,7 @@ export function uxRecorder({ home = kriyaHome(), env = process.env, mode = workO
       const cwd = agent?.session?.header?.cwd
       if (!isLead(agent) || !id || !cwd || told.has(id) || env.KRIYA_RUN_RECORD !== "on") return
       told.add(id)
+      if (told.size > 500) told.delete(told.keys().next().value)
       record(cwd, id, "engine", { engine: "steer" }, { home })
     },
     stream({ agent, frame }) {
@@ -76,7 +83,10 @@ export function uxRoutes({ home = kriyaHome(), env = process.env, folderOf = asy
   return {
     [ROUTES.ux]: guard(async (request) => {
       if (request.method === "GET") {
-        const session = sessionOf(new URL(request.url).searchParams.get("session"))
+        const params = new URL(request.url).searchParams
+        const session = sessionOf(params.get("session"))
+        // The steer hint polls only this
+        if (params.get("only") === "running") return { running: isRunning(session) }
         return {
           running: isRunning(session),
           plans: planVersions(session, home).map((v) => ({ ...v, sections: parsePlan(v.text), approve: approvePlan(v) })),
@@ -84,7 +94,7 @@ export function uxRoutes({ home = kriyaHome(), env = process.env, folderOf = asy
           modes: buildModes(),
         }
       }
-      const body = JSON.parse((await request.text()) || "{}")
+      const body = objectBody(await request.text())
       if (body.action === "diff-comments") return { message: diffCommentsMessage(body.comments) }
       const session = sessionOf(body.session)
       if (body.action === "comments") return { message: planCommentsMessage(version(session, body.v), body.comments) }
@@ -101,7 +111,7 @@ export function uxRoutes({ home = kriyaHome(), env = process.env, folderOf = asy
     }),
     [ROUTES.features]: guard(async (request) => {
       if (request.method === "POST") {
-        const body = JSON.parse((await request.text()) || "{}")
+        const body = objectBody(await request.text())
         const saved = saveFeature(String(body.switch ?? ""), body.on, home)
         return { saved, note: "Saved for this computer: it applies the next time Kriya Harness starts." }
       }

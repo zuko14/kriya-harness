@@ -112,7 +112,18 @@ export class LocalBrowser {
   /** The page, starting Chrome on first use */
   async page() {
     if (this.current && !this.current.isClosed()) return this.current
-    this.starting ??= this.start().finally(() => (this.starting = undefined))
+    // Only the tab was closed: a new one in the running Chrome; a relaunch only once the context itself is gone
+    const reopen = () =>
+      this.context.newPage().then(
+        (page) => this.attach(page),
+        () => {
+          const old = this.context
+          this.context = undefined
+          old?.close().catch(() => {})
+          return this.start()
+        },
+      )
+    this.starting ??= (this.context ? reopen() : this.start()).finally(() => (this.starting = undefined))
     return this.starting
   }
 
@@ -153,7 +164,15 @@ export class LocalBrowser {
       }
       return route.continue()
     })
-    const page = this.context.pages()[0] ?? (await this.context.newPage())
+    const context = this.context
+    context.on?.("close", () => {
+      if (this.context === context) this.context = this.current = undefined
+    })
+    return this.attach(context.pages()[0] ?? (await context.newPage()))
+  }
+
+  /** Watches one tab (navigation, console, network) and makes it the current one */
+  attach(page) {
     page.on("framenavigated", (frame) => {
       if (frame === page.mainFrame() && !localUrl(frame.url(), { selfPort: this.port()?.toString() }).error) this.lastLocal = frame.url()
     })
@@ -203,12 +222,13 @@ export class LocalBrowser {
     this.refs = []
     for (const handle of handles) {
       if (elements.length >= ELEMENTS) break
+      // A node a single-page app removed meanwhile (detached): skipped, not a failed read
       const info = await handle.evaluate((el) => {
         const r = el.getBoundingClientRect()
         const label = el.getAttribute("aria-label") || el.innerText || el.value || el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("name") || ""
         return { visible: r.width > 0 && r.height > 0, role: el.getAttribute("role") || el.tagName.toLowerCase(), type: el.getAttribute("type") || undefined, name: String(label).replace(/\s+/g, " ").trim().slice(0, 80) }
-      })
-      if (!info.visible) continue
+      }).catch(() => null)
+      if (!info?.visible) continue
       this.refs.push(handle)
       elements.push({ ref: `e${this.refs.length}`, role: info.role, ...(info.type && { type: info.type }), name: info.name })
     }

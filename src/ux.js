@@ -133,7 +133,8 @@ const SEVERITY = ["critical", "high", "medium", "low"]
 const inside = (root, file) => {
   const path = isAbsolute(file) ? file : join(root, file)
   const rel = relative(root, path)
-  return rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel : undefined
+  // `..foo` is a file in root; only `..` itself or `../…` leaves it
+  return rel && !/^\.\.(?:[\\/]|$)/.test(rel) && !isAbsolute(rel) ? rel : undefined
 }
 
 /** The diff hunk around `line` against HEAD, else ±3 lines of the file; only inside `root` */
@@ -149,7 +150,7 @@ export function findingContext(root, file, line) {
     }
   }
   try {
-    const lines = readFileSync(join(root, rel), "utf8").split("\n")
+    const lines = readFileSync(join(root, rel), "utf8").split(/\r?\n/)
     const from = Math.max(1, line - 3)
     return { kind: "lines", from, text: lines.slice(from - 1, line + 3).join("\n").slice(0, 2000) }
   } catch {
@@ -185,7 +186,7 @@ export function readFindings(session, home = kriyaHome()) {
 
 /** "Address": the message for a new session fixing one severity group */
 export function addressMessage(group, findings) {
-  const list = findings.filter((f) => f.severity === group)
+  const list = Array.isArray(findings) ? findings.filter((f) => f?.severity === group) : []
   if (!list.length) throw new UxError("There are no findings in that group.")
   return [`Fix these ${group} findings from a review, one by one, and prove each fix with the project's checks:`, ...list.slice(0, 30).map((f) => `- ${f.file}:${f.line}: ${f.text}`)].join("\n").slice(0, LIMITS.message)
 }

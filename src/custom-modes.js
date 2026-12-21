@@ -100,7 +100,14 @@ export function narrow(base, { front, body }, baseName = String(front.base)) {
 const modeFiles = (dir) => {
   try {
     return readdirSync(dir)
-      .filter((f) => f.endsWith(".md") && statSync(join(dir, f)).isFile())
+      .filter((f) => {
+        // A file removed (or unreadable) between the listing and the stat is skipped, not the whole folder
+        try {
+          return f.endsWith(".md") && statSync(join(dir, f)).isFile()
+        } catch {
+          return false
+        }
+      })
       .map((f) => join(dir, f))
   } catch {
     return []

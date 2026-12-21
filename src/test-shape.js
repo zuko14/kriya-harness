@@ -45,7 +45,8 @@ const num = (re, text) => {
 /** Failing tests (name, first assertion, location) and counts, per runner */
 export function parseFailures(runner, output) {
   const text = String(output ?? "").replace(ANSI, "")
-  const lines = text.split("\n")
+  // Windows runners print CRLF: a kept "\r" breaks every `$`-anchored pattern below
+  const lines = text.split(/\r?\n/)
   const out = []
   const block = (start, isEnd) => {
     const body = []

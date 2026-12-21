@@ -173,6 +173,7 @@ function readRecord(path) {
   if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit
   const entry = { mtimeMs, size, progress: JSON.parse(readFileSync(path, "utf8")) }
   parsed.set(path, entry)
+  if (parsed.size > 500) parsed.delete(parsed.keys().next().value)
   return entry
 }
 

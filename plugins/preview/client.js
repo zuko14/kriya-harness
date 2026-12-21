@@ -42,7 +42,7 @@ window.__ModuleLoader__.load({
       if (!loopback) return { error: "Preview shows apps on this computer only (localhost). Open other sites in your browser." }
       const port = url.port || (url.protocol === "https:" ? "443" : "80")
       const selfPort = self?.port || (self?.protocol === "https:" ? "443" : "80")
-      const selfLoopback = self && ["localhost", "127.0.0.1", "[::1]", "::1"].includes(self.hostname)
+      const selfLoopback = self && (["localhost", "127.0.0.1", "[::1]", "::1"].includes(self.hostname) || self.hostname.endsWith(".localhost"))
       if (selfLoopback && port === selfPort) return { error: "That's Kriya Harness itself; preview your app's port instead." }
       return { url: url.href }
     }
@@ -212,7 +212,9 @@ window.__ModuleLoader__.load({
               if (last) URL.revokeObjectURL(last)
               last = url
               setSrc(url)
-              setWhere(decodeURI(response.headers.get("x-kriya-url") || ""))
+              const where = response.headers.get("x-kriya-url") || ""
+              // A malformed % sequence shows as it came, never stops the preview
+              setWhere((() => { try { return decodeURI(where) } catch { return where } })())
             }
           } catch {
             // The next tick tries again

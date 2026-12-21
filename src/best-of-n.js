@@ -52,7 +52,8 @@ export function latestVerify(tree, home = kriyaHome()) {
   try {
     const dir = join(home, "progress", keyOf(projectRoot(tree)))
     const files = readdirSync(dir)
-      .filter((f) => f.endsWith(".json"))
+      // milestones.json is the project's milestone ledger, not a session's progress record
+      .filter((f) => f.endsWith(".json") && f !== "milestones.json")
       .map((f) => {
         const path = join(dir, f)
         return { path, mtime: statSync(path).mtimeMs }

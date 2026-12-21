@@ -77,15 +77,20 @@ window.__ModuleLoader__.load({
         const box = document.createElement("input")
         box.type = "checkbox"
         box.checked = shown(entry.id, readPrefs())
+        // DSH never folds Plugins: shown ticked and disabled, so the dialog never offers a choice it ignores
+        if (entry.id === FIXED) {
+          box.disabled = true
+          label.title = "Always shown"
+        }
         box.addEventListener("change", () => {
           const prefs = readPrefs()
           prefs[entry.id] = box.checked
           writePrefs(prefs)
           applyAll()
         })
-        boxes.push([entry.id, box])
+        if (entry.id !== FIXED) boxes.push([entry.id, box])
         const name = document.createElement("span")
-        name.textContent = entry.label
+        name.textContent = entry.id === FIXED ? `${entry.label} (always shown)` : entry.label
         label.append(box, name)
         item.append(label)
         list.append(item)
@@ -155,6 +160,6 @@ window.__ModuleLoader__.load({
       )
       applyAll()
     }
-    return { apply, inject, MoreMenu, readPrefs, writePrefs, shown, KEY, VISIBLE }
+    return { apply, inject, MoreMenu, openEditor, readPrefs, writePrefs, shown, KEY, VISIBLE }
   },
 })

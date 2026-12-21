@@ -28,7 +28,7 @@ import { readDedup } from "../../src/read-cache.js"
 import { mapWanted, repoMaps } from "../../src/repo-map.js"
 import { chooseLevel, readStats, recordOutcome as recordRouteOutcome, staticLevel, writeStats } from "../../src/route-policy.js"
 import { shapeTestOutput } from "../../src/test-shape.js"
-import { repairHook } from "../../src/tool-repair.js"
+import { repairHook, visionHook } from "../../src/tool-repair.js"
 import { bestOfNReport, candidateCount, HAND_OFF_AT, runBestOfN } from "../../src/best-of-n.js"
 import {
   CASCADE_GUIDANCE,
@@ -502,14 +502,16 @@ export function withBestOfN(loopHost, { cwd: cwdOf, readOnly = () => false, run,
   return {
     ...loopHost,
     async spawn(exec, prompt, label, live) {
-      const key = `${exec.agent?.id}:${live?.n}`
-      const used = consumed.get(key)
-      if (live && used && live.attempt <= used.through) return { output: [{ type: "text", text: used.note }], stopReason: "best-of-n" }
-      if (!live || live.attempt !== HAND_OFF_AT || readOnly(exec)) return loopHost.spawn(exec, prompt, label, live)
+      if (!live) return loopHost.spawn(exec, prompt, label, live)
       const cwd = await cwdOf(exec)
-      const root = projectRoot(cwd)
       const id = String(exec.agent.id)
       const plan = readPlan(cwd, id)
+      // The plan's identity too: after a replan, step n is a new step that Best-of-N never consumed
+      const key = `${exec.agent?.id}:${plan?.at ?? ""}:${live.n}`
+      const used = consumed.get(key)
+      if (used && live.attempt <= used.through) return { output: [{ type: "text", text: used.note }], stopReason: "best-of-n" }
+      if (live.attempt !== HAND_OFF_AT || readOnly(exec)) return loopHost.spawn(exec, prompt, label, live)
+      const root = projectRoot(cwd)
       const step = plan?.steps?.[live.n - 1]
       const stepName = plan ? stepLabel(plan, live.n) : label
       const failures = readProgress(root, id).runs.filter((r) => r.step === stepName && r.status !== "pass").map((r) => `${r.kind ?? "check failed"}: ${String(r.excerpt ?? "").split("\n").find(Boolean) ?? ""}`)
@@ -565,7 +567,7 @@ export function stepTool(host) {
         ...(host.guardSteps && { guard: host.guardSteps(exec, cwd) }),
         ...(host.questions && { pickCheck: (found) => askCheck(host.questions(), exec, found) }),
         ...(host.cartridge && { cartridge: host.cartridge }),
-        ...(host.orchestra && (host.orchestrated?.(exec) ?? true) && { orchestra: host.orchestraFor?.(exec, cwd) ?? host.orchestra,
+        ...(host.orchestra && (host.orchestrated?.(exec) ?? true) && { orchestra: ((o) => (o && host.routeTier ? { ...o, tier: host.routeTier(o.tier, exec) } : o))(host.orchestraFor?.(exec, cwd) ?? host.orchestra),
           }),
         ...(host.contracts && { slices: (step) => contractSlices(projectRoot(cwd), step.contracts) }),
         ...(host.polish && { polish: host.polish(exec, cwd) }),
@@ -1367,8 +1369,9 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, e
         } catch {
           // Measuring never stops a request
         }
-        const marks = (options.messages ?? []).filter((m) => m?.source?.kind === "compact-checkpoint").map((m) => String(m.source.compactionId ?? "c"))
-        const last = marks.at(-1)
+        const marks = (options.messages ?? []).filter((m) => m?.source?.kind === "compact-checkpoint").map((m) => String(m.source.compactionId ?? ""))
+        // Count + id: a second compaction without a compactionId is still a new checkpoint
+        const last = marks.length ? `${marks.length}:${marks.at(-1)}` : ""
         if (last && compacted.get(String(id)) !== last) {
           compacted.set(String(id), last)
           dedup.compacted(String(id))
@@ -1395,14 +1398,15 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, e
         touched.set(session, [...new Set([...(touched.get(session) ?? []), path])].slice(-50))
         return decision
       }
-      if (exec.name === "read" && result.value?.lines?.length) {
+      // A read another listener already rewrote (readHook's page) is not what the model saw in full: no dedup
+      if (exec.name === "read" && result.value?.lines?.length && !Object.hasOwn(decision, "content") && typeof (result.value.path ?? path) === "string") {
         const v = result.value
         const text = v.lines.map((l) => l.text).join("\n")
         const unchanged = dedup.check({ session, path: resolve(await host.cwd(exec), String(v.path ?? path)), offset: v.offset, end: v.lines.at(-1).number, text, fresh: exec.arguments?.fresh === true })
         if (unchanged) return { ...decision, content: [{ type: "text", text: unchanged }] }
         return decision
       }
-      if (exec.name === "bash" && Number.isInteger(result.value?.exitCode) && result.value.exitCode !== 0 && !Object.hasOwn(decision, "content")) {
+      if (["bash", "pwsh"].includes(exec.name) && Number.isInteger(result.value?.exitCode) && result.value.exitCode !== 0 && !Object.hasOwn(decision, "content")) {
         const output = (result.content ?? []).filter((b) => b?.type === "text").map((b) => b.text).join("\n")
         const shaped = shapeTestOutput({ command: exec.arguments?.command, output, exitCode: result.value.exitCode, session })
         if (shaped) {
@@ -1429,7 +1433,7 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, e
     ctx.systemPrompt.section({
       name: "kriya:digest",
       // After the plan's state (10250), before the kept request (10300): late, so the shared prefix is unchanged
-      order: 10260,
+      order: 10258,
       interpolate: false,
       text: ({ scope }) => {
         if (!scope) return ""
@@ -1448,7 +1452,7 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, e
     })
     ctx.systemPrompt.section({
       name: "kriya:repo-map",
-      order: 10255,
+      order: 10256,
       interpolate: false,
       text: ({ scope }) => {
         const cwd = scope && (folders.get(scope) ?? scope.session?.header?.cwd)
@@ -1471,9 +1475,25 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, e
       "tools/post-execute",
       repairHook({
         root: async (exec) => projectRoot(await host.cwd(exec)),
-        schema: (name) => ctx.tools.schemas().find((t) => t.name === name),
-        names: () => ctx.tools.schemas().map((t) => t.name),
+        // The calling agent's own view: a hidden tool is never suggested or used for a schema
+        schema: (name, exec) => ctx.tools.schemas(exec?.agent).find((t) => t.name === name),
+        names: (exec) => ctx.tools.schemas(exec?.agent).map((t) => t.name),
         note: (exec, fields) => note(exec.agent, "repair", fields),
+      }),
+    )
+    // The session's model and whether it declares image input (as plugins/browser decides for screenshots)
+    ctx.on(
+      "tools/post-execute",
+      visionHook({
+        model: async (exec) => {
+          const llm = ctx.get("llm")
+          const routed = exec.agent?.session?.requestHeader?.()?.config
+          const provider = routed?.provider ?? exec.agent?.options?.provider
+          const model = routed?.model ?? exec.agent?.options?.model
+          if (!llm?.resolveModelInfo || !provider || !model) return undefined
+          const modalities = (await llm.resolveModelInfo(provider, model, exec.signal))?.inputModalities
+          return { id: String(model), image: Array.isArray(modalities) ? modalities.includes("image") : undefined }
+        },
       }),
     )
   }
@@ -1509,21 +1529,28 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, e
         note(agent, "route", { cls, attempt, level: tier === original ? "default" : level, reason })
         return { tier, reason, adapted: reason === "adapted" && tier !== original }
       }
-      out.tier = (base) => (input) => {
+      // `scope`: the calling session, so two sessions' steps with the same title never share a decision
+      out.tier = (base, scope = "") => (input) => {
         const original = base(input)
         const attempt = input.attempt ?? 1
         // The step tool's input names no agent: the decision is recorded with its outcome (tools/result below)
         const { tier, reason, adapted } = decide(undefined, "build", attempt, original)
-        if (input.step?.title) chosen.set(input.step.title, { level: tier === levels.head ? "head" : tier === levels.coder ? "coder" : "worker", adapted, reason, attempt })
+        if (input.step?.title) {
+          const key = `${scope}\0${input.step.title}`
+          chosen.delete(key)
+          chosen.set(key, { level: tier === levels.head ? "head" : tier === levels.coder ? "coder" : "worker", adapted, reason, attempt })
+          if (chosen.size > 500) chosen.delete(chosen.keys().next().value)
+        }
         return tier
       }
       out.critic = (exec) => decide(exec.agent, "critic", 1, levels.head).tier
       ctx.on("tools/result", (exec, result) => {
         const v = result?.value
         if (exec?.name !== "kriya_step" || !v?.title || !["pass", "fail", "blocked"].includes(v.status)) return
-        const c = chosen.get(v.title)
+        const key = `${String(exec.agent?.session?.id ?? exec.agent?.id ?? "")}\0${v.title}`
+        const c = chosen.get(key)
         if (!c) return
-        chosen.delete(v.title)
+        chosen.delete(key)
         const { stats, movedBack } = recordRouteOutcome(readStats(), { cls: "build", level: c.level, pass: v.status === "pass", adapted: c.adapted })
         writeStats(stats)
         note(exec.agent, "route", { cls: "build", attempt: c.attempt, level: c.level, reason: c.reason, outcome: v.status })
@@ -1532,6 +1559,39 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, e
     }
   }
   return out
+}
+
+/**
+ * Subagent masks waiting for their child, per parent: a queue taken in order by the parent's children (created in
+ * the order their calls started), so concurrent advise/critique/scout/spawn/tie-break calls never overwrite or clear
+ * each other's deny lists. Each call drops only its own entry, in `finally`.
+ */
+export function maskQueue() {
+  const masks = new Map()
+  return {
+    push(parent, deny) {
+      const entry = { deny }
+      masks.set(parent, [...(masks.get(parent) ?? []), entry])
+      return entry
+    },
+    drop(parent, entry) {
+      const left = (masks.get(parent) ?? []).filter((e) => e !== entry)
+      if (left.length) masks.set(parent, left)
+      else masks.delete(parent)
+    },
+    /** For a new agent: the oldest untaken deny list of a parent that owns it, or undefined */
+    take(owns) {
+      for (const [parent, queue] of masks) {
+        if (!owns(parent)) continue
+        const entry = queue.find((e) => !e.taken)
+        if (!entry) continue
+        entry.taken = true
+        return entry.deny
+      }
+      return undefined
+    },
+    size: () => [...masks.values()].reduce((n, q) => n + q.length, 0),
+  }
 }
 
 export function apply(ctx) {
@@ -1591,7 +1651,9 @@ export function apply(ctx) {
   const limits = builderLimits()
   const guard = builderGuard(limits, { tokens: (agent) => { try { return ctx.get("tokenMeter")?.measure(agent.session).totalTokens } catch { return undefined } } })
   // A builder's mask, waiting for that builder (agent/created runs before its first step)
-  const masks = new Map()
+  const masks = maskQueue()
+  const pushMask = masks.push
+  const dropMask = masks.drop
   // Cascade's scouts (src/scout.js): their own small step and time bound, and calls per session
   const scouts = builderGuard({
     maxSteps: SCOUT_STEPS,
@@ -1711,7 +1773,7 @@ export function apply(ctx) {
       !(DESIGN_ROLES.includes(step?.role) || architectStep(step) || last)
     )
       return []
-    masks.set(exec.agent, ctx.tools.schemas().map((s) => s.name).filter((name) => !ADVISOR_TOOLS.has(name)))
+    const mask = pushMask(exec.agent, ctx.tools.schemas().map((s) => s.name).filter((name) => !ADVISOR_TOOLS.has(name)))
     let activation
     try {
       activation = await subagents.startActivation({
@@ -1726,7 +1788,7 @@ export function apply(ctx) {
         delivery: "caller",
       })
     } finally {
-      masks.delete(exec.agent)
+      dropMask(exec.agent, mask)
     }
     helpers.add(String(activation.childId))
     const timer = setTimeout(() => activation.dispose().catch(() => {}), CRITIC_MS)
@@ -1888,7 +1950,7 @@ export function apply(ctx) {
         return { advice: advice.slice(0, ADVICE_CHARS) }
       }
       // The advisor reads only: every other tool of the head is hidden from it before its first step
-      masks.set(state.head, ctx.tools.schemas().map((s) => s.name).filter((name) => !ADVISOR_TOOLS.has(name)))
+      const mask = pushMask(state.head, ctx.tools.schemas().map((s) => s.name).filter((name) => !ADVISOR_TOOLS.has(name)))
       let activation
       try {
         activation = await subagents.startActivation({
@@ -1899,7 +1961,7 @@ export function apply(ctx) {
           delivery: "caller",
         })
       } finally {
-        masks.delete(state.head)
+        dropMask(state.head, mask)
       }
       helpers.add(String(activation.childId))
       const timer = setTimeout(() => activation.dispose().catch(() => {}), ADVICE_MS)
@@ -1934,7 +1996,7 @@ export function apply(ctx) {
         return { report: "No scout in this profile; read the file you need." }
       // Read-only: every other tool of the lead is hidden from the scout before its first step
       // From every tool (not the lead's planning set), so nothing the lead lacks reaches the scout
-      masks.set(
+      const mask = pushMask(
         exec.agent,
         ctx.tools
           .schemas()
@@ -1957,7 +2019,7 @@ export function apply(ctx) {
           delivery: "caller",
         })
       } finally {
-        masks.delete(exec.agent)
+        dropMask(exec.agent, mask)
       }
       const child = String(activation.childId)
       helpers.add(child)
@@ -1997,6 +2059,7 @@ export function apply(ctx) {
     async spawn(exec, prompt, label, live) {
       const subagents = ctx.get("subagents")
       if (!subagents) throw new VerifyError("kriya_step needs DSH's subagents, which this profile doesn't load.")
+      const hidden = []
       if ((jitOn || smartLean()) && live) {
         const step = readPlan(await host.cwd(exec), String(exec.agent.id))?.steps[live.n - 1]
         // Smart lean: a builder's skills come inline in its briefing (below), so DSH's skill catalog
@@ -2008,27 +2071,30 @@ export function apply(ctx) {
           ...(jitOn && step ? toolsToHide(names, step) : []),
           ...(smartLean() && jitOn && names.includes("skill") ? ["skill"] : []),
         ]
-        if (deny.length) masks.set(exec.agent, deny)
+        hidden.push(...deny)
       }
       // Work modes: a builder never splits work further (no swarm, no milestones of its own)
-      if (workModesOn()) {
-        const own = ctx.tools.schemas().map((s) => s.name).filter((n) => ALL_MODE_TOOLS.includes(n))
-        if (own.length) masks.set(exec.agent, [...new Set([...(masks.get(exec.agent) ?? []), ...own])])
+      if (workModesOn()) hidden.push(...ctx.tools.schemas().map((s) => s.name).filter((n) => ALL_MODE_TOOLS.includes(n)))
+      const mask = hidden.length ? pushMask(exec.agent, [...new Set(hidden)]) : null
+      let activation
+      try {
+        activation = await subagents.startActivation({
+          provider: "spawn",
+          label,
+          request: { prompt: [{ type: "text", text: prompt }], parent: exec.agent, signal: exec.signal, maxDepth: 1, ...(live?.tier && { agentOptions: { model: live.tier } }) },
+          signal: exec.signal,
+          delivery: "caller",
+        })
+      } finally {
+        // Also when startActivation throws: no stale mask stays on the lead
+        if (mask) dropMask(exec.agent, mask)
       }
-      const activation = await subagents.startActivation({
-        provider: "spawn",
-        label,
-        request: { prompt: [{ type: "text", text: prompt }], parent: exec.agent, signal: exec.signal, maxDepth: 1, ...(live?.tier && { agentOptions: { model: live.tier } }) },
-        signal: exec.signal,
-        delivery: "caller",
-      })
       const id = String(activation.childId)
       builders.add(id)
       waveD.builder?.(id, exec.agent, live)
       linkChild(id, exec.agent.id)
       if (levels && live?.tier) advising.set(id, { head: exec.agent, live, cwd: await host.cwd(exec), n: live.n })
       if (live) guard.start(id, live)
-      masks.delete(exec.agent)
       const stop = () => activation.dispose().catch(() => {})
       exec.signal.addEventListener("abort", stop, { once: true })
       // The step limit is checked between steps; a tool call that never
@@ -2203,10 +2269,12 @@ export function apply(ctx) {
   }
   if (jitOn || levels || criticOn)
     ctx.on("agent/created", ({ agent }) => {
-      for (const [parent, deny] of masks) if (ctx.get("agents")?.isOwnedBy(agent.id, parent)) agent.ctx.tools.restrict({ deny })
+      const deny = masks.take((parent) => ctx.get("agents")?.isOwnedBy(agent.id, parent))
+      if (deny) agent.ctx.tools.restrict({ deny })
     })
   ctx.tools.register(planTool(loopHost))
-  if (waveD.tier && loopHost.orchestra) loopHost.orchestra = { ...loopHost.orchestra, tier: waveD.tier(loopHost.orchestra.tier) }
+  // Route policy wraps whichever orchestra the step runs on (default, Local lead or Cascade), scoped to the session
+  if (waveD.tier) loopHost.routeTier = (tier, exec) => waveD.tier(tier, String(exec.agent?.session?.id ?? exec.agent?.id ?? ""))
   // Best-of-N tie-break critic (HX8, AGENTS §4): called only on an exact tie after verify, gates, scope and diff size
   const splitPatchFiles = (patch) =>
     String(patch ?? "")
@@ -2227,7 +2295,7 @@ export function apply(ctx) {
       "",
       `Answer with JSON only: {"winner": <one of ${tied.map((c) => c.k).join(", ")}>}`,
     ].join("\n")
-    masks.set(exec.agent, ctx.tools.schemas().map((s) => s.name))
+    const mask = pushMask(exec.agent, ctx.tools.schemas().map((s) => s.name))
     let activation
     try {
       activation = await subagents.startActivation({
@@ -2244,7 +2312,7 @@ export function apply(ctx) {
         delivery: "caller",
       })
     } finally {
-      masks.delete(exec.agent)
+      dropMask(exec.agent, mask)
     }
     helpers.add(String(activation.childId))
     const timer = setTimeout(() => activation.dispose().catch(() => {}), CRITIC_MS)

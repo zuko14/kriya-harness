@@ -64,7 +64,7 @@ export function recordedPath(cwd, path) {
   if (typeof path !== "string" || !path) return undefined
   const root = projectRoot(cwd)
   const rel = isAbsolute(path) ? relative(root, canonicalPath(path)) : path
-  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return "<outside the project>"
+  if (!rel || /^\.\.(?:[\\/]|$)/.test(rel) || isAbsolute(rel)) return "<outside the project>"
   return rel.split(sep).join("/")
 }
 
@@ -114,7 +114,9 @@ export function record(cwd, session, kind, fields = {}, { home = kriyaHome(), no
     const { v: _v, t: _t, kind: _k, ...rest } = clean(fields) ?? {}
     appendFileSync(file, `${JSON.stringify({ v: RECORD_VERSION, t: now, kind, ...rest })}\n`, { mode: 0o600 })
     const count = (appended.get(dir) ?? 0) + 1
+    appended.delete(dir)
     appended.set(dir, count)
+    if (appended.size > 500) appended.delete(appended.keys().next().value)
     if (kind === "session" || count % ROTATE_EVERY === 0) rotate(dir, max, file)
     return true
   } catch {

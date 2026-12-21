@@ -67,7 +67,7 @@ export function apply(ctx) {
   // One line, late (after DSH's suffix), only in a project with installed packages
   ctx.systemPrompt.section({
     name: "kriya:grounding",
-    order: 10260,
+    order: 10259,
     interpolate: false,
     text: ({ scope }) => {
       const cwd = scope && (folders.get(scope) ?? scope.session?.header?.cwd)

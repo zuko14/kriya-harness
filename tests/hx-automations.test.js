@@ -64,8 +64,8 @@ test("HXT-AUTO-02 / HXT-SEC-05: Auto and Full access are refused at add, and a h
   assert.equal(ran, 0)
   // And the command line itself can't be built for them
   assert.throws(() => automationArgs({ mode: "auto", prompt: "x" }), /Read only or Ask/)
-  assert.deepEqual(automationArgs({ mode: "ask", prompt: "go" }, {}).slice(1), ["run", "--mode", "ask", "go"])
-  assert.deepEqual(automationArgs({ mode: "read", prompt: "go" }, { KRIYA_STANDALONE: "on" }).slice(1), ["run", "--standalone", "--mode", "read", "go"])
+  assert.deepEqual(automationArgs({ mode: "ask", prompt: "go" }, {}).slice(1), ["run", "--mode", "ask", "--", "go"])
+  assert.deepEqual(automationArgs({ mode: "read", prompt: "go" }, { KRIYA_STANDALONE: "on" }).slice(1), ["run", "--standalone", "--mode", "read", "--", "go"])
 })
 
 test("HXT-AUTO-03: occurrences in local time; after downtime only the latest missed one runs, once", () => {
@@ -131,7 +131,7 @@ test("HXT-AUTO-04: the child is paced as background work by the governor and nev
   assert.equal(seen.env.KRIYA_AUTOMATION_CHILD, "1")
   assert.equal(seen.env.KRIYA_AUTOMATIONS, "off")
   assert.equal(seen.env.KRIYA_SWARM_CHILD, "1")
-  assert.deepEqual(seen.args.slice(1), ["run", "--mode", "read", "Look"])
+  assert.deepEqual(seen.args.slice(1), ["run", "--mode", "read", "--", "Look"])
   assert.ok(!seen.args.some((a) => /push|merge|deploy/.test(a)))
 })
 

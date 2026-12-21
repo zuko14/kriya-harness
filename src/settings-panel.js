@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, rmSync } from "node:fs"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 
 import { compactFile, effectiveSettings } from "./compact-controls.js"
 import { diagnosticsState } from "./diagnostics.js"
@@ -133,7 +133,7 @@ export function resetSettings(confirm, home = kriyaHome()) {
   for (const file of [join(home, "switches.json"), compactFile(home)]) {
     if (!existsSync(file)) continue
     rmSync(file, { force: true })
-    removed.push(file.slice(home.length + 1))
+    removed.push(basename(file))
   }
   return { removed, note: "Back to the defaults. Restart Kriya Harness for switches to follow." }
 }

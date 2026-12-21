@@ -652,22 +652,32 @@ window.__ModuleLoader__.load({
     function useActivity(sessionId, runningHint) {
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
+      // The session on screen now: an answer for one the person already left is dropped
+      const current = useRef(sessionId)
+      current.current = sessionId
+      useEffect(() => {
+        setData(null)
+        setError(null)
+      }, [sessionId])
 
       const load = useCallback(async () => {
         if (!sessionId) return
+        const asked = sessionId
         try {
           const res = await fetch(`${API}?${new URLSearchParams({ session: sessionId })}`, { credentials: "same-origin" })
+          if (current.current !== asked) return
           if (res.status === 404) {
             setData(null)
             setError(null)
             return
           }
           const body = await res.json().catch(() => ({}))
+          if (current.current !== asked) return
           if (!res.ok) throw new Error(body.error || `Kriya answered ${res.status}.`)
           setData(body)
           setError(null)
         } catch (e) {
-          setError(e?.message ?? "Activity unavailable.")
+          if (current.current === asked) setError(e?.message ?? "Activity unavailable.")
         }
       }, [sessionId])
 

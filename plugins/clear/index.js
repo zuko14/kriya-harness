@@ -27,10 +27,10 @@ export function openWork(session) {
     const event = session.eventAt(seq)
     if (seed === undefined && event.type === "session/end-seed") seed = seq
     if (compaction === undefined && (event.type === "compaction/start" || event.type === "compaction/end")) compaction = event.type === "compaction/start" ? seq : null
-    if (turn === undefined && (event.type === "turn/start" || event.type === "turn/end")) turn = event.type === "turn/start"
+    if (turn === undefined && (event.type === "turn/start" || event.type === "turn/end")) turn = event.type === "turn/start" ? seq : null
   }
-  // An unmatched start from before the latest seed belongs to an earlier process: stale, as DSH reads it
-  return { compaction: typeof compaction === "number" && !(seed > compaction), turn: turn === true }
+  // An unmatched start (compaction or turn) from before the latest seed belongs to an earlier process: stale, as DSH reads it
+  return { compaction: typeof compaction === "number" && !(seed > compaction), turn: typeof turn === "number" && !(seed > turn) }
 }
 
 /** Replace the session's model-visible history with the cleared note. Synchronous between its checks and the append. */

@@ -1,7 +1,7 @@
 import { createMcpToolDefinition } from "@deepseek-ai/dsh-mcp-client"
 
 import { call, deviceFromEnv } from "../../src/api.js"
-import { mcpSession, pinnedTools, toolName } from "../../src/mcp.js"
+import { capResult, mcpSession, pinnedTools, toolName } from "../../src/mcp.js"
 
 // Harness 2.0 W16, MCP P3a (Kriya-Tavi docs/kriya-harness/upgrade_2.0/
 // GROUNDING_AND_CONNECTORS.md §4, WORKSPACE_PANEL_SKILLS_PLUGINS.md §5): the
@@ -35,7 +35,7 @@ export async function prepareServer(server, session, approve) {
       pin,
       async run(args, exec) {
         if (!pin.readOnly && !(await approve(exec, `${server.name}: ${tool.name} ${JSON.stringify(args ?? {}).slice(0, 300)}`))) throw new Error(DECLINED)
-        const result = await session.call(tool.name, args, exec?.signal)
+        const result = capResult(await session.call(tool.name, args, exec?.signal))
         const content = Array.isArray(result?.content) ? result.content : []
         return { ...result, content: [{ type: "text", text: UNTRUSTED }, ...content] }
       },

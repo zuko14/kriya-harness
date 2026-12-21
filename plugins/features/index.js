@@ -52,6 +52,7 @@ export function recorder({ cwdOf, write = record, env = process.env }) {
   const start = (id, cwd, model) => {
     if (started.has(id)) return
     started.add(id)
+    if (started.size > 500) started.delete(started.keys().next().value)
     write(cwd, id, "session", {
       model,
       mode: env.KRIYA_APPROVAL && env.KRIYA_SANDBOX ? `${env.KRIYA_SANDBOX}/${env.KRIYA_APPROVAL}` : undefined,

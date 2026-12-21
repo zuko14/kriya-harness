@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
   id: "@kriya-ai/harness-context",
   factory: (require) => {
     const React = require("react")
-    const { useCallback, useEffect, useState } = React
+    const { useCallback, useEffect, useRef, useState } = React
     const h = React.createElement
 
     const PLUGIN = "@kriya-ai/harness-context"
@@ -87,7 +87,7 @@ select.kh-cc-in { min-height: 44px; width: auto; max-width: 100%; }
         h(
           "div",
           { key: "bar", className: "kh-cx-bar", role: "img", "aria-label": c.rows.map((r) => `${r.label} ${fmt(r.tokens)}`).join(", ") },
-          ...c.rows.map((r) => h("span", { key: r.id, style: { width: `${c.window ? (r.tokens / c.window) * 100 : (r.tokens / c.used) * 100}%`, background: COLORS[r.id] } }))
+          ...c.rows.map((r) => h("span", { key: r.id, style: { width: `${c.window ? (r.tokens / c.window) * 100 : c.used > 0 ? (r.tokens / c.used) * 100 : 0}%`, background: COLORS[r.id] } }))
         ),
         ...c.rows.map((r) => h("div", { key: r.id, className: "kh-cx-row" }, h("span", { className: "kh-cx-dot", style: { background: COLORS[r.id] } }), h("span", { className: "kh-cx-lab" }, r.label), h("span", { className: "kh-cx-num" }, fmt(r.tokens)), h("span", { className: "kh-cx-num" }, `${r.percent}%`))),
         c.free !== undefined && h("div", { key: "f", className: "kh-cx-row kh-cx-dim" }, h("span", { className: "kh-cx-dot", style: { background: "var(--dsw-alias-border-l2)" } }), h("span", { className: "kh-cx-lab" }, "Free space"), h("span", { className: "kh-cx-num" }, fmt(c.free)), h("span", { className: "kh-cx-num" }, `${Math.round((c.free / c.window) * 1000) / 10}%`)),
@@ -164,7 +164,7 @@ select.kh-cc-in { min-height: 44px; width: auto; max-width: 100%; }
             row("s", "This session", c.session ? `${pct(c.session.percent)} · ${fmt(c.session.cached)} of ${fmt(c.session.input)}` : c.requests ? "not reported by this provider" : "no request yet"),
             row("f", "Forecast", `~${fmt(f.requests ?? 0)} requests · ~${fmt((f.inputTokens ?? 0) + (f.outputTokens ?? 0))} tokens`, f.basis === "rough" ? "Rough: fewer than 10 of your own runs in this mode and class yet" : `From your last ${f.runs} runs`),
             row("fc", "Forecast cost", f.costMicroUsd === null || f.costMicroUsd === undefined ? "price unknown" : `$${(f.costMicroUsd / 1e6).toFixed(4)}`),
-            row("sp", "Spent so far", f.spentInput ? `${fmt(f.spentInput)} in · ${fmt(f.spentOutput ?? 0)} out tokens` : "nothing reported yet"),
+            row("sp", "Spent so far", f.spentInput || f.spentOutput ? `${fmt(f.spentInput ?? 0)} in · ${fmt(f.spentOutput ?? 0)} out tokens` : "nothing reported yet"),
             row("sd", "Side questions", `${fmt(e.spend?.side ?? 0)} tokens`),
             row("ch", "Subagents and builders", `${fmt(e.spend?.children ?? 0)} tokens`),
             e.skillsOff?.off ? row("sk", `Skills off here (${e.skillsOff.off})`, `~${fmt(e.skillsOff.tokens)} tokens saved a request`) : null,
@@ -214,6 +214,7 @@ select.kh-cc-in { min-height: 44px; width: auto; max-width: 100%; }
           .then(async (r) => {
             if (gone || r.status === 404) return
             const body = await r.json().catch(() => ({}))
+            if (gone) return
             if (!r.ok) throw new Error(body.error || `Kriya answered ${r.status}.`)
             setData(body)
             setDraft({ autoCompact: body.settings.autoCompact.value, thresholdRatio: body.settings.thresholdRatio.value, retainRatio: body.settings.retainRatio.value, defaultFocus: body.settings.defaultFocus.value })
@@ -278,22 +279,32 @@ select.kh-cc-in { min-height: 44px; width: auto; max-width: 100%; }
       const visible = tab?.visible !== false
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
+      // The session on screen now: an answer for one the person already left is dropped
+      const current = useRef(sessionId)
+      current.current = sessionId
+      useEffect(() => {
+        setData(null)
+        setError(null)
+      }, [sessionId])
       const load = useCallback(async () => {
         if (!sessionId) return
+        const asked = sessionId
         try {
           const response = await fetch(`${API}?${new URLSearchParams({ session: sessionId })}`, { credentials: "same-origin" })
           const body = await response.json().catch(() => ({}))
+          if (current.current !== asked) return
           if (!response.ok) throw new Error(body.error || `Kriya answered ${response.status}.`)
           setData(body)
           setError(null)
         } catch (e) {
-          setError(e.message === "Failed to fetch" ? "Kriya Harness isn't answering; is it still running?" : e.message)
+          if (current.current === asked) setError(e.message === "Failed to fetch" ? "Kriya Harness isn't answering; is it still running?" : e.message)
         }
       }, [sessionId])
       useEffect(() => {
         if (!visible) return
         load()
-        const timer = setInterval(load, REFRESH_MS)
+        // A hidden browser tab doesn't poll
+        const timer = setInterval(() => (typeof document !== "undefined" && document.hidden ? undefined : load()), REFRESH_MS)
         return () => clearInterval(timer)
       }, [visible, load])
 

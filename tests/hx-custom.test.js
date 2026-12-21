@@ -232,9 +232,12 @@ test("HXT-SIL-custom-modes / HXT-SIL-commands: on but unable to act is unavailab
   const row = (env, name) => featureMatrix({ env, home }).find((r) => r.switch === name)
   assert.equal(row({ KRIYA_CUSTOM_MODES: "on" }, "custom-modes").state, "unavailable")
   assert.match(row({ KRIYA_CUSTOM_MODES: "on" }, "custom-modes").reason, /--modes3/)
-  assert.equal(row({ KRIYA_CUSTOM_MODES: "on", KRIYA_MODES3: "on", KRIYA_WORK_MODES: "on" }, "custom-modes").state, "on")
+  // 3.1.x hardening Wave 2: both load in the kriya-work bundle row, which also needs the loop
+  assert.equal(row({ KRIYA_CUSTOM_MODES: "on", KRIYA_MODES3: "on", KRIYA_WORK_MODES: "on" }, "custom-modes").state, "unavailable")
+  assert.equal(row({ KRIYA_CUSTOM_MODES: "on", KRIYA_MODES3: "on", KRIYA_WORK_MODES: "on", KRIYA_LOOP: "on" }, "custom-modes").state, "on")
   assert.equal(row({ KRIYA_COMMANDS: "on" }, "commands").state, "unavailable")
-  assert.equal(row({ KRIYA_COMMANDS: "on", KRIYA_WORK_MODES: "on" }, "commands").state, "on")
+  assert.equal(row({ KRIYA_COMMANDS: "on", KRIYA_WORK_MODES: "on" }, "commands").state, "unavailable")
+  assert.equal(row({ KRIYA_COMMANDS: "on", KRIYA_WORK_MODES: "on", KRIYA_LOOP: "on" }, "commands").state, "on")
 })
 
 test("HX5 /work <custom id> replies with the mode's label and lists Yours", async () => {

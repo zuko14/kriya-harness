@@ -239,7 +239,10 @@ test("HXT-SIL web-browse (real DSH): on, the tools are on the belt and in Auto o
   const { switchedRun } = await import("./fixtures/hx/silent.js")
   const toolsOf = (chats) => new Set(chats.flatMap((c) => (c.body.tools ?? []).map((x) => x.function?.name ?? x.name)))
   let n = 0
+  // Wave 5: smart lean shows web_browse_* only when the work names a site, page or URL, so the job says so
+  const job = "Open https://example.com/ and read the page"
   const on = await switchedRun("web-browse", {
+    job,
     chat: (body) => {
       if (!body.tools?.length) return { content: "Title" }
       n++
@@ -252,6 +255,6 @@ test("HXT-SIL web-browse (real DSH): on, the tools are on the belt and in Auto o
   assert.match(JSON.stringify(last.messages.filter((m) => m.role === "tool")), /didn't approve it/)
   assert.ok(!existsSync(PROFILE(on.home)), "no browser profile was made: nothing opened")
   assert.ok(on.engines.some((e) => e.engine === "web-browse") || on.skips.some((e) => e.engine === "web-browse"))
-  const off = await switchedRun("run-record", { chat: (b) => (b.tools?.length ? { content: "Done." } : { content: "T" }) })
+  const off = await switchedRun("run-record", { job, chat: (b) => (b.tools?.length ? { content: "Done." } : { content: "T" }) })
   assert.ok(!toolsOf(off.chats).has("web_browse_open"))
 })

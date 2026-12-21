@@ -23,6 +23,7 @@ const text = (v) => [{ type: "text", text: v.text ?? JSON.stringify(v) }]
 const DECLINED = "The person didn't approve it (in Auto, Read only or Full access mode Kriya can't ask, so it refuses: use Ask mode)."
 
 export const POLL_MS = 30_000
+export const MAX_FAILURES = 20
 export const POLL_LIMIT_MS = 20 * 60_000
 const FAILED = new Set(["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"])
 const DONE = new Set([...FAILED, "SUCCESS", "SKIPPED", "NEUTRAL"])
@@ -45,10 +46,13 @@ export function ciPoller({ checks, logs, onFail, onDone = () => {}, every = POLL
     } catch {
       // Unreachable for now: try again next time
     }
+    // Stopped while GitHub answered (the session ended): report nothing more, schedule nothing
+    if (stopped) return
     for (const c of list.filter((c) => FAILED.has(String(c.state).toUpperCase()) && !told.has(c.name))) {
       told.add(c.name)
       const id = /\/runs\/(\d+)/.exec(c.link ?? "")?.[1]
       const excerpt = id ? await logs(id).then((l) => l.text, () => "") : ""
+      if (stopped) return
       onFail({ name: String(c.name).slice(0, 120), link: c.link, excerpt: excerpt.slice(0, 4000) })
     }
     const finished = list.length > 0 && list.every((c) => DONE.has(String(c.state).toUpperCase()))
@@ -85,7 +89,9 @@ export function repoTools(host) {
   }
   // The files this session changed: against its first checkpoint (its builders' too), else nothing
   const sessionChanged = (root, exec, run) => async () => {
-    const tree = await sessionBase(root, String(exec.agent.id), host.started).catch(() => undefined)
+    // This session's own start (its header), not when the plugin loaded: another session's checkpoints never count
+    const since = exec.agent.session?.header?.createdAt
+    const tree = await sessionBase(root, String(exec.agent.id), Number.isFinite(since) ? since : host.started).catch(() => undefined)
     if (!tree) return []
     const changed = (await run("git", ["diff", "--name-only", "-z", tree], root)).stdout.split("\0").filter(Boolean)
     const untracked = (await run("git", ["ls-files", "--others", "--exclude-standard", "-z"], root)).stdout.split("\0").filter(Boolean)
@@ -151,6 +157,7 @@ export function repoTools(host) {
       output: { ...OBJECT, render: (_a, v) => [{ type: "text", text: `Pushed ${v.pushed}.` }] },
       async execute(_args, exec) {
         const { repo } = await repoOf(exec)
+        if (host.readOnly(exec)) throw new RepoError("Read only mode pushes nothing.")
         const plan = await repo.planPush()
         if (!(await host.approve(exec, `Push ${plan.branch} to origin with ${plan.commits.length} commit(s):\n${plan.commits.join("\n")}`))) throw new RepoError(DECLINED)
         return repo.push(plan.branch)
@@ -167,6 +174,7 @@ export function repoTools(host) {
       output: { ...OBJECT, render: (_a, v) => [{ type: "text", text: `Draft pull request: ${v.url}. Kriya is watching its checks.` }] },
       async execute(args, exec) {
         const { root, repo } = await repoOf(exec)
+        if (host.readOnly(exec)) throw new RepoError("Read only mode opens no pull request.")
         // W19: the body starts with the session's proof receipt, computed by code (D1); without records, a note saying so
         let receipt
         try {
@@ -205,13 +213,23 @@ export function apply(ctx) {
       return cwd
     },
     readOnly: (exec) => sandboxPolicy?.resolve({ session: exec.agent?.session })?.mode === "read-only",
-    approve: async (exec, reason) =>
-      (await ctx.get("approval").request({ agent: exec.agent, toolName: exec.name ?? "kriya_repo", callId: exec.callId, reason, signal: exec.signal })) === "allowed-once",
+    approve: async (exec, reason) => {
+      const approval = ctx.get("approval")
+      if (!approval) throw new RepoError("Repository changes need DSH's approvals, which aren't loaded here, so Kriya can't ask you.")
+      return (await approval.request({ agent: exec.agent, toolName: exec.name ?? "kriya_repo", callId: exec.callId, reason, signal: exec.signal })) === "allowed-once"
+    },
     ci(root, repo) {
+      // A new draft pull request starts its own list: an earlier one's failures aren't this one's
+      failures.delete(root)
       const poller = ciPoller({
         checks: () => repo.checks(),
         logs: (id) => repo.ciLogs({ run: id }),
-        onFail: (f) => failures.set(root, [...(failures.get(root) ?? []), f]),
+        onFail: (f) => {
+          const list = [...(failures.get(root) ?? []), f].slice(-MAX_FAILURES)
+          failures.delete(root)
+          failures.set(root, list)
+          if (failures.size > 50) failures.delete(failures.keys().next().value)
+        },
         onDone: () => pollers.delete(poller),
       })
       pollers.add(poller)

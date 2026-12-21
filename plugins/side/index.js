@@ -81,7 +81,7 @@ export function sideEngine(ctx, { env = process.env, home, now = Date.now } = {}
     if (!child) return stream
     return (async function* () {
       for await (const chunk of stream) {
-        if (chunk?.type === "usage") child.tokens += (chunk.usage?.inputTokens ?? 0) + (chunk.usage?.outputTokens ?? 0)
+        if (chunk?.type === "usage") child.tokens += (chunk.usage?.inputTokens ?? 0) + (chunk.usage?.cacheReadTokens ?? 0) + (chunk.usage?.cacheWriteTokens ?? 0) + (chunk.usage?.outputTokens ?? 0)
         yield chunk
       }
     })()
@@ -118,6 +118,7 @@ export function sideEngine(ctx, { env = process.env, home, now = Date.now } = {}
     const saved = sideSettings(home).model
     const model = saved && (await pickerModels(ctx.get("llm"), env)).some((m) => m.id === saved) ? saved : null
     appendSide(session, { kind: "question", text: storedAnswer(text), read, via }, home)
+    // Global names on purpose: restrict() takes global tool names only (an agent-scoped one throws, as in plugins/agents)
     const deny = sideDeny(ctx.tools.schemas().map((s) => s.name), read)
     pending.set(agent, { deny, read, session })
     // The side child's own signal: never the main turn's, so stopping one never stops the other

@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { dirname, extname, join } from "node:path"
 
 import { McpError, mcpSession, serverUrl, toolName } from "./mcp.js"
+import { signOut } from "./mcp-oauth.js"
 import { CLIENT_VERSION, kriyaHome } from "./paths.js"
 
 // Your MCP servers (Kriya-Tavi docs/kriya-harness/MCP_SERVERS.md): servers
@@ -122,12 +123,14 @@ export const keyStatus = (server, home = kriyaHome()) => {
   return keysOf(server).map((name) => ({ name, set: name in set, last4: name in set ? set[name].slice(-4) : null }))
 }
 
-/** A fingerprint of a server's keys (and OAuth tokens), so a changed key or sign-in restarts it; never the keys themselves. */
+/**
+ * A fingerprint of a server's keys (and whether it's signed in with OAuth), so a changed key, a sign-in or a
+ * sign-out restarts it; never the keys themselves. The rotating OAuth token is left out: a refresh must not
+ * restart a connected server.
+ */
 export const keysHash = (server, home = kriyaHome()) => {
   const mine = server.oauth ? readSecrets(home)[server.id] ?? {} : {}
-  const material = server.oauth
-    ? { ...secretsFor(server, home), ...(typeof mine.token === "string" && { token: mine.token }), ...(typeof mine.refresh === "string" && { refresh: mine.refresh }) }
-    : secretsFor(server, home)
+  const material = server.oauth ? { ...secretsFor(server, home), ...(typeof mine.token === "string" && { oauth: "signed-in" }) } : secretsFor(server, home)
   return createHash("sha256").update(JSON.stringify(material)).digest("hex").slice(0, 16)
 }
 
@@ -205,12 +208,13 @@ export function updateServer(id, change, home = kriyaHome()) {
 export function removeServer(id, home = kriyaHome()) {
   const list = readServers(home)
   if (!list.some((s) => s.id === id)) throw new ServersError("No such server.")
-  // Its keys go with it
+  // Its keys and its OAuth sign-in go with it
   const all = readSecrets(home)
   if (all[id]) {
     delete all[id]
     writeSecrets(all, home)
   }
+  signOut(id, home)
   return writeServers(list.filter((s) => s.id !== id), home)
 }
 
@@ -223,6 +227,16 @@ const PRIVATE_ENV = /^KRIYA_|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PR
 export const serverEnv = (env = process.env) => Object.fromEntries(Object.entries(env).filter(([k, v]) => typeof v === "string" && !PRIVATE_ENV.test(k)))
 
 const PROTOCOL = "2025-06-18"
+
+/**
+ * One argument for cmd.exe (Node's `shell: true` on Windows): quoted when it has a space or one of cmd's
+ * metacharacters (inside quotes they are plain text). `"`, `%`, `!` and line breaks can't be quoted safely: refused.
+ */
+export function cmdArg(arg) {
+  const a = String(arg)
+  if (/["%!\r\n]/.test(a)) throw new McpError(`This argument can't be passed safely to a Windows command: ${a.slice(0, 60)}`)
+  return /^[\w@+=:,./\\-]+$/.test(a) ? a : `"${a}"`
+}
 
 /**
  * A local server over stdio: newline-delimited JSON-RPC (MCP's stdio
@@ -242,20 +256,24 @@ export function stdioSession(server, { home = kriyaHome(), spawnImpl = spawn, op
   const send = (message) => child?.stdin?.writable && child.stdin.write(`${JSON.stringify(message)}\n`)
   const request = (method, params, ms, signal) =>
     new Promise((resolve, reject) => {
-      if (!child || child.exitCode !== null) return reject(new McpError("The server isn't running."))
+      if (!child || child.exitCode !== null || child.signalCode != null) return reject(new McpError("The server isn't running."))
+      if (signal?.aborted) return reject(new McpError("Cancelled."))
       const want = ++id
+      const onAbort = () => pending.get(want)?.reject(new McpError("Cancelled."))
       const timer = setTimeout(() => {
         pending.delete(want)
+        signal?.removeEventListener("abort", onAbort)
         reject(new McpError(`The server didn't answer ${method} within ${Math.round(ms / 1000)} s.`))
       }, ms)
       timer.unref?.()
       const done = (fn) => (value) => {
         clearTimeout(timer)
         pending.delete(want)
+        signal?.removeEventListener("abort", onAbort)
         fn(value)
       }
       pending.set(want, { resolve: done(resolve), reject: done(reject) })
-      signal?.addEventListener("abort", () => pending.get(want)?.reject(new McpError("Cancelled.")), { once: true })
+      signal?.addEventListener("abort", onAbort, { once: true })
       send({ jsonrpc: "2.0", id: want, method, params })
     })
   const onLine = (line) => {
@@ -281,7 +299,9 @@ export function stdioSession(server, { home = kriyaHome(), spawnImpl = spawn, op
       // Windows: npx and npm are .cmd scripts, which Node starts only through a shell
       const windowsScript = platform === "win32" && /^(npx|npm|pnpm|yarn)$/i.test(server.command)
       mkdirSync(home, { recursive: true, mode: 0o700 })
-      child = spawnImpl(windowsScript ? `${server.command}.cmd` : server.command, args, { stdio: ["pipe", "pipe", "pipe"], env: { ...serverEnv(env), ...secrets }, cwd: home, windowsHide: true, ...(windowsScript && { shell: true }) })
+      child = spawnImpl(windowsScript ? `${server.command}.cmd` : server.command, windowsScript ? args.map(cmdArg) : args, { stdio: ["pipe", "pipe", "pipe"], env: { ...serverEnv(env), ...secrets }, cwd: home, windowsHide: true, ...(windowsScript && { shell: true }) })
+      // A server that died mid-write: EPIPE on stdin would otherwise crash Kriya ("exit" reports it)
+      child.stdin?.on?.("error", () => {})
       child.stdout.setEncoding("utf8")
       child.stdout.on("data", (chunk) => {
         buffer += chunk
@@ -317,7 +337,7 @@ export function stdioSession(server, { home = kriyaHome(), spawnImpl = spawn, op
     // Harness 3.0 HX15: resources and prompts
     rpc: (method, params, signal) => request(method, params, callMs, signal),
     get running() {
-      return Boolean(child && child.exitCode === null && !child.killed)
+      return Boolean(child && child.exitCode === null && child.signalCode == null && !child.killed)
     },
     close() {
       fail("The server was stopped.")
@@ -352,7 +372,7 @@ export function oauthSession(server, { home = kriyaHome(), fetchImpl = fetch } =
   const connect = async (force = false) => {
     if (inner && !force) return inner
     const { freshToken } = await import("./mcp-oauth.js")
-    const token = await freshToken(server.id, { home, fetchImpl })
+    const token = await freshToken(server.id, { home, fetchImpl, force })
     if (!token) throw Object.assign(new McpError(`${server.name} needs you to sign in: kriya mcp login ${server.id}.`), { needsKey: true })
     inner = mcpSession(server.url, { bearer: token, fetchImpl })
     await inner.open()

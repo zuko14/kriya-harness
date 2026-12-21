@@ -8,12 +8,12 @@
 // `local` model's requests there, without the Kriya device token.
 
 import { spawn } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { isIP } from "node:net"
 import { delimiter, dirname, join } from "node:path"
 
-import { kriyaHome } from "./paths.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 
 /** The model id DSH and the loop use for the local worker; never a Kriya tier */
 export const LOCAL_WORKER = "local"
@@ -223,8 +223,7 @@ export function chooseLocal(name, home = kriyaHome()) {
   if (typeof name !== "string" || !MODEL_ID.test(name)) throw new Error("That isn't a model name.")
   const path = choiceFile(home)
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  writeFileSync(`${path}.saving`, `${JSON.stringify({ name })}\n`, { mode: 0o600 })
-  renameSync(`${path}.saving`, path)
+  writeAtomic(path, `${JSON.stringify({ name })}\n`)
 }
 
 /**
@@ -251,7 +250,7 @@ export async function findLocalModel({ url, name, fetchImpl = fetch, timeoutMs =
     const where = `${candidate.name} at ${candidate.url}`
     const picked = pickLocal(listed.models, name, where)
     if ("error" in picked) return picked
-    if (!listed.ollama) return { url: candidate.url, model: picked.model.name, server: candidate.name, tools: picked.model.tools, others: listed.models.filter((x) => x !== picked.model && x.tools !== false).slice(0, MAX_OTHERS).map((x) => ({ model: x.name, base: x.name, context: null, tools: x.tools })), warning: `Set ${picked.model.name}'s context length to 32768 in ${candidate.name === "LM Studio" ? "LM Studio" : "your server"} (it often serves 4,096 tokens), or Kriya Harness's instructions won't fit.` }
+    if (!listed.ollama) return { url: candidate.url, model: picked.model.name, server: candidate.name, tools: picked.model.tools, ...(picked.model.vision === true && { vision: true }), others: listed.models.filter((x) => x !== picked.model && x.tools !== false).slice(0, MAX_OTHERS).map((x) => ({ model: x.name, base: x.name, context: null, tools: x.tools, ...(x.vision === true && { vision: true }) })), warning: `Set ${picked.model.name}'s context length to 32768 in ${candidate.name === "LM Studio" ? "LM Studio" : "your server"} (it often serves 4,096 tokens), or Kriya Harness's instructions won't fit.` }
     // Ollama: a window the harness fits in, and the server's own name for it
     const server = candidate.url.includes(":11434") ? "Ollama" : candidate.name
     const sized = await ensureContext(candidate.url, picked.model, listed.models, { fetchImpl })
@@ -259,9 +258,9 @@ export async function findLocalModel({ url, name, fetchImpl = fetch, timeoutMs =
     const others = []
     for (const m of listed.models.filter((x) => x !== picked.model && !x.name.endsWith(VARIANT) && x.tools !== false && !(x.trained && x.trained < MIN_CONTEXT)).slice(0, MAX_OTHERS)) {
       const o = await ensureContext(candidate.url, m, listed.models, { fetchImpl })
-      if (!o.warning) others.push({ model: o.name, base: m.name, context: o.context, tools: m.tools })
+      if (!o.warning) others.push({ model: o.name, base: m.name, context: o.context, tools: m.tools, ...(m.vision === true && { vision: true }) })
     }
-    return { url: candidate.url, model: sized.name, base: picked.model.name, server, tools: picked.model.tools, ...(sized.context && { context: sized.context }), ...(sized.created && { created: true }), ...(sized.warning && { warning: sized.warning }), others }
+    return { url: candidate.url, model: sized.name, base: picked.model.name, server, tools: picked.model.tools, ...(picked.model.vision === true && { vision: true }), ...(sized.context && { context: sized.context }), ...(sized.created && { created: true }), ...(sized.warning && { warning: sized.warning }), others }
   }
   return { error: url ? `Nothing answered at ${url}.` : "No local model server is running (Ollama on port 11434 or LM Studio on 1234)." }
 }
@@ -288,14 +287,15 @@ export function localModelArgs(args, env = process.env) {
  * orchestra is on (the local model only builds), and a server answered.
  * @returns {Promise<{ local?: { url: string, model: string, server: string }, note?: string }>}
  */
-export async function localWorker(env, { offered, orchestra, alone = false }, find = findLocalModel, start = startOllama) {
+export async function localWorker(env, { offered, orchestra, alone = false }, find = findLocalModel, start = startOllama, lmStudioUp = serverUp) {
   const asked = env.KRIYA_LOCAL_MODEL
   if (!asked || asked === "off") return {}
   if (!offered) return { note: "local models aren't turned on for your Kriya account yet (the owner's harness.localModels); using Kriya's models." }
   // Standalone, the local model may run the whole session by itself
   if (!orchestra && !alone) return { note: "a local model builds the orchestra's worker steps, and the orchestra is off; using Kriya's models." }
   // Looking on this computer (not at an address the person gave): Ollama installed but not running is started
-  const started = asked === "on" || asked === "auto" ? await start() : { started: false }
+  // LM Studio already answering: it is used, and Ollama isn't started for nothing
+  const started = (asked === "on" || asked === "auto") && !(await lmStudioUp(KNOWN_SERVERS[1].url)) ? await start() : { started: false }
   const found = await find({ url: asked === "on" || asked === "auto" ? undefined : asked, name: env.KRIYA_LOCAL_MODEL_NAME || undefined })
   // Found on its own (nothing asked): quiet when nothing is there
   if ("error" in found) return asked === "auto" && /No local model server is running/.test(found.error) ? {} : { note: `${found.error} ${alone ? "Using your own models only." : "Using Kriya's models."}` }
@@ -307,9 +307,18 @@ export async function localWorker(env, { offered, orchestra, alone = false }, fi
   }
 }
 
-/** The other local models as picker entries: ids local-2…, "Local · <model>", their windows. */
+/** Whether a local server answers GET <url>/models (fast; a closed port fails at once) */
+export async function serverUp(url, { fetchImpl = fetch, timeoutMs = PROBE_MS } = {}) {
+  try {
+    return (await fetchImpl(`${url}/models`, { signal: AbortSignal.timeout(timeoutMs), redirect: "error" })).ok
+  } catch {
+    return false
+  }
+}
+
+/** The other local models as picker entries: ids local-2…, "Local · <model>", their windows; `vision` when Ollama says so. */
 export const localPicks = (local) =>
-  (local?.others ?? []).slice(0, MAX_OTHERS).map((o, i) => ({ id: `local-${i + 2}`, name: `Local · ${o.base}`.slice(0, 80), contextWindow: o.context ?? DEFAULT_CONTEXT }))
+  (local?.others ?? []).slice(0, MAX_OTHERS).map((o, i) => ({ id: `local-${i + 2}`, name: `Local · ${o.base}`.slice(0, 80), contextWindow: o.context ?? DEFAULT_CONTEXT, ...(o.vision === true && { vision: true }) }))
 
 /** The relay's routes for them: each id to the same local server, under the model's real (sized) name; no key. */
 export const localRoutes = (local) =>

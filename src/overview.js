@@ -53,7 +53,10 @@ export function meterFigures(values = {}) {
   const p = values.contextPressure ?? {}
   const u = values.tokenUsage ?? {}
   const context = { window: num(p.contextWindow), used: num(p.pressureTokens) ?? num(p.projectedTokens) ?? num(p.surfaceTokens) }
-  const usage = { input: num(u.uncachedInputTokens), output: num(u.outputTokens), cacheRead: num(u.cacheReadTokens) }
+  // "In" is the whole prompt the model saw: uncached input plus cache reads and writes (as src/context-meter.js)
+  const parts = [num(u.uncachedInputTokens), num(u.cacheReadTokens), num(u.cacheWriteTokens)]
+  const input = parts.every((v) => v === undefined) ? undefined : parts.reduce((a, v) => a + (v ?? 0), 0)
+  const usage = { input, output: num(u.outputTokens), cacheRead: num(u.cacheReadTokens) }
   return {
     context: context.used === undefined ? null : context,
     usage: Object.values(usage).every((v) => v === undefined) ? null : usage,

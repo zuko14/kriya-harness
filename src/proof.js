@@ -27,9 +27,10 @@ export function stepsProof(progress, env = process.env) {
   const named = modelNames(env)
   const head = env.KRIYA_ORCHESTRA_HEAD
   const who = (tier) => ({
-    level: head && env.KRIYA_ORCHESTRA === "on" ? (tier === head ? "head" : "worker") : "single",
+    // Cascade's third level is the coder, not a worker; every local pick (local, local-2…12) runs on this computer
+    level: head && env.KRIYA_ORCHESTRA === "on" ? (tier === head ? "head" : env.KRIYA_ORCHESTRA_CODER && tier === env.KRIYA_ORCHESTRA_CODER ? "coder" : "worker") : "single",
     name: String(named[tier] ?? `Kriya ${tier}`).slice(0, 80),
-    ...(tier === "local" && { local: true }),
+    ...(/^local(?:-\d+)?$/.test(String(tier)) && { local: true }),
   })
   const steps = plan.steps.map((step, i) => {
     const label = stepLabel(plan, i + 1)

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import {
   basename,
-  dirname, extname, join, normalize, relative, resolve, sep } from "node:path"
+  dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path"
 
 // Code reconnaissance (KRIYA_RECON=on, `--recon`): look before reading. The
 // outline lists a file's symbols with their line numbers; impact lists the
@@ -47,7 +47,9 @@ export class ReconError extends Error {}
 /** A path the agent gave, inside the session's folder */
 export function insideFolder(cwd, path) {
   const file = resolve(cwd, String(path ?? ""))
-  if (file !== cwd && !file.startsWith(cwd + sep)) throw new ReconError("That path is outside this session's folder.")
+  // relative(), not `cwd + sep`: a session folder of `/` or `C:\` has its separator already
+  const rel = relative(resolve(cwd), file)
+  if (/^\.\.(?:[\\/]|$)/.test(rel) || isAbsolute(rel)) throw new ReconError("That path is outside this session's folder.")
   return file
 }
 
@@ -85,7 +87,13 @@ function sourceFiles(root) {
   } catch {
     const out = []
     const walk = (dir) => {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      let entries
+      try {
+        entries = readdirSync(dir, { withFileTypes: true })
+      } catch {
+        return // An unreadable folder: the rest of the project is still scanned
+      }
+      for (const entry of entries) {
         if (out.length >= MAX_FILES || entry.name.startsWith(".") || SKIP.has(entry.name)) continue
         const path = join(dir, entry.name)
         if (entry.isDirectory()) walk(path)
@@ -162,12 +170,17 @@ export function importers(root, target, graph = importGraph(root)) {
   return [...(graph.importedBy.get(normalize(target)) ?? [])]
 }
 
-const TEST = /(^|\/)(tests?|__tests__|spec|specs)\/|\.(test|spec)\.[^/]+$|(^|\/)test_[^/]+\.py$|_test\.py$/
+const TEST_PATH = /(^|\/)(tests?|__tests__|spec|specs)\/|\.(test|spec)\.[^/]+$|(^|\/)test_[^/]+\.py$|_test\.(py|go)$/
+// Windows paths (`tests\a.js`) as git's `/` ones; `_test.go` as caseName() names it
+const TEST = { test: (rel) => TEST_PATH.test(String(rel).replaceAll("\\", "/")) }
 
 /** Test files a change touches: changed ones and the ones importing a changed file */
 export function affectedTests(root, changed) {
   const tests = new Set(changed.filter((rel) => TEST.test(rel) && existsSync(join(root, rel))))
-  for (const rel of changed.filter((f) => FAMILY[extname(f)] && !TEST.test(f)).slice(0, 20)) for (const by of importers(root, rel)) if (TEST.test(by)) tests.add(by)
+  const sources = changed.filter((f) => FAMILY[extname(f)] && !TEST.test(f)).slice(0, 20)
+  // One graph for all of them (it reads every source file)
+  const graph = sources.length ? importGraph(root) : undefined
+  for (const rel of sources) for (const by of importers(root, rel, graph)) if (TEST.test(by)) tests.add(by)
   return [...tests].sort()
 }
 

@@ -144,7 +144,7 @@ export function removeAutomation(id, home = kriyaHome()) {
 /** The child's command line: Read only or Ask, never Auto or Full access; Standalone stays Standalone */
 export const automationArgs = (def, env = process.env) => {
   if (!MODES.includes(def.mode)) throw new AutomationError("Automations run only in Read only or Ask.")
-  return [join(PACKAGE_ROOT, "bin", "kriya.js"), "run", ...(env.KRIYA_STANDALONE === "on" ? ["--standalone"] : []), "--mode", def.mode, def.prompt]
+  return [join(PACKAGE_ROOT, "bin", "kriya.js"), "run", ...(env.KRIYA_STANDALONE === "on" ? ["--standalone"] : []), "--mode", def.mode, "--", def.prompt]
 }
 
 /** One child run in `cwd`, stopped at the budget; never throws */
@@ -273,6 +273,8 @@ export async function applyEntry(id, { home = kriyaHome() } = {}) {
     const who = named ? [] : ["-c", "user.name=Kriya automation", "-c", "user.email=automation@kriya.invalid"]
     await git(tree, [...who, "commit", "-q", "--no-verify", "-m", `Kriya automation: ${entry.name} (${entry.occurrence})`])
   } catch (error) {
+    // The worktree first: git refuses to delete a branch a worktree still has checked out
+    await removeWorktrees(entry.project, [tree])
     await git(entry.project, ["branch", "-D", branch]).catch(() => undefined)
     throw new AutomationError(`Couldn't apply ${id}: ${error.message}`)
   } finally {

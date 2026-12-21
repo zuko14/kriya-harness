@@ -54,7 +54,9 @@ window.__ModuleLoader__.load({
     // `after` the plan is a chain, as it runs.
     function layers(steps) {
       const row = new Map()
-      const needs = (s, i) => (s.after?.length ? s.after : i === 0 ? [] : s.after ? [] : [steps[i - 1].n])
+      // An `after` naming a step that isn't in the plan is skipped (no edge into nothing)
+      const known = new Set(steps.map((s) => s.n))
+      const needs = (s, i) => (s.after?.length ? s.after.filter((d) => known.has(d)) : i === 0 ? [] : s.after ? [] : [steps[i - 1].n])
       steps.forEach((s, i) => row.set(s.n, Math.max(-1, ...needs(s, i).map((d) => row.get(d) ?? -1)) + 1))
       const rows = []
       for (const s of steps) (rows[row.get(s.n)] ??= []).push(s)
@@ -64,7 +66,7 @@ window.__ModuleLoader__.load({
         list.forEach((s, i) => at.set(s.n, { x: i * (width + GAP), y: r * ROW, width }))
       })
       const edges = steps.flatMap((s, i) => needs(s, i).map((d) => ({ from: d, to: s.n })))
-      return { at, edges, height: rows.length * ROW - (ROW - CARD_H) }
+      return { at, edges, height: Math.max(CARD_H, rows.length * ROW - (ROW - CARD_H)) }
     }
 
     const STATE = {
@@ -120,23 +122,39 @@ window.__ModuleLoader__.load({
       const visible = tab?.visible !== false
       const [plan, setPlan] = useState(undefined)
       const [error, setError] = useState(null)
-      const load = useCallback(async () => {
-        if (!sessionId) return
-        try {
-          const response = await fetch(`${API}?session=${encodeURIComponent(sessionId)}`, { credentials: "same-origin" })
-          const body = await response.json().catch(() => ({}))
-          if (!response.ok) throw new Error(body.error || `Kriya answered ${response.status}.`)
-          setError(null)
-          setPlan(body.plan)
-        } catch (e) {
-          setError(e.message)
-        }
+      // Another session: nothing of the last one's stays on screen
+      useEffect(() => {
+        setPlan(undefined)
+        setError(null)
       }, [sessionId])
+      const load = useCallback(
+        async (signal) => {
+          if (!sessionId) return
+          try {
+            const response = await fetch(`${API}?session=${encodeURIComponent(sessionId)}`, { credentials: "same-origin", signal })
+            const body = await response.json().catch(() => ({}))
+            // An answer for a session the person already left is dropped
+            if (signal?.aborted) return
+            if (!response.ok) throw new Error(body.error || `Kriya answered ${response.status}.`)
+            setError(null)
+            setPlan(body.plan)
+          } catch (e) {
+            if (!signal?.aborted) setError(e.message)
+          }
+        },
+        [sessionId]
+      )
       useEffect(() => {
         if (!visible) return
-        load()
-        const timer = setInterval(load, REFRESH_MS)
-        return () => clearInterval(timer)
+        const stale = new AbortController()
+        // A hidden browser tab doesn't poll
+        const tick = () => (typeof document !== "undefined" && document.hidden ? undefined : load(stale.signal))
+        tick()
+        const timer = setInterval(tick, REFRESH_MS)
+        return () => {
+          clearInterval(timer)
+          stale.abort()
+        }
       }, [visible, load])
       if (!sessionId) return h("div", { className: "kh-gr-note" }, "Start or open a session to see its graph.")
       if (error && plan === undefined) return h("div", { className: "kh-gr-error", role: "alert" }, error)

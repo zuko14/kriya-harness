@@ -88,13 +88,37 @@ const REVERSE = /\b(reverse[- ]engineer\w*|decompil\w*|disassembl\w*|deobfuscat\
 /** Whether a request is reverse-engineering work (plugins/rea) */
 export const isReverseEngineering = (request) => REVERSE.test(String(request ?? ""))
 
+const esc = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+// 3.1.x Wave 5 (only with modes3): a word's own forms, never any word start ("auth" matched "author", "form"
+// "format", "diff" "different", "spec" "specific"). Words whose wanted forms aren't endings are spelled out
+const WORD_FORMS = Object.freeze({
+  auth: "auth(?:s|n|z|entication|enticat(?:e|es|ed|ing)|ori[sz]ation|ori[sz](?:e|es|ed|ing))?",
+  form: "forms?",
+  token: "(?<!design )tokens?",
+  vulnerab: "vulnerab(?:le|ility|ilities)",
+  screen: "screen(?:s|shots?)?",
+})
+/** The regex source for one intent word with modes3: short words and phrases whole (a phrase may take an "s"), a word with its endings */
+export function wordForms(w) {
+  if (WORD_FORMS[w]) return WORD_FORMS[w]
+  if (w.length <= 3 || /[^a-z]/.test(w)) return w.length <= 3 ? esc(w) : `${esc(w)}s?`
+  // "commit" → "committed", "split" → "splitting"
+  const double = /[^aeiouy]$/.test(w) ? `${w.at(-1)}?` : ""
+  const own = `${w}(?:s|es|d|ly|${double}(?:ed|ing|ers?|ations?|ions?|ments?|ures?))?`
+  // "migrate" → "migrating", "migration"; "simplify" → "simplified"
+  return /[ey]$/.test(w) ? `(?:${own}|${w.slice(0, -1)}(?:ing|ed|ers?|ations?|ions?|ures?|ied|ies))` : own
+}
+const tunedWord = new Map()
+const wordRe = (w) => tunedWord.get(w) ?? tunedWord.set(w, new RegExp(`(?<![a-z])${wordForms(w)}(?![a-z])`)).get(w)
+
 /** The request's intents, strongest first (at most two), by whole-word or phrase matches */
-export function classify(request) {
+export function classify(request, tuned = process.env.KRIYA_MODES3 === "on") {
   const text = ` ${String(request ?? "").toLowerCase().replace(/\s+/g, " ")} `
   return INTENTS.map((intent) => ({
     intent,
-    // Short words whole (so "pr" isn't "print"); longer ones as word starts ("fail" in "failing")
-    score: intent.words.filter((w) => new RegExp(`[^a-z]${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}${w.length <= 3 ? "(?![a-z])" : ""}`).test(text)).length,
+    // Short words whole (so "pr" isn't "print"); longer ones as word starts ("fail" in "failing"); with modes3, a word's own forms
+    score: intent.words.filter((w) => (tuned ? wordRe(w) : new RegExp(`[^a-z]${esc(w)}${w.length <= 3 ? "(?![a-z])" : ""}`)).test(text)).length,
   }))
     .filter((r) => r.score > 0)
     .sort((a, b) => b.score - a.score || INTENTS.indexOf(a.intent) - INTENTS.indexOf(b.intent))
@@ -116,7 +140,9 @@ export function pickSkills(request, skills, intents = classify(request), mode) {
   // skills the catalog has; off, the picks are as before (HXT-REG-02)
   const listed = new Set(invocable.map((s) => s.name))
   const forMode = process.env.KRIYA_MODES3 !== "on" ? [] : (MODE_SKILLS[mode] ?? []).filter((n) => listed.has(n))
-  const usable = invocable.filter((s) => gateOpen(s.name, said))
+  // 3.1.x Wave 5 (modes3): a phrase that names a gated skill's work ("looks off") opens its gate too
+  const tuned = process.env.KRIYA_MODES3 === "on"
+  const usable = invocable.filter((s) => gateOpen(s.name, said, tuned) || (tuned && (SKILL_PHRASES[s.name] ?? []).some((w) => phrase(w).test(said))))
   // The intents' own words join the query, so "it crashes" finds debugging skills
   const query = [request, ...intents.map((i) => i.label)].join(" ")
   // A skill whose own name the request says ("security", "review", "git") is offered first: the most deliberate signal
@@ -183,8 +209,12 @@ const GATES = (() => {
   }
 })()
 
+// With modes3 (3.1.x Wave 5): whole keywords, an optional plural ("ui" was found in "build" and "suite", "form" in "format")
+const keywordRe = (k) => new RegExp(`(?<![a-z0-9])${esc(k)}(?:s|es)?(?![a-z0-9])`, "i")
+
 /** Whether a skill may be offered for this (lower-cased) request */
-export const gateOpen = (name, said) => !GATES.has(name) || GATES.get(name).some((k) => said.includes(k))
+export const gateOpen = (name, said, tuned = process.env.KRIYA_MODES3 === "on") =>
+  !GATES.has(name) || GATES.get(name).some((k) => (tuned ? keywordRe(k).test(said) : said.includes(k)))
 
 // A skill is named (and maybe inlined) only when it shares at least two distinct words with the request
 // (owner, 2026-12-05, the Context tab: "what does package.json define?" inlined a video-editing skill on

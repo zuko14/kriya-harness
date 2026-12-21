@@ -188,7 +188,10 @@ test("apply registers the tool and the route; a missing seam fails loudly", () =
 test("HXT-SIL github-write (real DSH): on with repo tools, gh_pr_write is on the belt and in Auto it is refused before any gh run; off, absent", { timeout: 300_000 }, async () => {
   const toolsOf = (chats) => new Set(chats.flatMap((c) => (c.body.tools ?? []).map((x) => x.function?.name ?? x.name)))
   let n = 0
+  // Wave 5: smart lean shows gh_pr_write only when the work names GitHub or a PR, so the job says so
+  const job = "Post a comment on PR 7 on GitHub"
   const on = await switchedRun("github-write", {
+    job,
     env: { KRIYA_REPO_TOOLS: "on" },
     chat: (body) => {
       if (!body.tools?.length) return { content: "Title" }
@@ -202,6 +205,6 @@ test("HXT-SIL github-write (real DSH): on with repo tools, gh_pr_write is on the
   assert.match(JSON.stringify(last.messages.filter((m) => m.role === "tool")), /didn't approve it|Auto, Read only or Full access/)
   assert.ok(on.events.some((e) => e.kind === "github-write" && e.status === "declined" && !JSON.stringify(e).includes(comment.body)), JSON.stringify(on.events.filter((e) => e.kind === "github-write")))
   assert.ok(on.engines.some((e) => e.engine === "github-write"))
-  const off = await switchedRun("run-record", { chat: (b) => (b.tools?.length ? { content: "Done." } : { content: "T" }), env: { KRIYA_REPO_TOOLS: "on" } })
+  const off = await switchedRun("run-record", { job, chat: (b) => (b.tools?.length ? { content: "Done." } : { content: "T" }), env: { KRIYA_REPO_TOOLS: "on" } })
   assert.ok(!toolsOf(off.chats).has("gh_pr_write"))
 })

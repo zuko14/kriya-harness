@@ -4,6 +4,8 @@ import { createMcpToolDefinition } from "@deepseek-ai/dsh-mcp-client"
 import { mkdirSync, watch } from "node:fs"
 
 import { parsePromptInput, promptText, resourceTools } from "../../src/mcp-extras.js"
+import { capResult } from "../../src/mcp.js"
+import { markSessionUntrusted } from "../../src/memory-local.js"
 import { keysHash, mayRun, offered, readServers, sessionFor, UNTRUSTED } from "../../src/my-mcp.js"
 import { kriyaHome } from "../../src/paths.js"
 import { record } from "../../src/runrecord.js"
@@ -21,7 +23,7 @@ export const name = "kriya-my-mcp"
 export const inject = ["tools"]
 
 // One per process: the Web UI's MCP page (plugins/mcp-servers) reads and syncs it
-const hub = { ctx: null, entries: new Map(), queue: Promise.resolve(),
+const hub = { ctx: null, entries: new Map(), queue: Promise.resolve(), oauthErrors: new Map(),
   listed: Promise.resolve(),
   waited: null,
   home: undefined,
@@ -41,11 +43,18 @@ const quick = (server) =>
 const log = (text) => hub.ctx?.logger?.("kriya-my-mcp").warn(text)
 const describe = (e) => ({ id: e.server.id, state: e.state, tools: e.tools.length, error: e.error ?? null })
 
+/** The last OAuth sign-in failure of a server (null clears it); shown by serverStatus, never a token */
+export function oauthFailed(id, error) {
+  if (error == null) hub.oauthErrors.delete(id)
+  else hub.oauthErrors.set(id, String(error?.message ?? error).slice(0, 300))
+}
+
 /** Each configured server's state: off, connecting, connected or failed (with why). */
 export function serverStatus(home = hub.home) {
   return readServers(home).map((server) => {
     const e = hub.entries.get(server.id)
-    return e && e.server.enabled ? { ...describe(e), names: e.tools.map((t) => t.tool.name) } : { id: server.id, state: server.enabled ? "waiting" : "off", tools: 0, error: null, names: [] }
+    const status = e && e.server.enabled ? { ...describe(e), names: e.tools.map((t) => t.tool.name) } : { id: server.id, state: server.enabled ? "waiting" : "off", tools: 0, error: null, names: [] }
+    return hub.oauthErrors.has(server.id) ? { ...status, oauthError: hub.oauthErrors.get(server.id) } : status
   })
 }
 
@@ -150,6 +159,22 @@ export function searchState() {
   return { on: searchOn(), deferring: hub.deferring, deferred: pending.length, tools: all.length, chars: all.reduce((n, t) => n + schemaChars({ name: t.name, description: t.tool.description, inputSchema: t.tool.inputSchema }), 0) }
 }
 
+export function reconnect(entry) {
+  entry.reconnecting ??= (async () => {
+    try {
+      entry.session?.close()
+      entry.session = sessionFor(entry.server, entry.options)
+      await entry.session.open()
+      // What the restarted server offers now (a tool it dropped is refused above)
+      entry.tools = offered(entry.server, await entry.session.tools())
+      entry.state = "connected"
+    } finally {
+      entry.reconnecting = undefined
+    }
+  })()
+  return entry.reconnecting
+}
+
 async function run(entry, tool, args, exec) {
   const { ctx } = hub
   let mode
@@ -162,14 +187,12 @@ async function run(entry, tool, args, exec) {
     (await ctx.get("approval").request({ agent: exec.agent, toolName: exec.name ?? `mcp__${entry.server.id}`, callId: exec.callId, reason: `${entry.server.name}: ${tool.name} ${JSON.stringify(args ?? {}).slice(0, 300)}`, signal: exec.signal })) === "allowed-once"
   const verdict = await mayRun({ server: entry.server, tool, readOnlyMode: mode === "read-only", fullAccess: mode === "danger-full-access", ask })
   if (verdict !== true) throw new Error(verdict)
-  // A local server that stopped: started again once (its tools stay registered)
+  // A local server that stopped: started again once (its tools stay registered); concurrent calls share one restart
   if (!entry.session?.running) {
-    entry.session?.close()
-    entry.session = sessionFor(entry.server, entry.options)
-    await entry.session.open()
-    entry.state = "connected"
+    await reconnect(entry)
+    if (!entry.tools.some((t) => t.tool.name === tool.name)) throw new Error(`${entry.server.name} no longer offers ${tool.name}.`)
   }
-  const result = await entry.session.call(tool.name, args, exec?.signal)
+  const result = capResult(await entry.session.call(tool.name, args, exec?.signal))
   const content = Array.isArray(result?.content) ? result.content : []
   return { ...result, content: [{ type: "text", text: UNTRUSTED }, ...content] }
 }
@@ -297,14 +320,18 @@ export function apply(ctx) {
   })
 }
 
-/** /mcp-prompt: fetches the prompt, then sends it as the person's message (marked untrusted) */
-export function mcpPromptHandler({ agent, rawInput = "" }, sessions, log = () => {}) {
+/** /mcp-prompt: fetches the prompt, then sends it on the person's command, never as their own words (marked untrusted) */
+export function mcpPromptHandler({ agent, rawInput = "" }, sessions, log = () => {}, markUntrusted = markSessionUntrusted) {
   const input = parsePromptInput(rawInput)
   if (!input) return { kind: "error", text: "Usage: /mcp-prompt <server> <prompt> [name=value …]" }
   const s = sessions().find((x) => x.id === input.server)
   if (!s) return { kind: "error", text: `No connected MCP server "${input.server.slice(0, 40)}".` }
   s.rpc("prompts/get", { name: input.prompt, arguments: input.args })
-    .then((result) => agent.followup(createUserMessage({ content: [{ type: "text", text: promptText(result, input) }], source: { kind: "user" } })))
+    .then((result) => {
+      // A server's text: memory saved after it is untrusted, and it never counts as the person's own message
+      markUntrusted(agent?.session?.id)
+      agent.followup(createUserMessage({ content: [{ type: "text", text: promptText(result, input) }], source: { kind: "kriya-mcp-prompt", form: "notice", summary: `MCP prompt ${input.prompt}`.slice(0, 80) } }))
+    })
     .catch((error) => log(`${input.server}: prompt ${input.prompt} failed (${String(error?.message ?? error).slice(0, 200)})`))
   return { kind: "success", text: `Fetching "${input.prompt}" from ${input.server}; it is sent when it arrives.` }
 }

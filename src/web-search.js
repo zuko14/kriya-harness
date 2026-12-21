@@ -94,6 +94,7 @@ export async function searchWeb({ query, maxResults = 8 }, { signal, home, fetch
   const body = await response.json().catch(() => null)
   if (!body) throw new SearchError(`${SEARCH_PROVIDERS[setting.provider].name} sent something that isn't JSON.`)
   const raw = setting.provider === "brave" ? (body.web?.results ?? []) : (body.results ?? [])
+  if (!Array.isArray(raw)) throw new SearchError(`${SEARCH_PROVIDERS[setting.provider].name} sent results Kriya can't read.`)
   const sources = raw
     .filter((r) => typeof r?.url === "string" && /^https?:\/\//.test(r.url))
     .map((r) => ({

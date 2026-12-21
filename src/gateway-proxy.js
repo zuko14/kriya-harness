@@ -223,10 +223,10 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
       if (path !== BASE_PATH && !path.startsWith(`${BASE_PATH}/`)) return error(404, "Not a Kriya Harness route.")
       const modelCall = Boolean(governor) && req.method === "POST" && path.endsWith("/chat/completions")
       /** Waits for the governor's slot (released when the answer closes); fails open, recorded as governor:bypassed */
-      const admit = async (server) => {
+      const admit = async (server, ownPaid = false) => {
         if (!modelCall) return true
         try {
-          const release = await governor.acquire({ role, local: server })
+          const release = await governor.acquire({ role, local: server, ownPaid })
           if (res.destroyed) release()
           else res.on("close", release)
         } catch (e) {
@@ -269,6 +269,14 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
           try {
             payload = local ? withThinking(routed.body) : routed.body
             answer = await send(payload)
+            // A local server that refuses reasoning_effort "none" (LM Studio, vLLM; Ollama takes it): once more without it
+            if (local && (answer.status === 400 || answer.status === 422) && payload.includes('"reasoning_effort":"none"')) {
+              const value = JSON.parse(payload.toString("utf8"))
+              delete value.reasoning_effort
+              await answer.body?.cancel().catch(() => {})
+              payload = Buffer.from(JSON.stringify(value))
+              answer = await send(payload)
+            }
             // A provider that refuses stream_options: once more without it (a refused request generated nothing)
             if ((answer.status === 400 || answer.status === 422) && payload.includes('"stream_options"')) {
               const value = JSON.parse(payload.toString("utf8"))
@@ -284,10 +292,16 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
             for (let tries = 0; !local && (answer.status === 402 || answer.status === 429) && tries < IN_FLIGHT_TRIES; tries++) {
               const status = answer.status
               const text = await answer.text().catch(() => "")
-              const type = answer.headers.get("content-type") ?? "application/json"
               const after = Number(answer.headers.get("retry-after"))
-              answer = new Response(text, { status, headers: { "content-type": type } })
+              // The provider's own headers kept (retry-after, x-ratelimit-*, request ids); only the body's framing is new
+              const kept = new Headers(answer.headers)
+              kept.delete("content-length")
+              kept.delete("content-encoding")
+              if (!kept.has("content-type")) kept.set("content-type", "application/json")
+              answer = new Response(text, { status, headers: kept })
               if (status === 402 && !/in_flight_budget_exhausted/.test(text)) break
+              // Each refusal that is asked again still tells the governor (it backs off on 429s)
+              if (modelCall && status === 429) governor.observe(status)
               const wait = Math.min(Number.isFinite(after) && after > 0 ? after * 1000 : retryMs * 2 ** tries, IN_FLIGHT_MAX_WAIT_MS)
               log(`relay: ${route.provider} ${status === 429 ? "is rate-limiting this key" : "is still settling this key's other requests"}; asking again in ${Math.round(wait / 1000)} s`)
               await sleep(wait, undefined, { signal: upstream.signal })
@@ -306,12 +320,14 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
           res.writeHead(answer.status, out)
           if (!answer.body) return res.end()
           // Counts only, from the answer's own usage figures: never its text
-          // A small local model's tool calls, repaired before DSH reads them (src/local-stream.js)
-          const repaired = local && answer.ok && /event-stream/i.test(answer.headers.get("content-type") ?? "") && payload.includes('"tools"') ? answer.body.pipeThrough(repairingStream()) : answer.body
+          // A small local model's tool calls, repaired before DSH reads them (src/local-stream.js); an own model's only
+          // when its arguments don't parse (passthrough: a valid stream is forwarded byte for byte)
+          const repaired = answer.ok && /event-stream/i.test(answer.headers.get("content-type") ?? "") && payload.includes('"tools"') ? answer.body.pipeThrough(repairingStream({ passthrough: !local })) : answer.body
           const counted = answer.ok ? repaired.pipeThrough(counting((u) => onUsage({ provider: route.provider, model: route.model, requests: 1, inputTokens: u?.inputTokens ?? 0, outputTokens: u?.outputTokens ?? 0, ...(u?.reportedCostMicroUsd !== undefined && { reportedCostMicroUsd: u.reportedCostMicroUsd }) }))) : answer.body
           return await pipeline(Readable.fromWeb(counted), res)
         }
-        if (!(await admit(local ? routed.route.url : null))) return
+        // The daily cap's pause is for the person's own paid keys only (a routed model that isn't local)
+        if (!(await admit(local ? routed.route.url : null, !local))) return
         return await (local ? localTurns.run(answerRouted) : answerRouted())
       }
       // A 400 is shown and not retried (DSH retries 5xx), so the person reads what to do at once
@@ -366,7 +382,7 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
         log(`the host firewall blocked ${req.method} ${path}${encoded ? " (encoded)" : ""}${block.requestId ? ` (request ID ${block.requestId})` : ""}; sending it once more`)
         // It never reached Kriya, so sending it again repeats nothing
         if (encodable && !encoded && (await recheck())) encoded = true
-        else await new Promise((done) => setTimeout(done, retryMs))
+        else await sleep(retryMs, undefined, { signal: upstream.signal })
         answer = await send(encoded)
         block = await blockOf(answer)
         if (block) {
@@ -383,7 +399,9 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
       if (modelCall) governor.observe(answer.status)
       res.writeHead(answer.status, out)
       if (!answer.body) return res.end()
-      await pipeline(Readable.fromWeb(answer.body), res)
+      // Kriya's models: broken tool-call arguments repaired, a valid stream forwarded byte for byte (passthrough)
+      const toolStream = answer.ok && req.method === "POST" && path.endsWith("/chat/completions") && /event-stream/i.test(answer.headers.get("content-type") ?? "") && Boolean(plain?.includes('"tools"'))
+      await pipeline(Readable.fromWeb(toolStream ? answer.body.pipeThrough(repairingStream({ passthrough: true })) : answer.body), res)
     } catch (e) {
       // DSH hung up: before an answer it's an abort, during one the stream closes early
       if (e?.name === "AbortError" || e?.code === "ERR_STREAM_PREMATURE_CLOSE") return

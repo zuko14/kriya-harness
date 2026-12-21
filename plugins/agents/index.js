@@ -119,10 +119,15 @@ export function agentsEngine(ctx, { env = process.env, home = kriyaHome(), runPr
     const record_ = { id: randomUUID().slice(0, 8), name: def.name, task: String(task).slice(0, 300), by, tools, model: resolveModel(def.model, env) ?? "inherit", state: "queued", started: now() }
     const tree = treeOf(session)
     tree.runs = [...(tree.runs ?? []), record_].slice(-30)
-    const log = (kind, fields) => env.KRIYA_RUN_RECORD === "on" && record(cwd, session, kind, fields)
+    const log = (kind, fields) => env.KRIYA_RUN_RECORD === "on" && record(cwd, session, kind, fields, { home })
     log("agent", { agent: def.name, by, tools: tools.length, write: !parallelSafe(tools) })
     // A path-limited or worktree agent runs like a Swarm part; anything else in this process
-    if (def.isolation === "worktree" || (def.paths?.length && !parallelSafe(tools))) return worktreeRun({ def, prompt, cwd, files, record_ })
+    if (def.isolation === "worktree" || (def.paths?.length && !parallelSafe(tools)))
+      return worktreeRun({ def, prompt, cwd, files, record_ }).catch((error) => {
+        // Refused before it started (no paths, no git): the panel shows it failed, not queued forever
+        if (record_.state === "queued") Object.assign(record_, { state: "failed", error: String(error?.message ?? error).slice(0, 200), ended: now() })
+        throw error
+      })
     const release = await locks.acquire(parent, !parallelSafe(tools))
     record_.state = "running"
     const subagents = ctx.get("subagents")
@@ -270,6 +275,7 @@ export function agentsRoute(engine) {
       } catch {
         return reply({ error: "Not JSON." }, 400)
       }
+      if (!body || typeof body !== "object" || Array.isArray(body)) return reply({ error: "Send a JSON object." }, 400)
       if (body.action === "stop") return reply({ stopped: engine.stop(session, String(body.id ?? "")) })
       const mention = parseMention(body.text)
       if (!mention) return reply({ error: "Name an agent first, e.g. @explore where is billing tested?" }, 400)

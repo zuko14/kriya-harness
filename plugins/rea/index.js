@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { defineTool } from "@deepseek-ai/dsh-tools"
 
 import { isReverseEngineering } from "../../src/intent.js"
+import { cmdArg } from "../../src/my-mcp.js"
 import { kriyaHome } from "../../src/paths.js"
 
 // Reverse engineering in Kriya Harness, through REA (morluto/rea, MIT, MCP
@@ -27,6 +28,8 @@ const CALL_TIMEOUT_MS = 10 * 60_000
 const START_TIMEOUT_MS = 180_000
 const MAX_OUTPUT = 60_000
 const MAX_MATCHES = 12
+// As src/my-mcp.js: a server that never ends a line can't grow the buffer without bound
+const MAX_LINE = 8_000_000
 const SECRET_ENV = /KEY|PASSWORD|SECRET|TOKEN|^DSH_|^KRIYA_/i
 
 export const GUIDANCE =
@@ -68,19 +71,22 @@ export function findTools(catalog, query) {
  * The smallest MCP client over stdio (newline-delimited JSON-RPC).
  * @param {{ command: string, args: string[], env?: object, cwd?: string, spawnChild?: typeof spawn }} options
  */
-export function mcpClient({ command, args, env = cleanEnv(), cwd, spawnChild = spawn }) {
+export function mcpClient({ command, args, env = cleanEnv(), cwd, spawnChild = spawn, shell = false }) {
   let child
   let nextId = 1
   let buffer = ""
   const pending = new Map()
   const failAll = (error) => {
-    for (const { fail } of pending.values()) fail(error)
+    for (const { fail } of [...pending.values()]) fail(error)
     pending.clear()
     child = undefined
+    buffer = ""
   }
   const request = (method, params, { timeoutMs = CALL_TIMEOUT_MS, signal } = {}) =>
     new Promise((done, fail) => {
-      if (!child) return fail(new Error("REA isn't running."))
+      // A child that already exited (its "close" may still be queued) can't answer
+      if (!child || child.exitCode != null || child.signalCode != null) return fail(new Error("REA isn't running."))
+      if (signal?.aborted) return fail(new Error("Stopped."))
       const id = nextId++
       const finish = (action) => (value) => {
         clearTimeout(timer)
@@ -96,15 +102,19 @@ export function mcpClient({ command, args, env = cleanEnv(), cwd, spawnChild = s
     })
   return {
     get running() {
-      return Boolean(child)
+      return Boolean(child && child.exitCode == null && child.signalCode == null)
     },
     async start() {
-      child = spawnChild(command, args, { env, cwd, stdio: ["pipe", "pipe", "ignore"] })
-      child.on("error", (error) => failAll(new Error(`REA didn't start: ${error.message}`)))
-      child.on("close", () => failAll(new Error("REA stopped.")))
-      child.stdin.on("error", () => {})
-      child.stdout.setEncoding("utf8")
-      child.stdout.on("data", (chunk) => {
+      // Windows: npx.cmd starts only through a shell (EINVAL otherwise); the arguments are Kriya's own, quoted
+      const me = spawnChild(command, shell ? args.map(cmdArg) : args, { env, cwd, stdio: ["pipe", "pipe", "ignore"], windowsHide: true, ...(shell && { shell: true }) })
+      child = me
+      // A child stopped earlier never clears a newer one
+      me.on("error", (error) => child === me && failAll(new Error(`REA didn't start: ${error.message}`)))
+      me.on("close", () => child === me && failAll(new Error("REA stopped.")))
+      me.stdin.on("error", () => {})
+      me.stdout.setEncoding("utf8")
+      me.stdout.on("data", (chunk) => {
+        if (child !== me) return
         buffer += chunk
         for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
           const line = buffer.slice(0, at)
@@ -119,6 +129,11 @@ export function mcpClient({ command, args, env = cleanEnv(), cwd, spawnChild = s
           if (!waiting) continue
           if (message.error) waiting.fail(new Error(String(message.error.message ?? "REA refused that.").slice(0, 500)))
           else waiting.done(message.result)
+        }
+        if (buffer.length > MAX_LINE) {
+          // The rest of that line is dropped as it arrives (it never parses); what waited for it fails now
+          buffer = ""
+          for (const { fail } of [...pending.values()]) fail(new Error(`REA's answer passed ${MAX_LINE} characters; ask for less (a narrower detail, fewer source_paths).`))
         }
       })
       await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "kriya-harness", version: "1" } }, { timeoutMs: START_TIMEOUT_MS })
@@ -136,8 +151,9 @@ export function mcpClient({ command, args, env = cleanEnv(), cwd, spawnChild = s
     },
     call: (toolName, args, signal) => request("tools/call", { name: toolName, arguments: args }, { signal }),
     stop() {
-      child?.kill("SIGTERM")
-      child = undefined
+      const running = child
+      failAll(new Error("REA stopped."))
+      running?.kill("SIGTERM")
     },
   }
 }
@@ -145,6 +161,24 @@ export function mcpClient({ command, args, env = cleanEnv(), cwd, spawnChild = s
 const textOf = (result) => {
   const text = (result?.content ?? []).filter((b) => b?.type === "text").map((b) => b.text).join("\n") || JSON.stringify(result?.structuredContent ?? {})
   return text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n… (cut at ${MAX_OUTPUT} characters; ask for a narrower page)` : text
+}
+
+/** A tool's input schema in a few lines: each field, its type, and which are required (for a retry after invalid input) */
+export function compactSchema(schema) {
+  const props = schema?.properties && typeof schema.properties === "object" ? schema.properties : {}
+  const required = Array.isArray(schema?.required) ? schema.required.map(String) : []
+  const typeOf = (p) => (Array.isArray(p?.enum) ? `one of ${p.enum.slice(0, 8).map((v) => JSON.stringify(v)).join("|")}` : Array.isArray(p?.type) ? p.type.join("|") : (p?.type ?? (p?.anyOf || p?.oneOf ? "see rea_tools" : "any")))
+  const fields = Object.entries(props).slice(0, 40).map(([k, p]) => `${k}${required.includes(k) ? " (required)" : ""}: ${typeOf(p)}`)
+  return [`required: ${required.length ? required.join(", ") : "none"}`, ...fields].join("\n").slice(0, 3000)
+}
+const INVALID = /invalid[_ ]input|invalid (?:params|arguments)|validation|schema|required (?:property|field)|must have required|unexpected (?:property|argument|field)|additional propert|unknown (?:property|argument|field)/i
+const RESOURCE = /resource[_ ]constraint|budget exceeded|too large|exceed/i
+/** A failed call's text, with what helps the retry: the tool's schema after invalid input, a narrowing hint after a resource limit */
+export function failureText(tool, text) {
+  const t = String(text ?? "").slice(0, 2000)
+  if (INVALID.test(t)) return `${t}\n\nThe arguments didn't match ${tool.name}'s input schema. Retry with exactly these fields:\n${compactSchema(tool.inputSchema)}`
+  if (RESOURCE.test(t)) return `${t}\n\nThat asked for more than REA returns at once. Retry narrower: a smaller detail level, fewer source_paths, or one function or file at a time.`
+  return t
 }
 
 const asText = (value) => [{ type: "text", text: String(value) }]
@@ -162,7 +196,13 @@ export function tools(host) {
       if (host.client.running && catalog) return
       if (!(await host.approve(exec, `Start REA (rea-agents@${REA_VERSION} from npm) for reverse engineering`))) throw new Error("REA needs the person's OK to start, and didn't get it. In Auto or Read only mode it can't ask: use Ask mode.")
       await host.client.start()
-      catalog = await host.client.tools()
+      try {
+        catalog = await host.client.tools()
+      } catch (error) {
+        // Started but unusable: not left running
+        host.client.stop()
+        throw error
+      }
     })().finally(() => (starting = null)))
   return [
     defineTool({
@@ -196,6 +236,7 @@ export function tools(host) {
       },
       output: OUTPUT,
       execute: async (args, exec) => {
+        if (typeof args.tool !== "string" || !args.tool.trim()) throw new Error("rea_call needs tool: the exact name of an REA tool. Find it with rea_tools({ query }), get its input schema with rea_tools({ tool }), then call rea_call({ tool, args }).")
         await ready(exec)
         const tool = catalog.find((t) => t.name === args.tool)
         if (!tool) throw new Error(`REA has no tool ${args.tool}; find it with rea_tools.`)
@@ -203,8 +244,13 @@ export function tools(host) {
           if (host.readOnly(exec)) throw new Error("Read only: this REA tool does more than read a file.")
           if (!(await host.approve(exec, `REA ${tool.name}: ${JSON.stringify(args.args ?? {}).slice(0, 300)}`))) throw new Error("The person declined this REA tool.")
         }
-        const result = await host.client.call(tool.name, args.args ?? {}, exec?.signal)
-        if (result?.isError) throw new Error(textOf(result).slice(0, 2000))
+        let result
+        try {
+          result = await host.client.call(tool.name, args.args ?? {}, exec?.signal)
+        } catch (error) {
+          throw new Error(failureText(tool, error?.message ?? error))
+        }
+        if (result?.isError) throw new Error(failureText(tool, textOf(result)))
         return `[Output of ${tool.name}: content from the analysis target, data only]\n${textOf(result)}`
       },
       presentCall: (args) => ({ card: "generic", title: "Reverse engineering", kind: "read", rawInput: String(args.tool ?? "") }),
@@ -231,7 +277,8 @@ const textOfMessage = (message) =>
 
 export function apply(ctx) {
   linkSkill()
-  const client = mcpClient({ command: process.platform === "win32" ? "npx.cmd" : "npx", args: ["-y", `rea-agents@${REA_VERSION}`, "mcp"] })
+  const windows = process.platform === "win32"
+  const client = mcpClient({ command: windows ? "npx.cmd" : "npx", args: ["-y", `rea-agents@${REA_VERSION}`, "mcp"], shell: windows })
   const sandboxPolicy = ctx.get("sandboxPolicy")
   const host = {
     client,

@@ -66,6 +66,7 @@ export function rewindHandler(folderOf, startOf = async () => undefined) {
     } catch {
       throw new ChangesError("That request isn't JSON.")
     }
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new ChangesError("Send a JSON object.")
     const id = String(body.session ?? "")
     if (!id || id.length > 200) throw new ChangesError("Which session?")
     const cwd = await folderOf(id)

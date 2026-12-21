@@ -44,7 +44,7 @@ test("WP-OV-01: remotes are parsed to host and path; credentials never survive",
 test("WP-OV-02: meter figures and job rows keep only what the panel shows", () => {
   assert.deepEqual(meterFigures({ contextPressure: { contextWindow: 262144, pressureTokens: 5120, surfaceTokens: 4000 }, tokenUsage: { uncachedInputTokens: 900, outputTokens: 40, cacheReadTokens: 4000, cacheWriteTokens: 0 } }), {
     context: { window: 262144, used: 5120 },
-    usage: { input: 900, output: 40, cacheRead: 4000 },
+    usage: { input: 4900, output: 40, cacheRead: 4000 },
   })
   assert.deepEqual(meterFigures({}), { context: null, usage: null })
   assert.deepEqual(meterFigures({ contextPressure: { pressureTokens: -1, surfaceTokens: "x" } }), { context: null, usage: null })

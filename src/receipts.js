@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 import { stepLabel } from "./loop.js"
 import { canonical } from "./mcp.js"
-import { CLIENT_VERSION, kriyaHome } from "./paths.js"
+import { CLIENT_VERSION, kriyaHome, writeAtomic } from "./paths.js"
 import { redact } from "../plugins/repo/repo.js"
 import { readState } from "./release.js"
 import { progressFiles, readProgress, verdict } from "./verify.js"
@@ -128,8 +128,7 @@ export function makeReceipt(root, sessionId) {
   const files = receiptFiles(receipt.project, sessionId)
   mkdirSync(dirname(files.json), { recursive: true })
   for (const [file, text] of [[files.json, `${JSON.stringify(receipt, null, 2)}\n`], [files.md, `${markdown}\n`]]) {
-    writeFileSync(`${file}.tmp`, text, { mode: 0o600 })
-    renameSync(`${file}.tmp`, file)
+    writeAtomic(file, text)
   }
   return { receipt, markdown, files }
 }

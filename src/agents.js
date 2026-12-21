@@ -157,7 +157,7 @@ export function agentPrompt(def, task, files = []) {
 
 /** Whether `file` (project-relative) matches one of `globs` (`**` any depth, `*` within a segment) */
 export function pathAllowed(file, globs) {
-  const rel = String(file ?? "").replace(/^\.\//, "")
+  const rel = String(file ?? "").replaceAll("\\", "/").replace(/^\.\//, "")
   const regex = (g) => g.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\//g, "\u0001").replace(/\*\*/g, "\u0002").replace(/\*/g, "[^/]*").replace(/\u0001/g, "(?:.*/)?").replace(/\u0002/g, ".*")
   return globs.some((g) => new RegExp(`^${regex(g)}$`).test(rel))
 }
@@ -208,8 +208,10 @@ export function agentLocks() {
 /** `kriya agents import --from <dir>`: each Claude Code definition, what it becomes and what was dropped */
 export function planAgentImport(from, to, { offered = [] } = {}) {
   return mdFiles(from).map((file) => {
-    const text = readFileSync(join(from, file), "utf8")
+    let text = ""
     try {
+      // An unreadable file (permissions, a folder named .md) is that file's problem, not the whole import's
+      text = readFileSync(join(from, file), "utf8")
       const def = parseAgent(text, { file, offered })
       const problem = BUILTINS[def.name] ? `"${def.name}" is a built-in agent` : undefined
       return { name: def.name, from: join(from, file), to: join(to, `${def.name}.md`), text, def, dropped: def.dropped, problem, exists: existsSync(join(to, `${def.name}.md`)) }

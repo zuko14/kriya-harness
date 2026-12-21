@@ -94,7 +94,8 @@ export function handler(host) {
     const checks = await run("gh", ["pr", "checks", "--json", "name,state,link"], cwd)
     let list = []
     try {
-      list = checks.stdout.trim() ? JSON.parse(checks.stdout) : []
+      const parsed = checks.stdout.trim() ? JSON.parse(checks.stdout) : []
+      list = Array.isArray(parsed) ? parsed : []
     } catch {
       list = []
     }
@@ -198,7 +199,7 @@ export function handler(host) {
         case "git.init": {
           if (tooBroad(cwd)) throw new CockpitError("Kriya doesn't make a repository of your home folder or a drive.")
           const r = await run("git", ["init", "-b", "main"], cwd)
-          if (r.code !== 0) throw new CockpitError(`git init failed: ${(r.stderr || r.stdout).trim().split("\n")[0]}`)
+          if (r.code !== 0) throw new CockpitError(`git init failed: ${(r.stderr || r.stdout).trim().split(/\r?\n/)[0]}`)
           return { done: "git.init" }
         }
         case "github.create": {

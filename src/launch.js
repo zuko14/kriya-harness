@@ -235,6 +235,9 @@ export function launchEnv(device, base = process.env, mode = DEFAULT_MODE, tier 
   delete env.KRIYA_OWN_MODEL_IDS
   delete env.KRIYA_KEY_HASHES
   delete env.KRIYA_EFFORT_MODELS
+  // The governor's relay only from this launcher (re-added below for its own governor, or a governed child), never inherited
+  delete env.KRIYA_GOVERNOR_RELAY
+  delete env.KRIYA_GOVERNOR_URL
   // Standalone Mode only from the launcher, never the shell (plugins read it: src/api.js deviceFromEnv)
   delete env.KRIYA_STANDALONE
   delete env.KRIYA_STANDALONE_REASON
@@ -313,6 +316,14 @@ export function launchEnv(device, base = process.env, mode = DEFAULT_MODE, tier 
       }
   }
   }
+  // Models that declared vision (Ollama's capability, an own model's `vision: true`) take images; Orchestration
+  // and Cascade follow their head (the patch checks KRIYA_ORCHESTRA_HEAD against this list). Never from the shell
+  const sees = [
+    ...(localOn && local.vision === true ? [LOCAL_WORKER, ...(env.KRIYA_LOCAL_LEAD_PICK ? [env.KRIYA_LOCAL_LEAD_PICK] : [])] : []),
+    ...(localOn ? localPicks(local).filter((p) => p.vision).map((p) => p.id) : []),
+    ...ownModels.filter((m) => m.vision === true).map((m) => m.id),
+  ]
+  if (sees.length) env.KRIYA_MODEL_IMAGES = [...env.KRIYA_MODEL_IMAGES.split(",").filter(Boolean), ...sees].join(",")
   // Effort (src/effort.js): the picker ids that offer effort levels, OpenRouter models (it takes one effort
   // field for every model it serves) and the Orchestration and Cascade choices they lead
   if (base.KRIYA_EFFORT === "on") {
@@ -629,7 +640,8 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
   // Standalone: a stand-in token (DSH's route needs one; the relay never sends it anywhere)
   const childEnv0 = launchEnv(relay ? { ...(standalone ? { token: STANDALONE_TOKEN } : device), url: relay.url } : device, process.env, mode, orchestra ? orchestra.head : tiers.start, tiers.allowed, tiers.names, tiers.limits, tiers.images, orchestra, Boolean(relay), local ?? null, own, standalone && { reason: tiers.reason, keep, keepName }, tiers.prices)
   // The relay children use for the governor (src/swarm.js runChild adds the role path); only with the governor
-  const childEnv = governor && relay ? { ...childEnv0, KRIYA_GOVERNOR_RELAY: relay.url } : childEnv0
+  // A governed `kriya run` keeps its parent's address (plugins/features records the child)
+  const childEnv = governor && relay ? { ...childEnv0, KRIYA_GOVERNOR_RELAY: relay.url } : parentRelay ? { ...childEnv0, KRIYA_GOVERNOR_URL: parentRelay } : childEnv0
   if (childEnv.KRIYA_LOCAL_LEAD_PICK)
     say(
       `${childEnv.KRIYA_LOCAL_LEAD_NAME}: the session and its builders run on this computer; the frontier model only refines plans and diagnoses stuck steps, at most ${headCallCap()} calls a session.${childEnv.KRIYA_START_TIER === LOCAL_LEAD_ALIAS ? " Sessions start on it." : " Pick it in the model list."}`,
@@ -662,6 +674,9 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
     for (const signal of ["SIGTERM", "SIGHUP"]) process.on(signal, () => child.kill(signal))
     child.on("error", (error) => {
       relay?.close()
+      // As on close: no state writes or governor left running after a child that never started
+      if (stateTimer) clearInterval(stateTimer)
+      governor?.close()
       fail(error)
     })
     // close, not exit: stderr may still hold the last lines when DSH exits

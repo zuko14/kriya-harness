@@ -123,6 +123,7 @@ window.__ModuleLoader__.load({
           h("span", { className: "kh-mp-state", "data-state": st.state, role: "status" }, (STATE[st.state] ?? STATE.off)(st))
         ),
         st.error && st.state !== "needs-key" && h("p", { className: "kh-mp-err" }, st.error),
+        st.oauthError && h("p", { className: "kh-mp-err", role: "alert" }, `Sign-in failed: ${st.oauthError}`),
         // HX15: OAuth state (never a token); signing in opens your browser on this computer
         s.oauth &&
           h(

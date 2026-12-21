@@ -377,7 +377,8 @@ async function strictBefore(cwd, plan, work, run, defensive, seen = {}) {
       continue
     }
     // A type error in a file this work never touched is older than it
-    if (rung.names && !rung.names.some((rel) => result.output.includes(rel))) continue
+    // Windows checkers print `src\a.ts`; the changed paths are git's `src/a.ts`
+    if (rung.names && !rung.names.some((rel) => result.output.replaceAll("\\", "/").includes(rel))) continue
     return { ...result, command: rung.command, level: rung.level, ...(rung.kind && { kind: rung.kind }) }
   }
   return undefined
@@ -737,7 +738,8 @@ export function latestSession(cwd, sessionId) {
   if (sessionId) return sessionId
   const root = confirmedCheck(cwd)?.root ?? projectRoot(cwd)
   const dir = dirname(progressFiles(root, "x").json)
-  const names = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".json")) : []
+  // milestones.json is the project's milestone ledger, not a session
+  const names = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".json") && f !== "milestones.json") : []
   // The parent's record, not a builder's: a plan first, then the newest
   const rows = names.map((f) => ({ id: f.slice(0, -5), at: statSync(join(dir, f)).mtimeMs, plan: Boolean(readProgress(root, f.slice(0, -5)).plan) }))
   return rows.sort((a, b) => Number(b.plan) - Number(a.plan) || b.at - a.at)[0]?.id

@@ -55,9 +55,9 @@ export const LEAN_GUIDANCE = `Work lean: every step resends the whole conversati
 // the step (a builder, plugins/loop toolsToHide) needs it. Recomputed on each new message, so a later
 // "now check the page in the browser" brings the browser tools back. Hidden, never removed.
 export const HEAVY_FAMILIES = Object.freeze([
-  // The agent's browser and the person's browser-driving MCP servers (Playwright: ~20K characters of schemas)
+  // The agent's browser, Kriya's web browser (3.1, Wave 5) and the person's browser-driving MCP servers (Playwright: ~20K characters of schemas)
   [
-    /^browser_|^mcp__[\w-]*(playwright|browser|chrome|puppeteer)[\w-]*__/i,
+    /^(?:browser_|web_browse_)|^mcp__[\w-]*(playwright|browser|chrome|puppeteer)[\w-]*__/i,
     /\b(browser|page|pages|ui|ux|css|layout|frontend|front-end|screen\w*|visual\w*|html|render\w*|click|form|button|website|web ?app|site|app|apps|localhost|https?:\/\/|e2e|playwright|responsive|dark mode|light mode|style\w*|design\w*|component\w*|react|next\.?js|vue|svelte|tailwind|figma|scrape|navigate|login page|preview)\b/i,
   ],
   // Reverse engineering (plugins/rea): only for work on a shipped artifact
@@ -71,6 +71,8 @@ export const HEAVY_FAMILIES = Object.freeze([
     /^supabase_|^(deploy|provider|render(?!_widget$)|vercel)(_|$)/,
     /\b(supabase|database|db|migrat\w*|sql|postgres\w*|schema|rls|seed|deploy\w*|release|render|vercel|production|staging|hosting|provider|edge function)\b/i,
   ],
+  // Posting to GitHub (3.1 github-write, Wave 5): only when the work names GitHub, a PR, a review, a branch, a push or a merge
+  [/^gh_pr_write$/, /\b(github|gh|prs?|pull requests?|review\w*|branch\w*|push\w*|merg\w*)\b/i],
 ])
 
 /** The tools a lead whose latest message is `text` doesn't need: heavy families its words don't call for */

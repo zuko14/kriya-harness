@@ -3,6 +3,7 @@ import { readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 
 import { kriyaHome } from "../../src/paths.js"
+import { safeRealpath } from "../../src/skill-switches.js"
 
 // Own models (Kriya-Tavi docs/kriya-harness/OWN_MODELS.md): the person's API
 // keys never reach a model. DSH's sandbox limits writes, not reads, so a tool
@@ -31,20 +32,29 @@ const sha = (text) => createHash("sha256").update(text).digest("hex")
 export function redactKeys(text, hashes) {
   if (!hashes.size || typeof text !== "string" || !text) return text
   const scanned = text.length > MAX_SCAN ? text.slice(0, MAX_SCAN) : text
+  const known = (s) => s.length >= 8 && hashes.has(sha(s))
   const out = scanned.replace(WORD, (word) => {
     if (hashes.has(sha(word))) return REDACTED
-    // A key in quotes, brackets or after `=`/`:` (KEY=sk-…, "sk-…",)
-    const parts = word.split(/[=:]/)
+    // A key in quotes or brackets ("sk-…", or one holding `=`/`:` itself, as base64 padding does)
+    const whole = word.replace(STRIP, "")
+    if (known(whole)) return word.replace(whole, REDACTED)
+    // After a `=`/`:` (KEY=abc==, "key":"id:secret"): every tail from each delimiter, longest first
+    for (let i = 0; i < word.length; i++) {
+      if (word[i] !== "=" && word[i] !== ":") continue
+      const tail = word.slice(i + 1)
+      const bare = tail.replace(STRIP, "")
+      if (known(bare)) return `${word.slice(0, i + 1)}${tail.replace(bare, REDACTED)}`
+    }
+    // Between delimiters (KEY=sk-…:x); each delimiter kept as it was
+    const parts = word.split(/([=:])/)
     let changed = false
-    const fixed = parts.map((p) => {
-      const bare = p.replace(STRIP, "")
-      if (bare.length >= 8 && hashes.has(sha(bare))) {
-        changed = true
-        return p.replace(bare, REDACTED)
-      }
-      return p
+    const fixed = parts.map((p, i) => {
+      const bare = i % 2 ? "" : p.replace(STRIP, "")
+      if (!known(bare)) return p
+      changed = true
+      return p.replace(bare, REDACTED)
     })
-    return changed ? fixed.join(word.match(/[=:]/)?.[0] ?? "") : word
+    return changed ? fixed.join("") : word
   })
   return text.length > MAX_SCAN ? `${out}${text.slice(MAX_SCAN)}` : out
 }
@@ -78,10 +88,15 @@ export const SECRET_FILES = Object.freeze([KEY_FILE, "mcp-secrets.json", "web-se
 // The sign-in file's name is common in projects: refused only with Kriya's home in the call
 export const DEVICE_FILE = "device.json"
 
+// macOS and Windows file systems ignore case (OWN-MODELS.JSON is the same file); their 8.3 and linked paths too
+const foldsCase = (platform) => platform === "darwin" || platform === "win32"
+const homesOf = (home, fold) => [...new Set([home, safeRealpath(home)])].map((h) => fold(JSON.stringify(h).slice(1, -1)))
+
 /** A tool call that names one of Kriya's secret files: refused */
-export function fileGuard(exec, home = kriyaHome()) {
-  const args = JSON.stringify(exec?.arguments ?? "")
-  const named = SECRET_FILES.some((f) => args.includes(f)) || (args.includes(DEVICE_FILE) && (args.includes(".kriya") || args.includes(JSON.stringify(home).slice(1, -1))))
+export function fileGuard(exec, home = kriyaHome(), platform = process.platform) {
+  const fold = foldsCase(platform) ? (s) => s.toLowerCase() : (s) => s
+  const args = fold(JSON.stringify(exec?.arguments ?? ""))
+  const named = SECRET_FILES.some((f) => args.includes(fold(f))) || (args.includes(fold(DEVICE_FILE)) && (args.includes(".kriya") || homesOf(home, fold).some((h) => args.includes(h))))
   return named ? "Kriya keeps your API keys and sign-in out of the agent's reach: no tool reads or changes that file." : undefined
 }
 
@@ -91,12 +106,14 @@ export function fileGuard(exec, home = kriyaHome()) {
 // Harness 3.1 (add-only): the isolated web browser's profile (cookies of the sites the person approved)
 export const PROTECTED_DIRS = Object.freeze(["memory", "trust", "side", "web-browse"])
 const STORE = new RegExp(`\\.kriya(?:\\\\|/)+(?:${PROTECTED_DIRS.join("|")})(?![\\w.-])`)
+const STORE_ANY_CASE = new RegExp(STORE.source, "i")
 
 /** A tool call that names one of Kriya's stores under ~/.kriya: refused */
-export function storeGuard(exec, home = kriyaHome()) {
-  const args = JSON.stringify(exec?.arguments ?? "")
-  const at = JSON.stringify(home).slice(1, -1)
-  const named = STORE.test(args) || PROTECTED_DIRS.some((d) => args.includes(`${at}/${d}`) || args.includes(`${at}\\\\${d}`))
+export function storeGuard(exec, home = kriyaHome(), platform = process.platform) {
+  const fold = foldsCase(platform) ? (s) => s.toLowerCase() : (s) => s
+  const raw = JSON.stringify(exec?.arguments ?? "")
+  const args = fold(raw)
+  const named = (foldsCase(platform) ? STORE_ANY_CASE : STORE).test(raw) || homesOf(home, fold).some((at) => PROTECTED_DIRS.some((d) => args.includes(`${at}/${d}`) || args.includes(`${at}\\\\${d}`)))
   return named ? "Kriya keeps its memory, hook trust, side answers and web browser profile out of the agent's reach: no tool reads or changes them." : undefined
 }
 

@@ -82,7 +82,7 @@ export function selectCartridge(step, cartridges, { prefer, tuned = process.env.
   // Two shared words at least, as for skills: one word alone ("rendering", "helper") picked the wrong role
   // A title in the security vocabulary (xss, csrf, injection, auth…) is a security step
   const security = cartridges.find((c) => c.cartridge.role === "security")
-  if (security && classify(step.title).some((i) => i.id === "security")) return security
+  if (security && classify(step.title, tuned).some((i) => i.id === "security")) return security
   // The words people write for each discipline, in the title: most distinct hits wins, ties in ROLE_WORDS order
   const said = String(step.title ?? "").toLowerCase()
   const hits = Object.entries(tuned ? ROLE_WORDS_3 : ROLE_WORDS)

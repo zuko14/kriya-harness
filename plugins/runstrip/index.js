@@ -69,7 +69,11 @@ export function spendTracker({ account }) {
   return {
     get(sessionId, plan, live) {
       let t = tasks.get(sessionId)
-      if (!t || t.plan !== plan) tasks.set(sessionId, (t = { plan, since: live.startedAt, builder: undefined }))
+      if (!t || t.plan !== plan) t = { plan, since: live.startedAt, builder: undefined }
+      // Least recently used first out past 200 sessions
+      tasks.delete(sessionId)
+      tasks.set(sessionId, t)
+      if (tasks.size > 200) tasks.delete(tasks.keys().next().value)
       if (t.builder !== live.startedAt) {
         t.builder = live.startedAt
         account().then(
@@ -111,7 +115,14 @@ export function ledgers(home = kriyaHome()) {
   for (const key of keys) {
     const folder = join(dir, key)
     if (!existsSync(join(folder, "milestones.json"))) continue
-    const record = readdirSync(folder).find((f) => f.endsWith(".json") && f !== "milestones.json")
+    let record
+    try {
+      record = readdirSync(folder).find((f) => f.endsWith(".json") && f !== "milestones.json")
+    } catch {
+      continue
+    }
+    // Only milestones.json in the folder: no run record to name its project
+    if (!record) continue
     let root
     try {
       root = JSON.parse(readFileSync(join(folder, record), "utf8")).root

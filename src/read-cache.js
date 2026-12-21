@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto"
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+
+import { writeAtomic } from "./paths.js"
 
 // The shared read cache (Harness 3.0 HX8 hook, AGENTS §5; used by HX11's context engine): what a
 // tool derived from a file (an outline, a summary), keyed by the sha256 of the file's bytes and a
@@ -35,8 +37,7 @@ export function remember(dir, bytes, kind, value) {
   try {
     const path = slot(dir, fileKey(bytes), kind)
     mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 })
-    writeFileSync(`${path}.tmp`, value, { mode: 0o600 })
-    renameSync(`${path}.tmp`, path)
+    writeAtomic(path, value)
     return true
   } catch {
     return false

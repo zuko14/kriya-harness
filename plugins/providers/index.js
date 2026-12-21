@@ -149,7 +149,8 @@ export function apply(ctx) {
   const host = {
     cwd: (exec) => ctx.workingDirectory.ensure(exec.agent, exec.signal),
     readOnly: (exec) => sandboxPolicy?.resolve({ session: exec.agent?.session })?.mode === "read-only",
-    approve: async (exec, reason) => (await ctx.get("approval").request({ agent: exec.agent, toolName: exec.name ?? "kriya_providers", callId: exec.callId, reason, signal: exec.signal })) === "allowed-once",
+    // No approval service: refused (fail closed), never a crash or an unasked run
+    approve: async (exec, reason) => (await ctx.get("approval")?.request({ agent: exec.agent, toolName: exec.name ?? "kriya_providers", callId: exec.callId, reason, signal: exec.signal })) === "allowed-once",
   }
   for (const tool of providerTools(host)) ctx.tools.register(tool)
 }

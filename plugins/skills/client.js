@@ -81,6 +81,7 @@ window.__ModuleLoader__.load({
 .kh-sk-btn:disabled { opacity: 0.5; cursor: default; }
 .kh-sk-btn.primary { background: var(--dsw-alias-button-info-fill, var(--dsw-alias-link)); border-color: transparent; color: var(--dsw-alias-label-primary-foreground, #fff); }
 .kh-sk-btn.danger { color: var(--dsw-alias-state-error-primary); }
+@media (max-width: 767px), (pointer: coarse) { .kh-sk-seg button, .kh-sk-btn { min-height: 44px; min-width: 44px; } }
 .kh-sk-path { font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12px; color: var(--dsw-alias-label-tertiary); word-break: break-all; }
 .kh-sk-pre, .kh-sk-editor { margin: 0; flex: 1; min-height: 320px; box-sizing: border-box; width: 100%; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); color: inherit; font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; overflow: auto; }
 .kh-sk-editor { resize: vertical; }
@@ -462,7 +463,14 @@ window.__ModuleLoader__.load({
                     info.editable && h("button", { key: "edit", className: "kh-sk-btn primary", type: "button", onClick: () => { setDraft(info.content); setMode("edit"); setNotice(null) } }, "Edit"),
                     info.canCopy && h("button", { key: "copy", className: "kh-sk-btn", type: "button", disabled: busy, onClick: copy }, "Make my own copy"),
                     info.userInvocable &&
-                      h("button", { key: "use", className: "kh-sk-btn", type: "button", onClick: () => { navigator.clipboard?.writeText(`/${selected} `); setNotice(`Copied /${selected}: paste it at the start of a message.`) } }, "Copy /" + selected),
+                      h("button", { key: "use", className: "kh-sk-btn", type: "button", onClick: () => {
+                          // No clipboard (an insecure page) or a refused write: say so instead of claiming a copy
+                          const name = selected
+                          ;(navigator.clipboard?.writeText(`/${name} `) ?? Promise.reject()).then(
+                            () => setNotice(`Copied /${name}: paste it at the start of a message.`),
+                            () => setNotice(`Couldn't copy: type /${name} at the start of a message.`)
+                          )
+                        } }, "Copy /" + selected),
                     info.canCopy && h("button", { key: "unlink", className: "kh-sk-btn danger", type: "button", disabled: busy, onClick: unlink }, "Unlink"),
                   ]
             ),

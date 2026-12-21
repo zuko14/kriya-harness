@@ -46,8 +46,9 @@ window.__ModuleLoader__.load({
       const pick = (name, fallback) => (style.getPropertyValue(name) || "").trim() || fallback
       const dark = (() => {
         const bg = pick("--dsw-alias-bg-layer-0", "")
-        const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(getComputedStyle(document.body).backgroundColor)
-        if (m) return (Number(m[1]) * 299 + Number(m[2]) * 587 + Number(m[3]) * 114) / 1000 < 128
+        const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/.exec(getComputedStyle(document.body).backgroundColor)
+        // A fully transparent body (rgba(0, 0, 0, 0)) says nothing about the theme: the token decides
+        if (m && !(m[4] !== undefined && Number(m[4]) === 0)) return (Number(m[1]) * 299 + Number(m[2]) * 587 + Number(m[3]) * 114) / 1000 < 128
         return /^#(0|1|2)/.test(bg)
       })()
       const vars = {

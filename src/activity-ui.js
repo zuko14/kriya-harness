@@ -552,6 +552,8 @@ export function createActivityStore({
 } = {}) {
   const sessions = new Map()
   const told = new Set()
+  // A subagent's own session id → its lead's: its usage counts there, never as an entry of its own
+  const leadOfChild = new Map()
   let disposed = false
 
   const getOrCreate = (sessionId, cwd) => {
@@ -598,6 +600,8 @@ export function createActivityStore({
         }
         return
       }
+      const childSession = agent.session?.id
+      if (typeof childSession === "string" && childSession !== sid) touchLru(leadOfChild, childSession, sid, MAX_SESSIONS * 4)
       const childId = String(agent.id ?? "")
       if (!childId) return
       const label = safeSummary(agent.label ?? agent.session?.header?.title ?? "Subagent", 40) || "Subagent"
@@ -775,7 +779,8 @@ export function createActivityStore({
     },
     usage(sessionId, usage, cwd) {
       if (disposed || !sessionId || !usage || typeof usage !== "object") return
-      const s = getOrCreate(String(sessionId), cwd)
+      const lead = leadOfChild.get(String(sessionId))
+      const s = lead ? sessions.get(lead) : getOrCreate(String(sessionId), cwd)
       if (!s) return
       const n = (v) => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0)
       const input = n(usage.inputTokens) + n(usage.cacheReadTokens) + n(usage.cacheWriteTokens)
@@ -812,6 +817,7 @@ export function createActivityStore({
       if (!sid) return
       sessions.delete(String(sid))
       told.delete(String(sid))
+      leadOfChild.delete(String(sid))
     },
     async snapshot(sessionId, { cwd: knownCwd, pendingInteraction } = {}) {
       const s = sessions.get(sessionId)

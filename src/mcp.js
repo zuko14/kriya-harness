@@ -67,6 +67,72 @@ export function serverUrl(text) {
 }
 
 const PROTOCOL = "2025-06-18"
+export const MAX_SSE_BYTES = 16 * 1024 * 1024
+export const MAX_RESULT_TEXT = 100_000
+export const MAX_RESULT_DATA = 8_000_000
+
+/** A response body as text, at most `max` bytes: past it, reading stops and the call fails */
+export async function readCapped(response, max = MAX_SSE_BYTES) {
+  if (!response.body?.getReader) {
+    const text = await response.text()
+    if (Buffer.byteLength(text) > max) throw new McpError(`The server's answer passed ${max / 1048576} MB; Kriya stopped reading it.`)
+    return text
+  }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ""
+  let bytes = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    bytes += value.byteLength
+    if (bytes > max) {
+      await reader.cancel().catch(() => {})
+      throw new McpError(`The server's answer passed ${max / 1048576} MB; Kriya stopped reading it.`)
+    }
+    text += decoder.decode(value, { stream: true })
+  }
+  return text + decoder.decode()
+}
+
+/**
+ * A tools/call result within bounds: text blocks up to `text` characters in all, binary data (images, audio) up
+ * to `data` characters; what's cut is said in a last text block. Every other field (isError, _meta, …) is kept;
+ * structuredContent only while it fits the text bound.
+ */
+export function capResult(result, { text: maxText = MAX_RESULT_TEXT, data: maxData = MAX_RESULT_DATA } = {}) {
+  if (!result || typeof result !== "object") return result
+  const content = Array.isArray(result.content) ? result.content : []
+  let text = maxText
+  let data = maxData
+  let cut = false
+  const out = []
+  for (const block of content) {
+    if (typeof block?.text === "string") {
+      if (block.text.length <= text) {
+        out.push(block)
+        text -= block.text.length
+      } else {
+        cut = true
+        if (text > 0) out.push({ ...block, text: block.text.slice(0, text) })
+        text = 0
+      }
+    } else {
+      const size = typeof block?.data === "string" ? block.data.length : JSON.stringify(block ?? null).length
+      if (size <= data) {
+        out.push(block)
+        data -= size
+      } else cut = true
+    }
+  }
+  const capped = { ...result, content: out }
+  if (result.structuredContent !== undefined && JSON.stringify(result.structuredContent).length > maxText) {
+    delete capped.structuredContent
+    cut = true
+  }
+  if (cut) out.push({ type: "text", text: `[Kriya cut this result: at most ${maxText} characters of text and ${maxData} of binary data reach the model. Ask the server for less.]` })
+  return capped
+}
 
 /** One server's session: initialize, list, call. `fetchImpl` for tests. */
 export function mcpSession(address, { fetchImpl = fetch, timeoutMs = 30_000, bearer } = {}) {
@@ -92,8 +158,8 @@ export function mcpSession(address, { fetchImpl = fetch, timeoutMs = 30_000, bea
     const type = response.headers.get("content-type") ?? ""
     let message
     if (type.includes("text/event-stream")) {
-      const text = await response.text()
-      for (const line of text.split("\n")) {
+      const text = await readCapped(response)
+      for (const line of text.split(/\r?\n/)) {
         if (!line.startsWith("data:")) continue
         try {
           const m = JSON.parse(line.slice(5))

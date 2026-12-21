@@ -1323,6 +1323,9 @@ async function main(argv) {
       return 0
     }
     case "run": {
+      // Everything after `--` is the job, never a flag (an automation's prompt may start with "-")
+      const sep = args.indexOf("--")
+      const words = sep === -1 ? undefined : args.splice(sep).slice(1)
       useLoop(args)
       const standalone = flag(args, "--standalone")
       // Investigate changes nothing: with no --mode of the person's, it runs in Read only
@@ -1331,6 +1334,11 @@ async function main(argv) {
       const device = readDevice()
       if (mode === "full") process.stderr.write(`${FULL_ACCESS_WARNING}\n`)
       // The job is the first argument that isn't a flag; plan asks for a plan
+      if (words) {
+        const job = mode === "plan" && words.length ? [planJob(words.join(" "))] : words
+        // DSH's own parser takes a leading `--` for itself; a second one reaches the run's parser
+        return runDsh("kriya-run", [...args, ...(args.length ? [] : ["--"]), "--", ...job], device, mode, { standalone })
+      }
       const job = args.findIndex((arg) => !arg.startsWith("-"))
       if (mode === "plan" && job !== -1) args[job] = planJob(args[job])
       return runDsh("kriya-run", args, device, mode, { standalone })

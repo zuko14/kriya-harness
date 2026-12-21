@@ -9,7 +9,10 @@ const sessions = new Map()
 const MAX_NAMES = 40
 
 /** A builder, scout or reviewer works for its lead's session */
-export const linkChild = (child, lead) => owners.set(String(child), owners.get(String(lead)) ?? String(lead))
+export const linkChild = (child, lead) => {
+  owners.set(String(child), owners.get(String(lead)) ?? String(lead))
+  if (owners.size > 2000) owners.delete(owners.keys().next().value)
+}
 const rootOf = (id) => owners.get(String(id)) ?? String(id)
 
 const CONNECTOR = /^(supabase_|deploy|provider_|render_|vercel_|repo_|gh_|github_)/
@@ -28,14 +31,12 @@ export function classifyCall(name, args) {
 
 const bucket = (id) => {
   const key = rootOf(id)
-  if (!sessions.has(key))
-    sessions.set(key, {
-      skills: new Map(),
-      mcp: new Map(),
-      connectors: new Map(),
-      kriya: new Map()
-    })
-  return sessions.get(key)
+  const s = sessions.get(key) ?? { skills: new Map(), mcp: new Map(), connectors: new Map(), kriya: new Map() }
+  // Least recently used first out past 500 sessions: one in use is always the newest
+  sessions.delete(key)
+  sessions.set(key, s)
+  if (sessions.size > 500) sessions.delete(sessions.keys().next().value)
+  return s
 }
 
 /** One executed call by an agent */

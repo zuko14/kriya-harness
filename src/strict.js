@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
@@ -85,7 +86,18 @@ export function silencers(before, after) {
 }
 export const isSource = (rel) => SOURCE.test(rel)
 
-const quote = (text) => `'${text.replace(/'/g, `'\\''`)}'`
+// Rungs run through DSH's shell: PowerShell on Windows (as src/diagnostics.js quotes), a POSIX shell elsewhere
+const quote = (text, platform = process.platform) => (platform === "win32" ? `'${text.replace(/'/g, "''")}'` : `'${text.replace(/'/g, `'\\''`)}'`)
+let windowsPython
+// Windows has `python` (python.org, conda) or only the `py` launcher; the Store's WindowsApps stub isn't Python
+const python = (platform = process.platform) => {
+  if (platform !== "win32") return "python3"
+  if (windowsPython === undefined) {
+    const where = (bin) => spawnSync("where", [bin], { encoding: "utf8", windowsHide: true }).stdout?.split(/\r?\n/).filter((l) => l.trim() && !/\\WindowsApps\\/i.test(l)) ?? []
+    windowsPython = where("python").length ? "python" : where("py").length ? "py -3" : "python"
+  }
+  return windowsPython
+}
 const MAX_FILES = 40
 const read = (file) => {
   try {
@@ -96,11 +108,17 @@ const read = (file) => {
 }
 
 /** The command that parses these files without running them, or undefined; `node --check` and Python's ast only read */
-export function syntaxCommand(paths) {
+export function syntaxCommand(paths, platform = process.platform) {
   const js = paths.filter((p) => /\.(m?js|cjs)$/.test(p)).slice(0, MAX_FILES)
   const py = paths.filter((p) => p.endsWith(".py")).slice(0, MAX_FILES)
   const json = paths.filter((p) => p.endsWith(".json")).slice(0, MAX_FILES)
-  const parts = [
+  const q = (p) => quote(p, platform)
+  // Windows: the inline code in double quotes (it holds none, nor a `$`), so PowerShell and cmd pass it whole
+  const parts = platform === "win32" ? [
+    ...js.map((p) => `node --check ${q(p)}`),
+    ...py.map((p) => `${python(platform)} -c "import ast,sys; ast.parse(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1])" ${q(p)}`),
+    ...json.map((p) => `node -e "JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8'))" ${q(p)}`),
+  ] : [
     ...js.map((p) => `node --check ${quote(p)}`),
     ...py.map((p) => `python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' ${quote(p)}`),
     ...json.map((p) => `node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' ${quote(p)}`),
@@ -109,7 +127,7 @@ export function syntaxCommand(paths) {
 }
 
 /** How this project runs named test files, or undefined when it can't be told */
-function testCommand(root, tests) {
+function testCommand(root, tests, platform = process.platform) {
   const scripts = (() => {
     try {
       return JSON.stringify(JSON.parse(read(join(root, "package.json")) ?? "{}").scripts ?? {})
@@ -117,11 +135,12 @@ function testCommand(root, tests) {
       return "{}"
     }
   })()
-  const files = tests.map(quote).join(" ")
+  const files = tests.map((t) => quote(t, platform)).join(" ")
+  // Before the JS runners: a polyglot repository's Python tests never go to vitest or jest
+  if (tests.every((t) => t.endsWith(".py"))) return `${python(platform)} -m pytest -q ${files}`
   if (/vitest/.test(scripts)) return `npx --no-install vitest run ${files}`
   if (/jest/.test(scripts)) return `npx --no-install jest ${files}`
   if (/node --test/.test(scripts)) return `node --test ${files}`
-  if (tests.every((t) => t.endsWith(".py"))) return `python3 -m pytest -q ${files}`
   return undefined
 }
 
@@ -135,20 +154,20 @@ function testCommand(root, tests) {
  * @param {string[]} [neighbours] the blast radius's other test files (defensive)
  * @returns {Array<{ level: number, name: string, command: string, kind?: string, names?: string[] }>}
  */
-export function ladder(root, changed, tests = [], neighbours = []) {
+export function ladder(root, changed, tests = [], neighbours = [], platform = process.platform) {
   const present = changed.filter((rel) => existsSync(join(root, rel)))
   const rungs = []
-  const syntax = syntaxCommand(present)
+  const syntax = syntaxCommand(present, platform)
   if (syntax) rungs.push({ level: 1, name: "syntax", command: syntax, kind: "syntax" })
   if (present.some((rel) => /\.tsx?$/.test(rel)) && existsSync(join(root, "tsconfig.json")) && existsSync(join(root, "node_modules", ".bin", "tsc")))
     rungs.push({ level: 2, name: "types", command: "npx --no-install tsc --noEmit", kind: "type", names: present })
   if (tests.length) {
-    const command = testCommand(root, tests.slice(0, 10))
+    const command = testCommand(root, tests.slice(0, 10), platform)
     if (command) rungs.push({ level: 3, name: "affected tests", command, targeted: true })
   }
   // Slower, so after the tests of the code itself: a failure there costs seconds, not minutes
   if (neighbours.length) {
-    const command = testCommand(root, neighbours)
+    const command = testCommand(root, neighbours, platform)
     if (command) rungs.push({ level: 3, name: "neighbouring tests", command })
   }
   return rungs

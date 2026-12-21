@@ -128,13 +128,23 @@ export async function doctor(io = {}) {
       const single = tierNote(list.data)
       if (single) say(`note  ${single}`)
       // An empty report writes nothing: 400 means the route is on, 404 that it's switched off
-      const live = await call(device.url, "POST", "/live", { token: device.token, body: {} }).catch((error) => error.status)
-      say(`ok    Remote Control on Kriya: ${live === 404 ? "off (harness.remoteControl in the Owner console)" : "on"}`)
+      const live = await call(device.url, "POST", "/live", { token: device.token, body: {} }).then(
+        () => 200,
+        (error) => error?.status ?? 0,
+      )
+      say(remoteControlLine(live))
     } catch (error) {
       check(false, "Kriya account reachable", error.message)
     }
   }
   return ok
+}
+
+/** Remote Control's line from POST /live's status: 400 (empty report refused) or 2xx is on, 404 off; anything else unknown */
+export function remoteControlLine(status) {
+  if (status === 404) return "ok    Remote Control on Kriya: off (harness.remoteControl in the Owner console)"
+  if (status === 400 || (status >= 200 && status < 300)) return "ok    Remote Control on Kriya: on"
+  return `note  Remote Control on Kriya: couldn't tell (${status ? `HTTP ${status}` : "unreachable"})`
 }
 
 /* ─────────────── Harness 2.0 W17: gates on this machine (kriya doctor --gates) ─────────────── */
