@@ -1,5 +1,57 @@
 # Kriya Harness release notes
 
+## 3.1.2
+
+Five hardening waves improving reliability, security, cross-platform behavior,
+token efficiency, and routing — zero new features, zero DSH edits, zero new
+dependencies:
+
+- **Security & crashes (Wave 1):** fixed Windows OAuth `cmd.exe` URL truncation
+  (`rundll32`), Windows stdio MCP `cmd.exe` quoting and uncaught `EPIPE`, REA
+  Windows `npx.cmd` launch / buffer cap / child leak / compact schema-on-error,
+  memory untrusted taint coverage (`web_browse_*`, `mcp_resources`,
+  `mcp_read_resource`, `rea_*`) and disk persistence, `web_browse`
+  `<label>`/`placeholder`/`title` sensitive-field and password-form checks,
+  `/mcp-prompt` non-user source and taint, MCP output-size and SSE caps,
+  subagent tool-mask queue race, `own-models.json` corrupt-key launch crash,
+  SSE CRLF / sparse `tool_calls` / Python-literal string mutation in
+  `repairingStream`, `tool-repair` built-in aliases (`filePath` → `file_path`)
+  and >4 KB repair summaries, governor `KRIYA_DAILY_CAP_USD` exemption for free
+  local and Kriya-tier calls, 10-minute deploy timeout, `runstrip`/`sessions`/
+  `mirror`/`remote` crash guards, `keyguard` delimiter & case-insensitivity
+  fixes, PR title secret scan in `github-write`, and `launchEnv` scrubbing of
+  inherited governor vars.
+- **Core loop, cache & vision (Wave 2):** fixed `readDedup` paged-read and
+  compaction tracking, `cache-tracker` `options.system` + narrowed `VOLATILE` +
+  LRU eviction, unique `systemPrompt` section orders, token totals including
+  `cacheReadTokens`/`cacheWriteTokens`, vision capability propagation for
+  local/`own-*` models and Orchestra/Cascade heads, gateway intermediate `429`
+  reporting / `402` headers / `reasoning_effort` fallback / abortable retries,
+  `diagnosticsHook` error isolation, `withBestOfN` replan keys, Cascade
+  `route-policy` wiring, rollback vs `setAside` conflict, `features.js`
+  self-checks, `milestones.json` guards, `doctor` Remote Control status,
+  abortable daemon sleeps, LM Studio probe order, and `repo`/`deploy`/`launch`
+  guards.
+- **Cross-platform & atomic writes (Wave 3):** fixed polyglot Python/JS runner
+  selection and Windows quoting in `strict`, `recon` root-dir / unreadable-dir /
+  `\` / `_test.go` / single import graph, `swarm` sweep and `0o444` cleanup,
+  `pwsh` + CRLF `test-shape`, Mission/verify/cockpit/presets/skills/projects/
+  `tool-repair`/`ux`/`runrecord`/`agents` path & CRLF fixes, PID+UUID atomic
+  temp files (`writeAtomic`), Indic-script (`\p{M}`) memory search, and Linux
+  `bwrap` `tsc` handling.
+- **MCP OAuth, browsers, automations & UI (Wave 4):** stopped rotating OAuth
+  tokens from killing live MCP servers (sign-in/out still reconnects), added
+  forced 401 refresh, RFC 8414 path-aware discovery, tolerant `/callback`,
+  `removeServer` cleanup, shared reconnect promise, `WebBrowser`/`LocalBrowser`
+  recovery, automation `--` prompt separator and worktree-before-branch cleanup,
+  Graph/Activity/Context/UX stale-session race fixes, Sidebar More fixed
+  Plugins state, Skills 44 px mobile buttons, Inline UI transparent `rgba` &
+  whitespace calculator fixes, null-body `400` guards, and bounded LRU maps.
+- **Token efficiency & routing (Wave 5):** smart lean now hides
+  `web_browse_*` and `gh_pr_write` on plain coding turns (−3,855 schema chars
+  per request), scoped `agent-preset-registry` default to Kriya's own profile,
+  and fixed word-boundary intent/skill/cartridge routing under `modes3`.
+
 ## 3.1.1
 
 - **Added:** `sidebar-more` (`--sidebar-more`, `KRIYA_SIDEBAR_MORE`, on by
