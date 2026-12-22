@@ -267,6 +267,21 @@ export const SWITCHES = [
   ["sidebar-more", "KRIYA_SIDEBAR_MORE", false],
   // /clear (plugins/clear, HXR-80): the model's context starts over in the same session; the chat stays visible
   ["clear-command", "KRIYA_CLEAR_COMMAND", false],
+  // Session 1A (Kriya-Tavi upgrade_3.0/REAUDIT.md HXR-91…): off by default; Standalone turns on decisions and
+  // blind-review only. Decision notes (src/decisions.js): what was decided, tried and dropped, kept
+  // word for word across compactions; needs the loop and context-engine
+  ["decisions", "KRIYA_DECISIONS", false],
+  // Auto's safety check (src/auto-safety.js, plugins/auto-safety): risky calls in Auto are judged on the person's
+  // words and the raw call alone; it can only ask or refuse, never approve
+  ["auto-safety", "KRIYA_AUTO_SAFETY", false],
+  // Blind review (src/blind-review.js): a fresh reviewer for a turn that changed several files outside a plan; needs the loop
+  ["blind-review", "KRIYA_BLIND_REVIEW", false],
+  // Network-off shell (src/shell-offline.js, plugins/shell-offline): the agent's shell has no network, or doesn't run
+  ["shell-offline", "KRIYA_SHELL_OFFLINE", false],
+  // Session 1B: which tools of the project's domains this computer has (src/toolchain.js, plugins/toolchain)
+  ["toolchain", "KRIYA_TOOLCHAIN", false],
+  // Session 1B: a long command's output read back as status, metrics, errors and a tail (src/long-jobs.js, plugins/long-jobs)
+  ["long-jobs", "KRIYA_LONG_JOBS", false],
 ]
 
 /** The Harness 3.0 switches (`--harness3` turns on the ones the person didn't set); in neither default list */
@@ -274,6 +289,12 @@ export const HARNESS3_SWITCHES = Object.freeze(["run-record", "modes3", "verify-
 
 /** The Harness 3.1 switches: off in SWITCHES/WORKFORCE_SWITCHES and not turned on by `--harness3`; on in STANDALONE_SWITCHES */
 export const HARNESS31_SWITCHES = Object.freeze(["compact-controls", "settings-panel", "hooks-v2", "web-browse", "inline-ui", "github-write", "sidebar-more", "clear-command"])
+
+/** The switches of Session 1A: off in SWITCHES/WORKFORCE_SWITCHES and not turned on by `--harness3` */
+export const HARNESS32_SWITCHES = Object.freeze(["decisions", "auto-safety", "blind-review", "shell-offline"])
+
+/** The switches of Session 1B: off in SWITCHES/WORKFORCE_SWITCHES and not turned on by `--harness3`; on in STANDALONE_SWITCHES */
+export const HARNESS33_SWITCHES = Object.freeze(["toolchain", "long-jobs"])
 
 /** The engines the work modes decide per session (src/work.js engines), on with them unless the person set one */
 export const WORK_ENGINES = Object.freeze(["critic", "milestones", "effort", "auto-continue"])
@@ -377,7 +398,12 @@ export const WORKFORCE_SWITCHES = Object.freeze(["cartridges", "orchestra", "gat
 // Harness 3.0 + 3.1 (HXD-15, owner, 2026-12-19 & 2026-12-20: turn on everything built end to end in
 // Standalone Mode); SWITCHES defaults, WORKFORCE_SWITCHES, HARNESS3_SWITCHES and signed-in defaults stay
 // off until chosen, and every switch still yields to --no-<name> or KRIYA_<NAME>=off.
-export const STANDALONE_SWITCHES = Object.freeze([...WORKFORCE_SWITCHES.filter((flag) => flag !== "mcp"), "loop-v2", "anchor", "repo-tools", "provider-tools", "deploy", "tiered-tests", "auto-continue", "auto-check", "effort", "work-modes", ...HARNESS3_SWITCHES, ...HARNESS31_SWITCHES])
+export const STANDALONE_SWITCHES = Object.freeze([...WORKFORCE_SWITCHES.filter((flag) => flag !== "mcp"), "loop-v2", "anchor", "repo-tools", "provider-tools", "deploy", "tiered-tests", "auto-continue", "auto-check", "effort", "work-modes", ...HARNESS3_SWITCHES, ...HARNESS31_SWITCHES,
+  // Not shell-offline (installs fail without a network), nor auto-safety: where nobody can answer, a doubt is a
+  // refusal, and how often a small local model doubts isn't measured. Both are the person's to turn on
+  ...HARNESS32_SWITCHES.filter((flag) => !["shell-offline", "auto-safety"].includes(flag)),
+  // Both only read: one looks for tools, the other sums up output the agent already had
+  ...HARNESS33_SWITCHES])
 
 /**
  * Turns on the owner's Harness 2.0 switches the person didn't set, when Kriya

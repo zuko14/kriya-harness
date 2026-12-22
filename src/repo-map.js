@@ -30,33 +30,55 @@ export function treeHash(root, files) {
   return h.digest("hex").slice(0, 16)
 }
 
+/** Words of a path, a name or a request: camelCase and separators split, plural and verb endings trimmed */
+const terms = (text) =>
+  new Set(
+    String(text)
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter((w) => w.length > 2)
+      .map((w) => (w.length > 4 ? w.replace(/ies$/, "y").replace(/(?:es|s|ing|ed)$/, "") : w)),
+  )
+// A request word in the path, and in a symbol's name. Set on this repository's own commits (subject → files changed)
+// and checked on another's: the changed files were in the map 77% of the time there, 25% with raw substrings
+const IN_PATH = 3
+const IN_SYMBOL = 1.5
+
 /**
  * The ranked map text (≤ MAX_TOKENS × 4 characters), or "" for a project without source files.
  * @param {{ files: string[], importedBy: Map<string, Set<string>>, importsOf: Map<string, Set<string>>, text: (rel: string) => string, root: string }} graph
  */
 export function rankedMap(graph, { request = "", now = Date.now() } = {}) {
   if (!graph.files.length) return ""
-  const words = new Set(String(request).toLowerCase().split(/[^a-z0-9_.-]+/).filter((w) => w.length > 2))
-  const scored = graph.files.map((rel, i) => {
+  const files = graph.files.map((rel) => {
+    const symbols = outlineText(graph.text(rel), extname(rel)).map((s) => s.name)
+    return { rel, symbols, path: terms(rel), names: terms(symbols.join(" ")) }
+  })
+  // Only words the project uses, each worth more the fewer files have it: "the" and "src" say nothing about where to look
+  const words = [...terms(request)]
+    .map((w) => ({ w, files: files.filter((f) => f.path.has(w) || f.names.has(w)).length }))
+    .filter((x) => x.files)
+    .map((x) => ({ w: x.w, weight: Math.log(files.length / x.files) }))
+  const scored = files.map(({ rel, symbols, path, names }, i) => {
     const by = graph.importedBy.get(rel)?.size ?? 0
     const uses = graph.importsOf.get(rel)?.size ?? 0
-    const base = rel.toLowerCase().split("/").pop()
-    const mentioned = [...words].some((w) => base.includes(w) || rel.toLowerCase().includes(w))
+    const mentioned = words.reduce((n, { w, weight }) => n + (path.has(w) ? IN_PATH : names.has(w) ? IN_SYMBOL : 0) * weight, 0)
     let recent = false
     try {
       recent = now - statSync(join(graph.root, rel)).mtimeMs < RECENT_MS
     } catch {
       recent = false
     }
-    return { rel, by, i, score: by * 3 + uses + (recent ? 2 : 0) + (mentioned ? 10 : 0) }
+    return { rel, symbols, by, i, score: Math.log2(1 + by) * 3 + Math.min(uses, 5) / 5 + (recent ? 2 : 0) + mentioned }
   })
   scored.sort((a, b) => b.score - a.score || a.i - b.i)
   const budget = MAX_TOKENS * CHARS_PER_TOKEN
   const lines = ["Project map (ranked by Kriya from the import graph: most imported, recently changed and mentioned first):"]
   let size = lines[0].length
   for (const f of scored) {
-    const symbols = outlineText(graph.text(f.rel), extname(f.rel)).slice(0, SYMBOLS).map((s) => s.name)
-    const line = `- ${f.rel}${f.by ? ` (imported by ${f.by})` : ""}${symbols.length ? `: ${symbols.join(", ")}` : ""}`
+    const symbols = f.symbols.slice(0, SYMBOLS).join(", ")
+    const line = `- ${f.rel}${f.by ? ` (imported by ${f.by})` : ""}${symbols ? `: ${symbols}` : ""}`
     if (size + line.length + 1 > budget) break
     lines.push(line)
     size += line.length + 1
@@ -64,7 +86,7 @@ export function rankedMap(graph, { request = "", now = Date.now() } = {}) {
   return lines.join("\n")
 }
 
-/** A cache of maps per project, rebuilt when the tree's hash changes */
+/** A cache of maps per project, rebuilt when the tree's hash or the request changes */
 export function repoMaps({ graphOf = importGraph } = {}) {
   const cache = new Map()
   return {
@@ -73,9 +95,9 @@ export function repoMaps({ graphOf = importGraph } = {}) {
       const graph = graphOf(root)
       const hash = treeHash(root, graph.files)
       const hit = cache.get(root)
-      if (hit && hit.hash === hash) return { text: hit.text, hash, rebuilt: false }
+      if (hit && hit.hash === hash && hit.request === request) return { text: hit.text, hash, rebuilt: false }
       const text = rankedMap(graph, { request })
-      cache.set(root, { hash, text })
+      cache.set(root, { hash, request, text })
       if (cache.size > 50) cache.delete(cache.keys().next().value)
       return { text, hash, rebuilt: true }
     },

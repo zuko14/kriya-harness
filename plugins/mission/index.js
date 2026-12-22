@@ -1,12 +1,13 @@
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import nodePath, { join } from "node:path"
 
+import { turnError } from "../../src/activity-ui.js"
 import { governorSettings, governorStateFile, saveGovernorSettings } from "../../src/governor.js"
 import { attention, canStart, checkTask, insights, MissionError, remember, stateOf, summary, taskQueue } from "../../src/mission.js"
-import { readRecord, record, runsDir } from "../../src/runrecord.js"
+import { readRecord, record, redact, runsDir } from "../../src/runrecord.js"
 import { projectRoot } from "../../src/skill-switches.js"
 import { readProgress } from "../../src/verify.js"
-import { workNames, workOf } from "../../src/work.js"
+import { modeOf, workNames, workOf } from "../../src/work.js"
 
 // Mission Control, node half (Harness 3.0 HX9; Kriya-Tavi docs/kriya-harness/upgrade_3.0/
 // AGENTS_AND_PARALLELISM.md §6, UX_SPEC §6, §12). Observe-only: it reads DSH's session feed
@@ -38,7 +39,7 @@ export function missionBoard({ now = Date.now, home } = {}) {
     const id = agent?.session?.id
     if (typeof id !== "string") return null
     let c = cards.get(id)
-    if (!c) c = remember(cards, id, { session: id, cwd: agent.session.header?.cwd ?? null, started: now(), status: "idle", tokens: 0, waiting: null, since: null, last: null, model: agent.options?.model ?? null, local: null })
+    if (!c) c = remember(cards, id, { session: id, cwd: agent.session.header?.cwd ?? null, started: now(), ran: false, status: "idle", tokens: 0, waiting: null, since: null, error: null, last: null, model: agent.options?.model ?? null, local: null })
     if (!leads.has(id)) remember(leads, id, agent)
     return c
   }
@@ -53,18 +54,36 @@ export function missionBoard({ now = Date.now, home } = {}) {
     status(event) {
       const c = cardOf(event?.agent?.session?.id)
       if (!c || leads.get(c.session) !== event.agent) return
+      const was = c.status
       c.status = String(event.status ?? "idle")
-      if (c.status !== "idle") c.ended = null
-      else c.ended = now()
+      // Elapsed is the latest piece of work, not the time since the session was opened
+      if (c.status !== "idle" && (was === "idle" || !c.ran)) c.started = now()
+      if (c.status !== "idle") c.ran = true
+      c.ended = c.status === "idle" ? now() : null
     },
     event(session, event) {
       const c = cardOf(session?.id)
       if (!c) return
       const type = String(event?.type ?? "")
+      // A turn the model or the network cut short isn't "idle": the person has to see why
+      if (type === "turn/start") c.error = null
+      else if (type === "turn/end") c.error = event.data?.reason?.kind === "error" ? redact(String(turnError(event.data.reason.error?.message) || "The turn stopped with an error.")).slice(0, 200) : null
       if (type === "approval/asked") (c.waiting = "approval"), (c.since = now())
       else if (type === "approval/decided") (c.waiting = null), (c.since = null)
       else if (/^(user-)?questions?\/(asked|ask)/.test(type)) (c.waiting = "question"), (c.since = now())
       else if (/^(user-)?questions?\/(answered|decided|resolved|cancelled)/.test(type)) (c.waiting = null), (c.since = null)
+    },
+    /** DSH asks through a waterfall, with no session event: the question is open until its answer settles */
+    async question(agent, ask) {
+      const c = cardOf(agent?.session?.id)
+      if (!c || leads.get(c.session) !== agent) return ask()
+      const since = now()
+      ;(c.waiting = "question"), (c.since = since)
+      try {
+        return await ask()
+      } finally {
+        if (c.waiting === "question" && c.since === since) (c.waiting = null), (c.since = null)
+      }
     },
     tool(exec) {
       const c = cardOf(exec?.agent?.session?.id)
@@ -91,9 +110,13 @@ export function missionBoard({ now = Date.now, home } = {}) {
           mode: (lead && workOf(lead)) ?? null,
           model: lead?.options?.model ?? c.model,
           local: c.local,
-          state: stateOf({ status: c.status, verdict, waiting: c.waiting }),
+          state: stateOf({ status: c.status, verdict, waiting: c.waiting, error: c.error }),
+          error: c.error,
           since: c.since,
-          elapsed: (c.ended ?? now()) - c.started,
+          // A session opened and never used has nothing to show yet
+          ran: c.ran || c.tokens > 0 || verdict !== null,
+          ended: c.ended ?? null,
+          elapsed: c.ran ? (c.ended ?? now()) - c.started : 0,
           tokens: c.tokens,
           verdict,
           last: c.last,
@@ -173,6 +196,10 @@ export function missionRoute({ board, projects, env = process.env, home }) {
           const task = free ? board.queue.claim(String(body.id ?? "")) : null
           return reply(task ? { start: task } : { start: null })
         }
+        // The person's: a queued task tried again or taken off; and a claimed one its browser couldn't start
+        if (body.action === "retry") return reply({ retried: board.queue.retry(String(body.id ?? "")) })
+        if (body.action === "remove") return reply({ removed: Boolean(board.queue.claim(String(body.id ?? ""))) })
+        if (body.action === "failed") return reply({ queued: board.queue.putBack(checkTask(body, list, workNames(env)), body.error).id })
         if (body.action === "settings") {
           const patch = {}
           if (body.maxSessions !== undefined) patch.maxSessions = Number(body.maxSessions)
@@ -182,10 +209,11 @@ export function missionRoute({ board, projects, env = process.env, home }) {
         return reply({ error: "Unknown action." }, 400)
       }
       const g = env.KRIYA_GOVERNOR === "on" ? governorState(home) : null
-      return reply({ cards, attention: attention(cards), summary: summary(cards, settings.maxSessions, g), projects: list.map(({ directory, ...p }) => p), modes: workNames(env), queue: board.queue.list(), next: board.queue.next(free), settings, insights: env.KRIYA_RUN_RECORD === "on" ? recordInsights(home) : [], governor: g && { rpm: g.rpm, ceiling: g.ceiling, inFlight: g.inFlight, queued: g.queued, limited: g.limited, bypassed: g.bypassed } })
+      return reply({ cards, attention: attention(cards), summary: summary(cards, settings.maxSessions, g), projects: list.map(({ directory, ...p }) => p), modes: workNames(env), modeLabels: Object.fromEntries(workNames(env).map((m) => [m, modeOf(m, env)?.label ?? m])), queue: board.queue.list(), next: board.queue.next(free), settings, insights: env.KRIYA_RUN_RECORD === "on" ? recordInsights(home) : [], governor: g && { rpm: g.rpm, ceiling: g.ceiling, inFlight: g.inFlight, queued: g.queued, limited: g.limited, bypassed: g.bypassed } })
     } catch (error) {
       if (error instanceof MissionError || error instanceof SyntaxError || /governor setting|can't be/.test(error.message)) return reply({ error: error.message }, 400)
-      return reply({ error: "Mission Control couldn't read the board; see the terminal." }, 500)
+      process.stderr.write(`kriya mission: ${error.message}\n`)
+      return reply({ error: "The Run board couldn't be read; see the terminal." }, 500)
     }
   }
 }
@@ -205,6 +233,8 @@ export function apply(ctx) {
   })
   ctx.on("agent/status", (e) => board.status(e))
   ctx.on("session/event", (session, event) => board.event(session, event))
+  // Prepended: the listener that shows the question answers it and never calls next()
+  ctx.on("user-questions/request", (request, next) => board.question(request?.agent, next), { prepend: true })
   ctx.on("tools/result", (exec) => board.tool(exec))
   ctx.on("llm/stream", (options, next) => {
     const stream = next()

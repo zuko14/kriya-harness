@@ -1621,6 +1621,18 @@
 - id: kriya-clear
   name: '@kriya-ai/harness-clear'
   disabled: !!js process.env.KRIYA_CLEAR_COMMAND !== 'on'
+- id: kriya-auto-safety
+  name: '@kriya-ai/harness-auto-safety'
+  disabled: !!js process.env.KRIYA_AUTO_SAFETY !== 'on'
+- id: kriya-shell-offline
+  name: '@kriya-ai/harness-shell-offline'
+  disabled: !!js process.env.KRIYA_SHELL_OFFLINE !== 'on'
+- id: kriya-toolchain
+  name: '@kriya-ai/harness-toolchain'
+  disabled: !!js process.env.KRIYA_TOOLCHAIN !== 'on'
+- id: kriya-long-jobs
+  name: '@kriya-ai/harness-long-jobs'
+  disabled: !!js process.env.KRIYA_LONG_JOBS !== 'on'
 - id: kriya-approvals
   name: '@kriya-ai/harness-approvals'
 - id: kriya-mirror
@@ -1636,7 +1648,9 @@
   config:
     id: kriya-standard
     name: Kriya Standard
-    description: 'Kriya''s default: DSH''s standard tools with Kriya''s persona.'
+    description: >-
+      Start here: the standard tools, every call visible. Works with every
+      model.
     order: -2
     plugins:
       - id: persona
@@ -1823,8 +1837,9 @@
     id: kriya-turbo
     name: Kriya Turbo
     description: >-
-      Many reads and searches in one program, fewer round trips. Only for models
-      that passed kriya presets qualify.
+      For work that reads a lot, such as audits and large changes: many reads
+      and searches in one program, so fewer model requests. Offered for a local
+      model that passed kriya presets qualify.
     order: -1
     plugins:
       - id: persona

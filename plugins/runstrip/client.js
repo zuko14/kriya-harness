@@ -30,7 +30,7 @@ window.__ModuleLoader__.load({
 .kh-chip-g { flex: none; width: 1em; text-align: center; font-weight: 700; }
 .kh-chip-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .kh-chip[data-state="passed"] { background: var(--dsw-alias-link); border-color: var(--dsw-alias-link); color: var(--dsw-alias-label-primary-foreground, #fff); }
-.kh-chip[data-state="failed"] { border-color: var(--dsw-alias-state-error-primary); color: var(--dsw-alias-state-error-primary); }
+.kh-chip[data-state="failed"] { border-color: var(--dsw-alias-state-error-primary); color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 .kh-chip[data-state="not-checked"] { border-style: dashed; }
 .kh-chip[data-state="running"] { border-color: transparent; color: var(--dsw-alias-state-warn-label);
   background: linear-gradient(90deg, var(--dsw-alias-state-warn-primary) 50%, transparent 0) repeat-x top / 8px 1.5px, linear-gradient(90deg, var(--dsw-alias-state-warn-primary) 50%, transparent 0) repeat-x bottom / 8px 1.5px, linear-gradient(0deg, var(--dsw-alias-state-warn-primary) 50%, transparent 0) repeat-y left / 1.5px 8px, linear-gradient(0deg, var(--dsw-alias-state-warn-primary) 50%, transparent 0) repeat-y right / 1.5px 8px;
@@ -47,7 +47,8 @@ window.__ModuleLoader__.load({
 .kh-rs-mono { font-family: var(--dsw-font-code, ui-monospace, monospace); font-variant-numeric: tabular-nums; }
 .kh-rs-tier { flex: none; padding: 2px 8px; border-radius: 6px; background: var(--kh-chip, var(--dsw-alias-bg-layer-1)); box-shadow: var(--kh-rim, none); font-size: 11.5px; font-weight: 600; }
 .kh-rs-count { display: none; }
-.kh-rs-stop { flex: none; min-width: 44px; min-height: 44px; padding: 0 14px; border: 0; border-radius: 12px; background: transparent; color: var(--dsw-alias-state-error-primary); font: inherit; font-weight: 600; cursor: pointer; }
+.kh-rs-stop { flex: none; min-width: 44px; min-height: 44px; padding: 0 14px; border: 0; border-radius: 12px; background: transparent; color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); font: inherit; font-weight: 600; cursor: pointer; }
+.kh-rs-stop:disabled { opacity: .6; cursor: default; }
 .kh-rs-stop:hover { background: var(--dsw-alias-interactive-bg-hover-danger, var(--dsw-alias-interactive-bg-hover)); }
 .kh-rs-more { flex: none; }
 .kh-rs-tl { height: 196px; overflow: auto; padding: 0 14px 10px; }
@@ -64,18 +65,22 @@ window.__ModuleLoader__.load({
 .kh-mc-row { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; justify-content: space-between; }
 .kh-mc-btn, .kh-tx-btn { min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 12px; border: 0; background: var(--kh-chip, var(--dsw-alias-bg-layer-1)); box-shadow: var(--kh-rim, inset 0 0 0 1px var(--dsw-alias-border-l3)); color: inherit; font: inherit; cursor: pointer; }
 .kh-mc-note, .kh-tx-note { color: var(--dsw-alias-label-tertiary); line-height: 1.5; }
-.kh-mc-error, .kh-tx-error { color: var(--dsw-alias-state-error-primary); }
+.kh-mc-error, .kh-tx-error { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 .kh-tx { padding: 10px 14px; border-bottom: 1px solid var(--dsw-alias-border-l2); font-size: 13px; color: var(--dsw-alias-label-primary); }
 .kh-tx-h { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.kh-tx-state::first-letter { text-transform: uppercase; }
+.kh-tx-state { display: inline-block; }
 .kh-tx-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-height: 32px; }
-.kh-tx-vp { display: flex; gap: 6px; flex-wrap: wrap; }
+.kh-tx-vp { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
 .kh-tx-btn[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--dsw-alias-link); font-weight: 600; }
 .kh-tx-range { width: 100%; min-height: 44px; accent-color: var(--dsw-alias-link); }
 .kh-tx-mono { font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12px; }
 .kh-tx-banner { padding: 8px 12px; border-radius: 12px; font-weight: 600; }
 .kh-tx-banner[data-ok="true"] { color: var(--dsw-alias-link); box-shadow: inset 0 0 0 1px var(--dsw-alias-link); }
-.kh-tx-banner[data-ok="false"] { color: var(--dsw-alias-state-error-primary); box-shadow: inset 0 0 0 1px var(--dsw-alias-state-error-primary); }
-.kh-tx-grid { display: grid; grid-template-columns: 7em 1fr; gap: 4px 10px; }
+.kh-tx-banner[data-ok="false"] { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); box-shadow: inset 0 0 0 1px var(--dsw-alias-state-error-primary); }
+.kh-tx-grid { display: grid; grid-template-columns: fit-content(60%) minmax(0, 1fr); gap: 4px 12px; overflow-wrap: anywhere; }
+.kh-tx-more > summary { min-height: 44px; display: flex; align-items: center; color: var(--dsw-alias-link); cursor: pointer; border-radius: 8px; }
+.kh-tx-more > summary:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 1px; }
 `
 
     function installStyles() {
@@ -99,12 +104,14 @@ window.__ModuleLoader__.load({
 
     /** Polls `url` every `ms` while the page is visible: { data, error, reload }. */
     function usePoll(url, ms) {
-      const [state, setState] = useState({ data: null, error: null })
+      const [state, setState] = useState({ url, data: null, error: null })
       const reload = useCallback(() => {
         if (!url) return Promise.resolve()
-        return getJson(url).then((data) => setState({ data, error: null }), (e) => setState((s) => ({ data: s.data, error: message(e) })))
+        return getJson(url).then((data) => ({ data, error: null }), (e) => ({ error: message(e) })).then((next) => setState((s) => (s.url === url ? { ...s, ...next } : s)))
       }, [url])
       useEffect(() => {
+        // Another session: nothing of the last one's stays, and a late answer for it is dropped
+        setState((s) => (s.url === url ? s : { url, data: null, error: null }))
         reload()
         if (!ms) return
         const timer = setInterval(() => (typeof document === "undefined" || !document.hidden) && reload(), ms)
@@ -153,8 +160,18 @@ window.__ModuleLoader__.load({
       const [open, setOpen] = useState(false)
       const [said, setSaid] = useState(null)
       const [error, setError] = useState(null)
+      const [stopping, setStopping] = useState(null)
       const run = data?.runs?.[0]
-      const stop = useCallback(() => run && post(API.stop, { session: run.sessionId }).then(() => setError(null), (e) => setError(message(e))), [run?.sessionId])
+      const stop = useCallback(() => {
+        if (!run) return
+        setStopping(run.sessionId)
+        setError(null)
+        return post(API.stop, { session: run.sessionId }).catch((e) => (setStopping(null), setError(message(e))))
+      }, [run?.sessionId])
+      // Gone from the strip: a later run in the same session can be stopped again
+      useEffect(() => {
+        if (!run) setStopping(null)
+      }, [!run])
       useEffect(() => {
         const next = announcement(said, run)
         if (next) setSaid({ ...next, running: Boolean(run) })
@@ -211,7 +228,7 @@ window.__ModuleLoader__.load({
             more && h("span", { className: "kh-rs-dim kh-rs-wide" }, more)
           ),
           error && h("span", { className: "kh-mc-error", role: "alert" }, error),
-          h("button", { type: "button", className: "kh-rs-stop", onClick: stop, "aria-keyshortcuts": "Alt+Period", title: "Stop (⌥.)" }, "Stop")
+          h("button", { type: "button", className: "kh-rs-stop", onClick: stop, disabled: stopping === run.sessionId, "aria-keyshortcuts": "Alt+Period", title: "Stop (⌥.)" }, stopping === run.sessionId ? "Stopping…" : "Stop")
         ),
         open &&
           h(
@@ -249,7 +266,7 @@ window.__ModuleLoader__.load({
     function LiveExtra({ sessionId, viewport, setViewport }) {
       const poll = usePoll(trackUrl(sessionId, "live"), TRACK_MS)
       return Section(
-        "Live",
+        "Page width",
         h(
           React.Fragment,
           null,
@@ -268,6 +285,16 @@ window.__ModuleLoader__.load({
     function ProofExtra({ sessionId }) {
       const poll = usePoll(trackUrl(sessionId, "proof"), TRACK_MS)
       const [check, setCheck] = useState(null)
+      const [copied, setCopied] = useState("")
+      const copy = async (text) => {
+        try {
+          await navigator.clipboard.writeText(text)
+          setCopied("Copied")
+        } catch {
+          setCopied("Couldn't copy")
+        }
+        setTimeout(() => setCopied(""), 2000)
+      }
       const early = states(poll, (d) => (!d.steps.length && !d.release && !d.receipt ? "No plan yet. Ask for something with more than one step and the plan appears here." : null))
       if (early) return Section("Proof", early)
       const d = poll.data
@@ -324,7 +351,7 @@ window.__ModuleLoader__.load({
                 h(
                   "div",
                   { className: "kh-tx-row" },
-                  h("button", { type: "button", className: "kh-tx-btn", onClick: () => navigator.clipboard?.writeText(d.receipt.markdown) }, "Copy"),
+                  h("button", { type: "button", className: "kh-tx-btn", onClick: () => copy(d.receipt.markdown) }, copied || "Copy"),
                   h("button", { type: "button", className: "kh-tx-btn", onClick: verify }, "Verify")
                 ),
                 check && h("div", { className: "kh-tx-banner", role: "status", "data-ok": String(check.ok) }, check.ok ? "The receipt matches this computer's records." : check.problems.join(" "))
@@ -371,15 +398,15 @@ window.__ModuleLoader__.load({
       return h(
         React.Fragment,
         null,
-        Section("Repository", h(React.Fragment, null, h("div", { className: "kh-tx-row" }, h("b", null, d.repo.state)), h("div", { className: "kh-tx-note", style: { whiteSpace: "pre-line" } }, d.repo.text)), refresh),
+        Section("Repository", h(React.Fragment, null, h("div", { className: "kh-tx-row" }, h("b", { className: "kh-tx-state" }, d.repo.state)), h("div", { className: "kh-tx-note", style: { whiteSpace: "pre-line" } }, d.repo.text.replace(/\bthe person\b/g, "you"))), refresh),
         d.workforce &&
           Section(
-            "Harness 2.0",
+            "Models and features",
             h(
               React.Fragment,
               null,
               h("div", { className: "kh-tx-row" }, d.workforce.orchestra ? `Orchestra: head ${d.workforce.orchestra.headName ?? d.workforce.orchestra.head}, worker ${d.workforce.orchestra.workerName ?? d.workforce.orchestra.worker}` : "Orchestra: off (one level for everything)"),
-              h("div", { className: "kh-tx-grid" }, d.workforce.switches.flatMap((x) => [h("span", { key: `${x.flag}a`, className: "kh-tx-mono" }, x.flag), h("span", { key: `${x.flag}b`, className: x.on ? "" : "kh-tx-note" }, x.on ? "on" : "off")]))
+              h("details", { className: "kh-tx-more" }, h("summary", null, `${d.workforce.switches.filter((x) => x.on).length} of ${d.workforce.switches.length} features on`), h("div", { className: "kh-tx-grid" }, d.workforce.switches.flatMap((x) => [h("span", { key: `${x.flag}a`, className: "kh-tx-mono" }, x.flag), h("span", { key: `${x.flag}b`, className: x.on ? "" : "kh-tx-note" }, x.on ? "on" : "off")])))
             )
           ),
         Section("MCP servers", d.mcp.length ? d.mcp.map((m) => h("div", { key: m.id, className: "kh-tx-row" }, m.name)) : h("div", { className: "kh-tx-note" }, "None offered (kriya --mcp, and the owner's registry).")),

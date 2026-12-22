@@ -54,10 +54,21 @@ export function composition(options, sections = new Map()) {
   const c = Object.fromEntries(CATEGORIES.map(([id]) => [id, 0]))
   const tools = { count: 0, deferred: 0, mcpServers: new Map() }
   let systemText = typeof options?.system === "string" ? options.system : ""
+  // Kriya's changing text sent as DSH runtime context (src/late-text.js)
+  const late = { kriya: 0, skills: 0 }
   for (const m of options?.messages ?? []) {
     const size = textSize(m?.content)
     if (m?.role === "system") systemText += typeof m.content === "string" ? m.content : (m.content ?? []).map((b) => b?.text ?? "").join("")
     else if (m?.source?.kind === "agent-instructions") c.memory += size
+    else if (m?.source?.kind === "runtime-context") {
+      c.messages += size
+      for (const s of Array.isArray(m.source.sections) ? m.source.sections : []) {
+        const to = SKILL_SECTION.test(s?.name) ? "skills" : KRIYA_SECTION.test(s?.name) ? "kriya" : undefined
+        if (!to || typeof s.text !== "string") continue
+        late[to] += s.text.length
+        c.messages -= s.text.length
+      }
+    }
     else if (m?.role === "tool") c.toolResults += size
     else c.messages += size
   }
@@ -72,8 +83,8 @@ export function composition(options, sections = new Map()) {
   }
   kriya = Math.min(kriya, systemText.length)
   skills = Math.min(skills, systemText.length - kriya)
-  c.kriya = kriya
-  c.skills += skills
+  c.kriya = kriya + late.kriya
+  c.skills += skills + late.skills
   c.system = systemText.length - kriya - skills
   for (const t of options?.tools ?? []) {
     tools.count++

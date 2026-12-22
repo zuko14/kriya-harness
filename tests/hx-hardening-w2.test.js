@@ -132,7 +132,7 @@ test("W2-02: the cache tracker reads options.system, flags stable DSH sections V
 })
 
 test("W2-03: every Kriya prompt section has its own order, and the sorted order is what DSH's name tie-break gave", () => {
-  const files = ["plugins/loop/index.js", "plugins/memory/index.js", "plugins/grounding/index.js", "plugins/router/index.js", "plugins/rea/index.js", "plugins/repo/index.js", "plugins/anchor/index.js"]
+  const files = ["plugins/loop/index.js", "plugins/memory/index.js", "plugins/grounding/index.js", "plugins/router/index.js", "plugins/rea/index.js", "plugins/repo/index.js", "plugins/anchor/index.js", "plugins/shell-offline/index.js", "plugins/toolchain/index.js", "plugins/long-jobs/index.js"]
   const orders = new Map()
   for (const file of files) for (const m of readFileSync(join(ROOT, file), "utf8").matchAll(/name: "(kriya:[\w-]+)",?[\s\S]{0,200}?order: (\d+)/g)) orders.set(m[1], Number(m[2]))
   const values = [...orders.values()]

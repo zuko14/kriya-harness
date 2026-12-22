@@ -27,27 +27,9 @@ window.__ModuleLoader__.load({
     ]
 
     const CSS = `
-.kh-gw { height: 100%; overflow: auto; color: var(--dsw-alias-label-primary); font-size: 13px; }
-.kh-gw-in { max-width: 760px; margin: 0 auto; padding: 20px 16px 40px; display: flex; flex-direction: column; gap: 12px; }
-.kh-gw h1 { margin: 0; font-size: 20px; }
-.kh-gw-dim { color: var(--dsw-alias-label-secondary); font-size: 12px; margin: 0; }
-.kh-gw-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.kh-gw-field > span { font-weight: 600; font-size: 12px; }
-.kh-gw-ctl { min-height: 44px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; font: inherit; min-width: 0; max-width: 100%; box-sizing: border-box; }
-textarea.kh-gw-ctl { width: 100%; min-height: 120px; resize: vertical; }
-.kh-gw-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
-.kh-gw-btn { min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid currentColor; background: transparent; color: var(--dsw-alias-link); font: inherit; cursor: pointer; }
-.kh-gw-btn.primary { background: var(--dsw-alias-button-primary-fill); border-color: var(--dsw-alias-button-primary-fill); color: var(--dsw-alias-label-primary-foreground); }
-.kh-gw-btn:disabled { opacity: 0.55; cursor: not-allowed; }
-.kh-gw-ctl:focus-visible, .kh-gw-btn:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
-.kh-gw-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.kh-gw-card { border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.kh-gw-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; }
+.kh-gw-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 0; }
 .kh-gw-kv dt { color: var(--dsw-alias-label-secondary); }
 .kh-gw-kv dd { margin: 0; overflow-wrap: anywhere; }
-.kh-gw-exact { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 10px; border-radius: 8px; border: 1px dashed var(--dsw-alias-border-l2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; max-height: 320px; overflow: auto; }
-.kh-gw-err { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 78%, var(--dsw-alias-label-primary)); font-size: 12px; margin: 0; }
-.kh-gw-ok { color: var(--dsw-alias-label-secondary); font-size: 12px; margin: 0; overflow-wrap: anywhere; }
 `
     function installStyles() {
       const tag = document.createElement("style")
@@ -64,7 +46,7 @@ textarea.kh-gw-ctl { width: 100%; min-height: 120px; resize: vertical; }
       return value
     }
     const repoOf = (url) => /github\.com\/([^/]+\/[^/]+)\/pull\//.exec(String(url ?? ""))?.[1] ?? ""
-    const field = (label, control) => h("label", { className: "kh-gw-field" }, h("span", null, label), control)
+    const field = (label, control) => h("label", { className: "kh-page-field" }, h("span", null, label), control)
 
     function WritePage() {
       const [info, setInfo] = useState(null)
@@ -94,38 +76,41 @@ textarea.kh-gw-ctl { width: 100%; min-height: 120px; resize: vertical; }
       const post = () => act({ action: "execute", write: shown.write, hash: shown.hash }, (v) => (setDone(v.url ? `Posted: ${v.url}` : "Posted (gh reported no address)."), setShown(null), setForm({ ...form, body: "", confirm: "" })))
       const readOnly = info?.readOnly
       return h(
-        "div",
-        { className: "kh-gw" },
+        "section",
+        { className: "kh-page", "aria-label": "Post to GitHub" },
         h(
           "div",
-          { className: "kh-gw-in" },
-          h("h1", null, "Post to GitHub"),
-          h("p", { className: "kh-gw-dim" }, "Write to a pull request through your own gh login. You see exactly what will be sent before anything is posted. Kriya never merges, closes, deletes branches or force-pushes."),
-          readOnly ? h("p", { className: "kh-gw-err", role: "status" }, "Kriya was started in Read only mode: nothing is posted from here.") : null,
-          h(
-            "div",
-            { className: "kh-gw-grid" },
-            field("What", h("select", { className: "kh-gw-ctl", value: form.action, onChange: set("action") }, ...ACTIONS.map(([v, l]) => h("option", { key: v, value: v }, l)))),
-            field("Repository (owner/name)", h("input", { className: "kh-gw-ctl", value: form.repo, onChange: set("repo"), placeholder: "octo-org/app", spellCheck: false })),
-            field("Pull request number", h("input", { className: "kh-gw-ctl", value: form.pr, onChange: set("pr"), inputMode: "numeric" })),
-            form.action === "reply_review_comment" ? field("Review comment id", h("input", { className: "kh-gw-ctl", value: form.commentId, onChange: set("commentId"), inputMode: "numeric" })) : null,
-            form.action === "submit_pr_review" ? field("Review", h("select", { className: "kh-gw-ctl", value: form.event, onChange: set("event") }, ...EVENTS.map(([v, l]) => h("option", { key: v, value: v }, l)))) : null,
-          ),
-          form.action === "submit_pr_review" && form.event === "APPROVE" ? field(`To approve, type: approve #${form.pr || "<number>"}`, h("input", { className: "kh-gw-ctl", value: form.confirm, onChange: set("confirm"), spellCheck: false, autoComplete: "off" })) : null,
-          field(`Text (${form.body.length} / 16000)`, h("textarea", { className: "kh-gw-ctl", value: form.body, onChange: set("body"), maxLength: 16000 })),
-          h("div", { className: "kh-gw-row" }, h("button", { className: "kh-gw-btn", disabled: busy || !form.body.trim(), onClick: previewIt }, "Preview")),
-          error ? h("p", { className: "kh-gw-err", role: "alert" }, error) : null,
-          done ? h("p", { className: "kh-gw-ok", role: "status" }, done) : null,
+          { className: "kh-page-in" },
+          h("header", { className: "kh-page-head" }, h("div", null, h("h1", null, "Post to GitHub"), h("p", { className: "kh-page-sub" }, "Write on a pull request with your own gh login. You see exactly what will be sent before anything is posted. Kriya never merges, closes, deletes branches or force-pushes."))),
+          readOnly ? h("div", { className: "kh-page-alert", role: "status" }, h("span", null, "Kriya was started in Read only mode, so nothing is posted from here.")) : null,
+          error ? h("div", { className: "kh-page-alert bad", role: "alert" }, h("span", null, error)) : null,
+          done ? h("div", { className: "kh-page-alert", role: "status" }, h("span", null, done)) : null,
           shown
             ? h(
                 "section",
-                { className: "kh-gw-card", "aria-label": "Exactly what will be sent" },
-                h("b", null, shown.what),
-                h("dl", { className: "kh-gw-kv" }, h("dt", null, "Where"), h("dd", null, shown.where), h("dt", null, "Approval"), h("dd", null, shown.hash.slice(0, 12)), h("dt", null, "Size"), h("dd", null, `${shown.chars} characters`)),
-                h("pre", { className: "kh-gw-exact" }, shown.body),
-                h("div", { className: "kh-gw-row" }, h("button", { className: "kh-gw-btn primary", disabled: busy || readOnly, onClick: post }, "Post exactly this"), h("button", { className: "kh-gw-btn", disabled: busy, onClick: () => setShown(null) }, "Edit")),
+                { className: "kh-page-card wait", "aria-label": "Exactly what will be sent" },
+                h("h2", null, shown.what),
+                h("dl", { className: "kh-gw-kv" }, h("dt", null, "Where"), h("dd", null, shown.where), h("dt", null, "Length"), h("dd", null, `${shown.chars} characters`)),
+                h("pre", { className: "kh-page-pre", tabIndex: 0 }, shown.body),
+                h("p", { className: "kh-page-dim" }, "Approval code ", h("code", null, shown.hash.slice(0, 12)), ". Any change to the text needs a new preview."),
+                h("div", { className: "kh-page-row" }, h("button", { type: "button", className: "kh-page-btn primary", disabled: busy || readOnly, onClick: post }, busy ? "Posting…" : "Post exactly this"), h("button", { type: "button", className: "kh-page-btn", disabled: busy, onClick: () => setShown(null) }, "Edit")),
               )
-            : null,
+            : h(
+                "form",
+                { className: "kh-page-card", "aria-label": "What to post", onSubmit: (e) => (e.preventDefault(), previewIt()) },
+                h(
+                  "div",
+                  { className: "kh-page-grid" },
+                  field("What", h("select", { className: "kh-page-ctl", value: form.action, onChange: set("action") }, ...ACTIONS.map(([v, l]) => h("option", { key: v, value: v }, l)))),
+                  field("Repository (owner/name)", h("input", { className: "kh-page-ctl", required: true, value: form.repo, onChange: set("repo"), placeholder: "octo-org/app", spellCheck: false })),
+                  field("Pull request number", h("input", { className: "kh-page-ctl", required: true, value: form.pr, onChange: set("pr"), inputMode: "numeric" })),
+                  form.action === "reply_review_comment" ? field("Review comment id", h("input", { className: "kh-page-ctl", required: true, value: form.commentId, onChange: set("commentId"), inputMode: "numeric" })) : null,
+                  form.action === "submit_pr_review" ? field("Review", h("select", { className: "kh-page-ctl", value: form.event, onChange: set("event") }, ...EVENTS.map(([v, l]) => h("option", { key: v, value: v }, l)))) : null,
+                ),
+                form.action === "submit_pr_review" && form.event === "APPROVE" ? field(`To approve, type: approve #${form.pr || "<number>"}`, h("input", { className: "kh-page-ctl", value: form.confirm, onChange: set("confirm"), spellCheck: false, autoComplete: "off" })) : null,
+                field(form.body.length > 12000 ? `Text (${16000 - form.body.length} characters left)` : "Text", h("textarea", { className: "kh-page-ctl", value: form.body, onChange: set("body"), maxLength: 16000 })),
+                h("div", { className: "kh-page-row" }, h("button", { type: "submit", className: "kh-page-btn primary", disabled: busy || !form.body.trim() }, busy ? "Preparing…" : "Preview")),
+              ),
         ),
       )
     }

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 
 import { addAutomation, applyEntry, automationArgs, AutomationError, automationsBlocked, automationsFile, checkAutomation, discardEntry, dueOccurrence, lastOccurrence, listQueue, loadAutomations, nextOccurrence, overview, parseSchedule, runAutomation, runAutomationChild, showEntry, tick } from "../src/automations.js"
 import { automationsRoute } from "../plugins/automations/index.js"
+import { safeRealpath } from "../src/skill-switches.js"
 import { startFakeKriya } from "./fake-kriya.js"
 import { recordedEvents } from "./fixtures/hx/silent.js"
 import { kriya, QUIET } from "./fixtures/hx/spike.js"
@@ -17,7 +18,7 @@ import { freshHome, ROOT } from "./helpers.js"
 
 const sh = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" })
 function repo(files = { "a.txt": "one\n" }) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "kriya-auto-")))
+  const dir = safeRealpath(mkdtempSync(join(tmpdir(), "kriya-auto-")))
   sh(dir, "init", "-q", "-b", "main")
   sh(dir, "config", "core.autocrlf", "false")
   sh(dir, "config", "user.email", "t@example.invalid")
@@ -186,7 +187,7 @@ test("HXT-SIL-automations: engine when a due run starts; skip without the owner'
   events = recordedEvents(home)
   assert.ok(events.some((e) => e.kind === "engine" && e.engine === "automations"))
   // No git: a skip with the reason
-  const plain = realpathSync(mkdtempSync(join(tmpdir(), "kriya-auto-nogit-")))
+  const plain = safeRealpath(mkdtempSync(join(tmpdir(), "kriya-auto-nogit-")))
   writeFileSync(automationsFile(home), JSON.stringify({ automations: [{ ...def(plain), id: "nogit", created: old }] }))
   await tick({ home, env: { ...env, KRIYA_STANDALONE: "on" }, run: async () => ({ code: 0, output: "" }) })
   assert.ok(recordedEvents(home).some((e) => e.kind === "skip" && /git/.test(e.reason)))
@@ -240,7 +241,8 @@ test("scheduled run on the fake Kriya (real DSH, Ask): the change lands in the q
     writeFileSync(automationsFile(home), JSON.stringify({ automations: [{ id: "nightly", project: dir, schedule: "daily 00:01", mode: "ask", prompt: "Write review notes.", budget: 1, created: old }] }))
     const env = { ...process.env, ...QUIET, KRIYA_HOME: home, KRIYA_AUTOMATIONS: "on", KRIYA_V3_OFFER: "automations" }
     for (const [k, v] of Object.entries(env)) if (v === undefined) delete env[k]
-    const made = await tick({ home, env })
+    // The budget is one minute, counted here at 30 s: long past the approval, which is what must stay unanswered
+    const made = await tick({ home, env, run: (o) => runAutomationChild({ ...o, minuteMs: 30_000 }) })
     assert.equal(made.length, 1, JSON.stringify(recordedEvents(home)))
     const [entry] = made
     assert.ok(asked >= 1, `the approval reached Kriya's existing path\n${entry.report}`)

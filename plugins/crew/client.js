@@ -44,7 +44,7 @@ window.__ModuleLoader__.load({
 .kh-cw-pill { font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; gap: 5px; min-height: 22px; padding: 2px 9px; border-radius: 11px; font-size: 11.5px; line-height: 1.35; color: var(--dsw-alias-label-secondary); box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3); max-width: 100%; overflow-wrap: anywhere; }
 .kh-cw-pill[data-tone="live"] { color: var(--dsw-alias-state-warn-label, var(--dsw-alias-label-primary)); box-shadow: inset 0 0 0 1px var(--dsw-alias-state-warn-primary); }
 .kh-cw-pill[data-tone="ok"] { color: var(--dsw-alias-link); box-shadow: inset 0 0 0 1px var(--dsw-alias-link); }
-.kh-cw-pill[data-tone="bad"] { color: var(--dsw-alias-state-error-primary); box-shadow: inset 0 0 0 1px var(--dsw-alias-state-error-primary); }
+.kh-cw-pill[data-tone="bad"] { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); box-shadow: inset 0 0 0 1px var(--dsw-alias-state-error-primary); }
 .kh-cw-mono { font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12px; font-variant-numeric: tabular-nums; }
 .kh-cw-card { margin-bottom: 16px; padding: 18px 20px 20px; border-radius: 20px; background: var(--kh-chip, var(--dsw-alias-bg-layer-1)); box-shadow: var(--kh-rim, inset 0 0 0 1px var(--dsw-alias-border-l3)); }
 .kh-cw-ph { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; }
@@ -68,7 +68,7 @@ window.__ModuleLoader__.load({
 .kh-cw-hood > :nth-child(odd) { color: var(--dsw-alias-label-secondary); font-weight: 500; }
 .kh-cw-hood > * { min-width: 0; overflow-wrap: anywhere; }
 .kh-cw-note { color: var(--dsw-alias-label-secondary); line-height: 1.55; text-wrap: pretty; }
-.kh-cw-error { color: var(--dsw-alias-state-error-primary); }
+.kh-cw-error { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 .kh-cw-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 10px; color: var(--dsw-alias-label-secondary); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 @media (max-width: 767px) {
   .kh-cw { padding: 20px 16px; }

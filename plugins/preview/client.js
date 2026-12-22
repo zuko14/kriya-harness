@@ -51,17 +51,17 @@ window.__ModuleLoader__.load({
 .kh-pv { display: flex; flex-direction: column; height: 100%; min-height: 0; color: var(--dsw-alias-label-primary); font-size: 13px; }
 .kh-pv-bar { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--dsw-alias-border-l2); }
 .kh-pv-form { flex: 1; min-width: 0; display: flex; }
-.kh-pv-input { flex: 1; min-width: 0; min-height: 36px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1, transparent); color: inherit; font: inherit; font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12px; }
+.kh-pv-input { flex: 1; min-width: 0; min-height: 44px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1, transparent); color: inherit; font: inherit; font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12px; }
 .kh-pv-input:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 0; }
 .kh-pv-btn { min-width: 44px; min-height: 44px; border: 0; border-radius: 10px; background: transparent; color: inherit; cursor: pointer; display: grid; place-items: center; }
 .kh-pv-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .kh-pv-btn:disabled { opacity: 0.4; cursor: default; }
 .kh-pv-btn:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: -2px; }
 .kh-pv-frame { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
-.kh-pv-note { padding: 16px 14px; color: var(--dsw-alias-label-tertiary); line-height: 1.55; }
-.kh-pv-error { padding: 8px 12px; color: var(--dsw-alias-state-error-primary); border-bottom: 1px solid var(--dsw-alias-border-l2); }
-.kh-pv-modes { display: flex; gap: 4px; padding: 6px 8px 0; }
-.kh-pv-mode { min-height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; cursor: pointer; }
+.kh-pv-note { padding: 16px 14px; color: var(--dsw-alias-label-secondary); line-height: 1.55; }
+.kh-pv-error { padding: 8px 12px; color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); border-bottom: 1px solid var(--dsw-alias-border-l2); }
+.kh-pv-modes { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 8px 0; }
+.kh-pv-mode { min-height: 44px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; cursor: pointer; }
 .kh-pv-mode[aria-pressed="true"] { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-link); font-weight: 600; }
 .kh-pv-mode:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 1px; }
 .kh-pv-live { flex: 1; min-height: 0; overflow: auto; background: var(--dsw-alias-bg-layer-1, #111); display: flex; align-items: flex-start; justify-content: center; }
@@ -201,7 +201,11 @@ window.__ModuleLoader__.load({
         if (!visible) return
         let alive = true
         let last
+        let busy = false
         const tick = async () => {
+          // One frame at a time, and none for a browser tab nobody is looking at
+          if (busy || document.hidden) return
+          busy = true
           try {
             const response = await fetch(API.frame, { credentials: "same-origin" })
             if (response.status === 204) {
@@ -218,6 +222,8 @@ window.__ModuleLoader__.load({
             }
           } catch {
             // The next tick tries again
+          } finally {
+            busy = false
           }
         }
         tick()

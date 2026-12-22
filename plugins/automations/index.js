@@ -1,11 +1,10 @@
-import { addAutomation, applyEntry, AutomationError, automationsBlocked, discardEntry, loadAutomations, overview, removeAutomation, runAutomation, showEntry, startTimer } from "../../src/automations.js"
+import { addAutomation, applyEntry, AutomationError, automationsBlocked, discardEntry, loadAutomations, overview, pauseAutomation, removeAutomation, showEntry, startRun, startTimer, stopRun } from "../../src/automations.js"
 import { kriyaHome } from "../../src/paths.js"
-import { record } from "../../src/runrecord.js"
 
 // Automations, node half (Harness 3.0 HX10, HXD-09; Kriya-Tavi docs/kriya-harness/upgrade_3.0/
 // AGENTS_AND_PARALLELISM.md §7). The timer runs while the Kriya host runs (no new service); the page's
-// route lists definitions and the review queue, and takes the person's clicks: add, remove, run now,
-// apply (to a new branch kriya/auto-<id>), discard. Nothing here pushes, merges or deploys, and no
+// route lists definitions, what runs now and the review queue, and takes the person's clicks: add,
+// pause, resume, remove, run now, stop, apply (to a new branch kriya/auto-<id>), discard. Nothing here pushes, merges or deploys, and no
 // agent tool reaches it. Off unless KRIYA_AUTOMATIONS=on.
 
 export const name = "kriya-automations"
@@ -22,6 +21,8 @@ export function automationsRoute({ home = kriyaHome(), env = process.env, run } 
         const id = String(body.id ?? "")
         if (body.action === "add") return reply({ added: addAutomation({ name: body.name, project: body.project, schedule: body.schedule, mode: body.mode, prompt: body.prompt, budget: body.budget === undefined ? undefined : Number(body.budget) }, home) })
         if (body.action === "remove") return (removeAutomation(id, home), reply({ removed: id }))
+        if (body.action === "pause" || body.action === "resume") return (pauseAutomation(id, body.action === "pause", home), reply({ [body.action]: id }))
+        if (body.action === "stop") return (stopRun(id, home), reply({ stopping: id }))
         if (body.action === "show") return reply({ entry: showEntry(id, home) })
         if (body.action === "apply") return reply({ branch: await applyEntry(id, { home }) })
         if (body.action === "discard") return (discardEntry(id, home), reply({ discarded: id }))
@@ -30,13 +31,8 @@ export function automationsRoute({ home = kriyaHome(), env = process.env, run } 
           if (blocked) return reply({ error: `Automations can't run: ${blocked}.` }, 400)
           const def = loadAutomations(home).automations.find((a) => a.id === id)
           if (!def) return reply({ error: `There's no automation ${id}.` }, 404)
-          // In the background: the page polls the queue
-          // A failure (no git, a broken worktree) goes to the project's run record, as the timer's do
-          runAutomation(def, { home, env, ...(run && { run }) }).catch((error) => {
-            try {
-              record(def.project, `automation-${def.id}`, "skip", { engine: "automations", reason: String(error?.message ?? error).slice(0, 300) }, { home })
-            } catch {}
-          })
+          // In the background: the page polls. A failure is an entry too, and in the project's run record
+          startRun(def, { home, env, ...(run && { run }) })
           return reply({ started: id })
         }
         return reply({ error: "Unknown action." }, 400)
@@ -44,6 +40,7 @@ export function automationsRoute({ home = kriyaHome(), env = process.env, run } 
       return reply({ ...overview(home), blocked: automationsBlocked(env) })
     } catch (error) {
       if (error instanceof AutomationError || error instanceof SyntaxError) return reply({ error: error.message }, 400)
+      process.stderr.write(`kriya automations: ${error.message}\n`)
       return reply({ error: "Automations couldn't do that; see the terminal." }, 500)
     }
   }

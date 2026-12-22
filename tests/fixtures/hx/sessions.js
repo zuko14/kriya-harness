@@ -3,7 +3,7 @@ import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { HARNESS3_SWITCHES, HARNESS31_SWITCHES, SWITCHES } from "../../../src/modes.js"
+import { HARNESS3_SWITCHES, HARNESS31_SWITCHES, HARNESS32_SWITCHES, HARNESS33_SWITCHES, SWITCHES } from "../../../src/modes.js"
 import { folder, normalized, QUIET, spikeRun } from "./spike.js"
 
 // HXT-REG-02 (Harness 3.0, TEST_STRATEGY §1): five scripted sessions on the real,
@@ -16,7 +16,7 @@ import { folder, normalized, QUIET, spikeRun } from "./spike.js"
 // the browser tools need Chrome, the Editing Studio is on by default on some platforms
 // Every other engine at its shipped default (the spike runs' QUIET set undone), with every 3.0 and 3.1
 // switch explicitly off so HXT-REG-02 always proves the 2.6.0 off-state even with Standalone 3.0/3.1 on (HXD-15).
-const H3_OFF = Object.fromEntries(SWITCHES.filter(([flag]) => HARNESS3_SWITCHES.includes(flag) || HARNESS31_SWITCHES.includes(flag)).map(([, variable]) => [variable, "off"]))
+const H3_OFF = Object.fromEntries(SWITCHES.filter(([flag]) => [...HARNESS3_SWITCHES, ...HARNESS31_SWITCHES, ...HARNESS32_SWITCHES, ...HARNESS33_SWITCHES].includes(flag)).map(([, variable]) => [variable, "off"]))
 const FIXED = { ...Object.fromEntries(Object.keys(QUIET).map((k) => [k, undefined])), ...H3_OFF, KRIYA_BROWSER: "off", KRIYA_EDIT: "off" }
 // The person's own shared skills and instructions (~/.agents, DSH's agents home) stay out too
 const agentsHome = () => mkdtempSync(join(tmpdir(), "kriya-hx-agents-"))

@@ -1,5 +1,5 @@
 import { projectsOf } from "../mission/index.js"
-import { confirmAll, confirmMemory, forgetMemory, listMemory, memorySection, MemoryError } from "../../src/memory-local.js"
+import { confirmAll, confirmMemory, editMemory, forgetMemory, listMemory, memorySection, MemoryError, promptNotes } from "../../src/memory-local.js"
 import { labelRecall, RECALL_GUIDANCE, RECALL_TOOLS } from "../../src/recall.js"
 import { confirmRule, dismissRule, listRules, proposeFromProgress, reviewRules, RulesError } from "../../src/rules.js"
 import { record } from "../../src/runrecord.js"
@@ -49,10 +49,19 @@ export function memoryRoute({ projects = () => [], eligible = new Map(), env = p
         }
         const dir = dirOf(String(body.project ?? ""))
         if (a === "confirm") return reply({ confirmed: confirmMemory(dir, body.n, { untrusted: body.untrusted === true }).id })
-        if (a === "confirm-all") return reply({ confirmed: confirmAll(dir).length })
+        // Only the notes the person was looking at: one saved since then waits for its own review
+        if (a === "confirm-all") return reply({ confirmed: confirmAll(dir, undefined, Array.isArray(body.ids) ? body.ids.map(String) : []).length })
+        if (a === "edit") return reply({ edited: editMemory(dir, body.n, body.text).id })
         if (a === "forget") return reply({ forgot: forgetMemory(dir, body.n).id })
-        if (a === "rule-confirm") return reply({ rule: confirmRule(dir, body.n, body.text, undefined, body.scope === "personal" ? "personal" : "project") })
-        if (a === "rule-dismiss") return reply({ rule: dismissRule(dir, body.n) })
+        // By its words when the page sends them: a number moves when another proposal is settled meanwhile
+        const ruleAt = () => {
+          if (typeof body.rule !== "string") return body.n
+          const at = listRules(dir).proposed.indexOf(body.rule)
+          if (at === -1) throw new RulesError("That rule isn't waiting any more.")
+          return at + 1
+        }
+        if (a === "rule-confirm") return reply({ rule: confirmRule(dir, ruleAt(), body.text, undefined, body.scope === "personal" ? "personal" : "project") })
+        if (a === "rule-dismiss") return reply({ rule: dismissRule(dir, ruleAt()) })
         return reply({ error: "Unknown action." }, 400)
       }
       const url = new URL(request.url)
@@ -64,6 +73,8 @@ export function memoryRoute({ projects = () => [], eligible = new Map(), env = p
         projects: list.map(({ directory, ...p }) => p),
         project: dir ? id : null,
         notes: dir ? listMemory(dir).map(({ session, ...n }) => n) : [],
+        // What a new session here reads, word for word (Standalone; signed in, Kriya's memory is used instead)
+        prompt: dir ? { ids: promptNotes(dir).map((n) => n.id), text: memorySection(dir) } : { ids: [], text: "" },
         rules: dir ? { ...listRules(dir), review: reviewRules(dir) } : { proposed: [], confirmed: [], review: [] },
         drafts: listDrafts(),
         offers: pendingOffers(),
@@ -71,6 +82,7 @@ export function memoryRoute({ projects = () => [], eligible = new Map(), env = p
       })
     } catch (error) {
       if (error instanceof MemoryError || error instanceof RulesError || error instanceof DraftError || error instanceof SyntaxError) return reply({ error: error.message }, 400)
+      process.stderr.write(`kriya memory: ${error.message}\n`)
       return reply({ error: "Memory couldn't do that; see the terminal." }, 500)
     }
   }

@@ -196,6 +196,10 @@ const errorText = (result) =>
     .replace(/\s+/g, " ")
     .slice(0, 300)
 
+// DSH's file tools take absolute paths too (its fs backend resolves both), so when the failure is about the file or
+// the text, the path's form isn't what to fix: the tool's own error stands, or the model resends the same failing call
+const NOT_THE_PATH = /not found|no such file|ENOENT|EISDIR|is a directory|changed since|been read|read it first|old_string|new_string|more than once|exactly once|matches/i
+
 /**
  * tools/post-execute (tool-repair): a failed call whose valid form code can derive gets that form back
  * instead of the bare error; an unknown tool close to a real one gets "did you mean".
@@ -220,6 +224,7 @@ export function repairHook(host) {
     } else {
       const root = await host.root(exec).catch(() => undefined)
       const repaired = repairArgs({ name: exec.name, args: exec.arguments, root, properties: host.schema(exec.name, exec)?.parameters?.properties })
+      if (repaired && FILE_TOOLS.has(exec.name) && NOT_THE_PATH.test(failure) && repaired.repairs.every((r) => r.kind === "absolute-path")) return decision
       if (!repaired) {
         const guide = guidance({ name: exec.name, args: exec.arguments, failure, root })
         if (!guide) return decision

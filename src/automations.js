@@ -5,7 +5,8 @@ import { join } from "node:path"
 
 import { kriyaHome, PACKAGE_ROOT } from "./paths.js"
 import { record, redact } from "./runrecord.js"
-import { addWorktree, git, governorEnv, removeWorktrees, worktreeBase, worktreeDiff } from "./swarm.js"
+import { isLocalModel } from "./lean.js"
+import { addWorktree, claimRunDir, followChild, git, governorEnv, pidAlive, removeWorktrees, slots, sweepRunDirs, worktreeBase, worktreeDiff } from "./swarm.js"
 
 // Automations (Harness 3.0 HX10; Kriya-Tavi docs/kriya-harness/upgrade_3.0/AGENTS_AND_PARALLELISM.md §7,
 // HXD-09 approved by the owner 2026-12-19). A definition runs a prompt on a daily or weekly local-time
@@ -19,7 +20,7 @@ import { addWorktree, git, governorEnv, removeWorktrees, worktreeBase, worktreeD
 
 export const MODES = Object.freeze(["read", "ask"])
 export const DAYS = Object.freeze(["sun", "mon", "tue", "wed", "thu", "fri", "sat"])
-export const FIELDS = Object.freeze(["id", "name", "project", "schedule", "mode", "prompt", "budget", "created"])
+export const FIELDS = Object.freeze(["id", "name", "project", "schedule", "mode", "prompt", "budget", "created", "paused"])
 export const PROMPT_CHARS = 8000
 export const MAX_AUTOMATIONS = 20
 export const MAX_QUEUE = 50
@@ -33,6 +34,7 @@ export class AutomationError extends Error {}
 
 export const automationsFile = (home = kriyaHome()) => join(home, "automations.json")
 const stateFile = (home) => join(home, "automations", "state.json")
+const runningDir = (home) => join(home, "automations", "running")
 export const queueDir = (home = kriyaHome()) => join(home, "automations", "queue")
 
 /** "daily HH:MM" or "weekly <day> HH:MM", local time; cron strings are refused (no parser dependency) */
@@ -90,10 +92,11 @@ export function checkAutomation(raw, { exists = existsSync } = {}) {
   if (!prompt || prompt.length > PROMPT_CHARS) throw new AutomationError(`prompt is 1–${PROMPT_CHARS} characters.`)
   const budget = raw.budget === undefined ? DEFAULT_BUDGET : raw.budget
   if (!Number.isInteger(budget) || budget < 1 || budget > 120) throw new AutomationError("budget is whole minutes, 1–120.")
+  if (raw.paused !== undefined && typeof raw.paused !== "boolean") throw new AutomationError("paused is true or false.")
   const id = raw.id ?? randomUUID().slice(0, 8)
   if (!ID.test(id)) throw new AutomationError("id is lowercase letters, digits and dashes.")
   const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 80) : prompt.split("\n")[0].slice(0, 60)
-  return { id, name, project: raw.project, schedule: String(raw.schedule).trim().toLowerCase(), mode: raw.mode, prompt, budget, created: raw.created ?? new Date().toISOString() }
+  return { id, name, project: raw.project, schedule: String(raw.schedule).trim().toLowerCase(), mode: raw.mode, prompt, budget, created: raw.created ?? new Date().toISOString(), ...(raw.paused && { paused: true }) }
 }
 
 const readJson = (file, fallback) => {
@@ -141,6 +144,19 @@ export function removeAutomation(id, home = kriyaHome()) {
   writeJson(automationsFile(home), { automations: list.filter((a) => a.id !== id) })
 }
 
+/** The person's Pause and Resume. A paused automation is never due; the occurrences it missed don't run when it resumes */
+export function pauseAutomation(id, paused, home = kriyaHome(), now = new Date()) {
+  const list = readJson(automationsFile(home), { automations: [] }).automations ?? []
+  if (!list.some((a) => a.id === id)) throw new AutomationError(`There's no automation ${id}.`)
+  writeJson(automationsFile(home), { automations: list.map((a) => (a.id === id ? { ...a, paused: paused || undefined } : a)) })
+  if (!paused) changeState(home, (s) => ({ ...s, resumed: { ...s.resumed, [id]: now.toISOString() } }))
+}
+
+/** Reads, changes and writes the timer's state in one go, so runs side by side never undo each other's marks */
+function changeState(home, change) {
+  writeJson(stateFile(home), change(readJson(stateFile(home), {})))
+}
+
 /** The child's command line: Read only or Ask, never Auto or Full access; Standalone stays Standalone */
 export const automationArgs = (def, env = process.env) => {
   if (!MODES.includes(def.mode)) throw new AutomationError("Automations run only in Read only or Ask.")
@@ -148,37 +164,20 @@ export const automationArgs = (def, env = process.env) => {
 }
 
 /** One child run in `cwd`, stopped at the budget; never throws */
-export function runAutomationChild({ def, cwd, env = process.env, signal, spawnImpl = spawnProcess }) {
-  return new Promise((done) => {
-    let output = ""
-    const child = spawnImpl(process.execPath, automationArgs(def, env), {
-      cwd,
-      // An automation never starts automations or swarms; the governor paces it as background work (AGENTS §6.1)
-      env: { ...env, KRIYA_AUTOMATION_CHILD: "1", KRIYA_SWARM_CHILD: "1", KRIYA_AUTOMATIONS: "off", ...governorEnv(env, "background") },
-      stdio: ["ignore", "pipe", "pipe"],
-    })
-    const keep = (chunk) => (output = (output + chunk).slice(-REPORT_CHARS * 4))
-    child.stdout.on("data", keep)
-    child.stderr.on("data", keep)
-    let budget = false
-    const timer = setTimeout(() => ((budget = true), child.kill("SIGTERM")), def.budget * 60_000)
-    timer.unref?.()
-    const stop = () => child.kill("SIGTERM")
-    signal?.addEventListener("abort", stop, { once: true })
-    child.on("error", (error) => {
-      clearTimeout(timer)
-      done({ code: 1, output: String(error.message) })
-    })
-    child.on("close", (code) => {
-      clearTimeout(timer)
-      signal?.removeEventListener("abort", stop)
-      done({ code: code ?? 1, output, ...(budget && { budget: true }) })
-    })
+export async function runAutomationChild({ def, cwd, env = process.env, signal, spawnImpl = spawnProcess, minuteMs = 60_000 }) {
+  const child = spawnImpl(process.execPath, automationArgs(def, env), {
+    cwd,
+    // An automation never starts automations or swarms; the governor paces it as background work (AGENTS §6.1)
+    env: { ...env, KRIYA_AUTOMATION_CHILD: "1", KRIYA_SWARM_CHILD: "1", KRIYA_AUTOMATIONS: "off", ...governorEnv(env, "background") },
+    stdio: ["ignore", "pipe", "pipe"],
   })
+  const { timedOut, ...ended } = await followChild(child, { ms: def.budget * minuteMs, signal, chars: REPORT_CHARS * 4 })
+  return { ...ended, ...(timedOut && { budget: true }) }
 }
 
 const entryFile = (home, id) => join(queueDir(home), `${id}.json`)
 const patchFile = (home, id) => join(queueDir(home), `${id}.patch`)
+const entryId = (def) => `${def.id}-${randomUUID().slice(0, 8)}`
 const ENTRY = /^[a-z0-9-]{1,48}$/
 
 /** The review queue, newest first; a patch is read only by `showEntry` */
@@ -207,10 +206,11 @@ export function showEntry(id, home = kriyaHome()) {
  */
 export async function runAutomation(def, { home = kriyaHome(), env = process.env, run = runAutomationChild, occurrence = new Date().toISOString(), now = Date.now, signal } = {}) {
   checkAutomation(def)
-  const { head } = await worktreeBase(def.project, "An automation")
-  const id = `${def.id}-${randomUUID().slice(0, 8)}`
+  const { head } = await worktreeBase(def.project, "An automation", { changes: false })
+  const id = entryId(def)
   const dir = join(home, "automations", "work", id)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
+  claimRunDir(dir)
   const tree = join(dir, "tree")
   const started = now()
   try {
@@ -219,7 +219,7 @@ export async function runAutomation(def, { home = kriyaHome(), env = process.env
     const child = await run({ def, cwd: tree, env, signal })
     const { changed, patch } = await worktreeDiff(tree, head, () => true)
     const big = Buffer.byteLength(patch) > PATCH_BYTES
-    const verdict = child.budget ? "stopped: budget" : child.code === 0 ? "finished" : "failed"
+    const verdict = child.budget ? "stopped: budget" : child.stopped ? "stopped" : child.code === 0 ? "finished" : "failed"
     const entry = {
       id,
       automation: def.id,
@@ -247,13 +247,111 @@ export async function runAutomation(def, { home = kriyaHome(), env = process.env
   }
 }
 
+/** Oldest first out, but a change that still waits for the person only when 50 newer ones wait too */
 function trimQueue(home) {
-  for (const old of listQueue(home).slice(MAX_QUEUE)) {
+  const settled = ({ status }) => status !== "review"
+  const all = listQueue(home)
+  const waiting = all.filter((e) => !settled(e))
+  for (const old of [...waiting.slice(MAX_QUEUE), ...all.filter(settled).slice(Math.max(0, MAX_QUEUE - waiting.length))]) {
     rmSync(entryFile(home, old.id), { force: true })
     rmSync(patchFile(home, old.id), { force: true })
   }
 }
 
+/** A run that never got to a result, on the page where the person looks for one */
+function failedEntry(home, def, { occurrence, reason, minutes = 0, now = Date.now }) {
+  const entry = { id: entryId(def), automation: def.id, name: def.name, project: def.project, mode: def.mode, occurrence, at: new Date(now()).toISOString(), minutes, verdict: "failed", exit: null, report: redact(String(reason).slice(0, 600)), files: [], status: "couldn't run", base: null }
+  mkdirSync(queueDir(home), { recursive: true, mode: 0o700 })
+  writeJson(entryFile(home, entry.id), entry)
+  trimQueue(home)
+  return entry
+}
+
+const runningFile = (home, id) => join(runningDir(home), `${id}.json`)
+
+/** What runs or waits its turn now, in any Kriya window of this home; a record whose process is gone isn't running */
+export function listRunning(home = kriyaHome()) {
+  let files = []
+  try {
+    files = readdirSync(runningDir(home)).filter((n) => n.endsWith(".json"))
+  } catch {}
+  return files.map((n) => readJson(join(runningDir(home), n), null)).filter((r) => r && pidAlive(r.pid))
+}
+
+/** After a crash or a closed window: each run it cut short becomes a failed entry, and its worktree goes */
+export async function recoverRuns(home = kriyaHome()) {
+  const live = new Set(listRunning(home).map((r) => r.id))
+  let files = []
+  try {
+    files = readdirSync(runningDir(home)).filter((n) => n.endsWith(".json"))
+  } catch {}
+  for (const n of files) {
+    const r = readJson(join(runningDir(home), n), null)
+    if (r && live.has(r.id)) continue
+    rmSync(join(runningDir(home), n), { force: true })
+    if (r?.started) failedEntry(home, { id: r.id, name: r.name, project: r.project, mode: r.mode }, { occurrence: r.occurrence, reason: "Kriya closed while this was running. Run it again from this page." })
+  }
+  await sweepRunDirs(home)
+}
+
+// Side by side across projects, one at a time within one; a model on this computer serves one run at a time
+export const AT_ONCE = 2
+const gates = { local: slots(1), cloud: slots(AT_ONCE) }
+const projectTurn = new Map()
+const stops = new Map()
+const runKey = (home, id) => `${home}\n${id}`
+
+/**
+ * Starts one automation, in its turn. Refused (AutomationError) while it already runs or waits, in this
+ * window or another. The result, or the reason there is none, is always a queue entry; never rejects.
+ * @returns {Promise<object>} the queue entry
+ */
+export function startRun(def, { home = kriyaHome(), env = process.env, run = runAutomationChild, occurrence = new Date().toISOString(), now = Date.now } = {}) {
+  checkAutomation(def)
+  const file = runningFile(home, def.id)
+  const mark = { id: def.id, name: def.name, project: def.project, mode: def.mode, occurrence, pid: process.pid, queued: new Date(now()).toISOString() }
+  mkdirSync(runningDir(home), { recursive: true, mode: 0o700 })
+  if (!listRunning(home).some((r) => r.id === def.id)) rmSync(file, { force: true })
+  try {
+    writeFileSync(file, `${JSON.stringify(mark)}\n`, { mode: 0o600, flag: "wx" })
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error
+    throw new AutomationError(`${def.name} is already running.`)
+  }
+  const stop = new AbortController()
+  stops.set(runKey(home, def.id), stop)
+  const session = `automation-${def.id}`
+  const work = async () => {
+    const started = now()
+    try {
+      if (stop.signal.aborted) throw new AutomationError("Stopped before it started.")
+      writeJson(file, { ...mark, started: new Date(started).toISOString() })
+      record(def.project, session, "engine", { engine: "automations", mode: def.mode, occurrence }, { home })
+      return await runAutomation(def, { home, env, run, occurrence, now, signal: stop.signal })
+    } catch (error) {
+      const reason = /git/.test(error.message) ? `needs git: ${error.message}` : String(error.message)
+      record(def.project, session, "skip", { engine: "automations", reason: reason.slice(0, 300) }, { home })
+      return failedEntry(home, def, { occurrence, reason: error.message, minutes: Math.round(((now() - started) / 60_000) * 10) / 10, now })
+    } finally {
+      stops.delete(runKey(home, def.id))
+      rmSync(file, { force: true })
+    }
+  }
+  const gate = isLocalModel(env.KRIYA_START_TIER) ? gates.local : gates.cloud
+  const mine = (projectTurn.get(def.project) ?? Promise.resolve()).then(() => gate(work))
+  const turn = mine.catch(() => undefined).then(() => projectTurn.get(def.project) === turn && projectTurn.delete(def.project))
+  projectTurn.set(def.project, turn)
+  return mine
+}
+
+/** The person's Stop, or the window closing: the child is asked to end; its entry says "stopped" */
+export function stopRun(id, home = kriyaHome()) {
+  const stop = stops.get(runKey(home, id))
+  if (!stop) throw new AutomationError(listRunning(home).some((r) => r.id === id) ? "It runs in another Kriya window; stop it there." : "It isn't running now.")
+  stop.abort()
+}
+
+const applying = new Set()
 /**
  * The person's Apply: the patch on a new branch kriya/auto-<id> made from the run's base, in a
  * worktree of its own, committed there; the person's current branch and files are untouched.
@@ -262,10 +360,17 @@ function trimQueue(home) {
 export async function applyEntry(id, { home = kriyaHome() } = {}) {
   const entry = showEntry(id, home)
   if (entry.status !== "review") throw new AutomationError(`Entry ${id} is ${entry.status}; nothing to apply.`)
+  if (applying.has(id)) throw new AutomationError(`Entry ${id} is being applied.`)
+  applying.add(id)
   const branch = `kriya/auto-${id}`
-  const tree = join(home, "automations", "work", `apply-${id}`)
+  const dir = join(home, "automations", "work", `apply-${id}`)
+  const tree = join(dir, "tree")
+  let made = false
   try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    claimRunDir(dir)
     await git(entry.project, ["worktree", "add", "-b", branch, tree, entry.base])
+    made = true
     await git(tree, ["apply", "--check", "--binary", patchFile(home, id)])
     await git(tree, ["apply", "--binary", patchFile(home, id)])
     await git(tree, ["add", "-A"])
@@ -275,10 +380,12 @@ export async function applyEntry(id, { home = kriyaHome() } = {}) {
   } catch (error) {
     // The worktree first: git refuses to delete a branch a worktree still has checked out
     await removeWorktrees(entry.project, [tree])
-    await git(entry.project, ["branch", "-D", branch]).catch(() => undefined)
+    // Only the branch this call made: one that was there before is the person's
+    if (made) await git(entry.project, ["branch", "-D", branch]).catch(() => undefined)
     throw new AutomationError(`Couldn't apply ${id}: ${error.message}`)
   } finally {
-    await removeWorktrees(entry.project, [tree])
+    await removeWorktrees(entry.project, [tree], dir)
+    applying.delete(id)
   }
   writeJson(entryFile(home, id), { ...readJson(entryFile(home, id), {}), status: "applied", branch })
   rmSync(patchFile(home, id), { force: true })
@@ -302,67 +409,66 @@ export function automationsBlocked(env = process.env) {
 }
 
 /**
- * One timer tick: every due definition runs, one at a time; each occurrence once. Engine and skip
- * events go to the run record of the project (session `automation-<id>`).
- * @returns {Promise<object[]>} the queue entries made
+ * One timer tick: every due definition starts, each occurrence once; projects side by side (startRun).
+ * One that still runs from before isn't due again until it ends. Engine and skip events go to the run
+ * record of the project (session `automation-<id>`).
+ * @returns {Promise<object[]>} the queue entries made, once every run has ended
  */
 export async function tick({ home = kriyaHome(), env = process.env, now = () => new Date(), run = runAutomationChild, onEntry = () => {} } = {}) {
-  const made = []
   const blocked = automationsBlocked(env)
   const { automations } = loadAutomations(home)
-  const state = readJson(stateFile(home), { lastRun: {} })
+  const state = readJson(stateFile(home), {})
+  const runs = []
   for (const def of automations) {
-    const occurrence = dueOccurrence(def, state.lastRun?.[def.id], now())
+    if (def.paused) continue
+    const last = [state.lastRun?.[def.id], state.resumed?.[def.id]].filter(Boolean).sort().at(-1)
+    const occurrence = dueOccurrence(def, last, now())
     if (!occurrence) continue
-    const session = `automation-${def.id}`
     if (blocked) {
       // Once per occurrence, not every minute
       if (state.skipped?.[def.id] !== occurrence) {
-        record(def.project, session, "skip", { engine: "automations", reason: blocked }, { home })
-        state.skipped = { ...state.skipped, [def.id]: occurrence }
-        writeJson(stateFile(home), state)
+        record(def.project, `automation-${def.id}`, "skip", { engine: "automations", reason: blocked }, { home })
+        changeState(home, (s) => ({ ...s, skipped: { ...s.skipped, [def.id]: occurrence } }))
       }
       continue
     }
-    // Marked before the run, so a crash mid-run never repeats the occurrence
-    state.lastRun = { ...state.lastRun, [def.id]: occurrence }
-    writeJson(stateFile(home), state)
+    let started
     try {
-      record(def.project, session, "engine", { engine: "automations", mode: def.mode, occurrence }, { home })
-      const entry = await runAutomation(def, { home, env, run, occurrence })
-      made.push(entry)
-      onEntry(entry)
+      started = startRun(def, { home, env, run, occurrence })
     } catch (error) {
-      record(def.project, session, "skip", { engine: "automations", reason: /git/.test(error.message) ? `needs git: ${error.message}` : error.message }, { home })
+      if (error instanceof AutomationError) continue // Still running: the next tick looks again
+      throw error
     }
+    // Marked as it starts, so a crash mid-run never repeats the occurrence
+    changeState(home, (s) => ({ ...s, lastRun: { ...s.lastRun, [def.id]: occurrence } }))
+    runs.push(started.then((entry) => (onEntry(entry), entry)))
   }
-  return made
+  return Promise.all(runs)
 }
 
-/** The host's timer: a tick a minute while the host runs (no new service); returns a stop function */
+/** The host's timer: a tick a minute while the host runs (no new service); returns a stop function that also ends its runs */
 export function startTimer({ every = 60_000, ...options } = {}) {
-  let busy = false
-  const beat = async () => {
-    if (busy) return
-    busy = true
-    try {
-      await tick(options)
-    } catch {}
-    busy = false
-  }
+  const home = options.home ?? kriyaHome()
+  let over = false
+  const beat = () => over || tick(options).catch((error) => process.stderr.write(`kriya automations: ${error.message}\n`))
   const timer = setInterval(beat, every)
   timer.unref?.()
-  beat()
-  return () => clearInterval(timer)
+  recoverRuns(home).catch((error) => process.stderr.write(`kriya automations: ${error.message}\n`)).then(beat)
+  return () => {
+    over = true
+    clearInterval(timer)
+    for (const [key, stop] of stops) if (key.startsWith(`${home}\n`)) stop.abort()
+  }
 }
 
 /** For the page and `kriya automations`: definitions with their next run, refused ones, the queue */
 export function overview(home = kriyaHome(), now = new Date()) {
   const { automations, refused } = loadAutomations(home)
-  const state = readJson(stateFile(home), { lastRun: {} })
+  const state = readJson(stateFile(home), {})
   return {
     automations: automations.map((a) => ({ ...a, next: nextOccurrence(a.schedule, now).toISOString(), lastRun: state.lastRun?.[a.id] ?? null })),
     refused,
+    running: listRunning(home).map(({ pid, ...r }) => r),
     queue: listQueue(home).map(({ base, ...e }) => e),
   }
 }

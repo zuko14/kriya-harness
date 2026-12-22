@@ -1,0 +1,13 @@
+{
+  "name": "@kriya-ai/harness-shell-offline",
+  "description": "Network-off shell for Kriya Harness: the agent's commands have no network, or don't run",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "license": "UNLICENSED"
+}

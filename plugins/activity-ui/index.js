@@ -3,6 +3,7 @@ import { planStatus, stepLabel } from "../../src/loop.js"
 import { kriyaHome } from "../../src/paths.js"
 import { record } from "../../src/runrecord.js"
 import { projectRoot } from "../../src/skill-switches.js"
+import { swarmBoard } from "../../src/swarm.js"
 import { currentVerdict, readProgress } from "../../src/verify.js"
 import { summarizeCheckFailure } from "../loop/index.js"
 
@@ -51,6 +52,7 @@ export function apply(ctx, env = process.env) {
     planOf: (cwd, id) => planStatus(cwd, id),
     progressOf: (cwd, id) => readProgress(projectRoot(cwd), id),
     verdictOf: (cwd, id) => currentVerdict(cwd, id),
+    swarmOf: swarmBoard,
     summarize: summarizeCheckFailure,
     labelForStep: stepLabel,
     recordEngine: (cwd, id) => record(cwd, id, "engine", { engine: "activity-ui" }, { home }),

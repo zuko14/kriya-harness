@@ -339,6 +339,24 @@ export const SEAMS = [
     must: [/"data-tool": "ask_user_question"/],
     users: "plugins/activity-ui (never hides interactive user questions)",
   },
+  {
+    seam: "systemPrompt.context registers changing facts, appended as a runtime-context snapshot with its sections",
+    file: "dsh-agent-loop/lib/index.js",
+    must: [/const SOURCE = "runtime-context";/, /\bsections\b/],
+    users: "src/late-text.js, src/context-meter.js",
+  },
+  {
+    seam: "systemPrompt.context method",
+    file: "dsh-system-prompt/lib/index.js",
+    must: [/\n\tcontext\(context\) \{/],
+    users: "src/late-text.js",
+  },
+  {
+    seam: "the Windows shell says which PowerShell it runs",
+    file: "dsh-pwsh-local/lib/index.js",
+    must: [/get pwshPath\(\) \{/],
+    users: "plugins/loop (PowerShell 5.1 has no &&)",
+  },
   // Harness 3.1 (Kriya-Tavi REAUDIT HXR-67…HXR-71), each behind its own default-off switch
   {
     seam: "compaction.compactNow takes an agent, a signal and an optional command id (no instructions)",
@@ -430,6 +448,98 @@ export const SEAMS = [
     file: "dsh-compaction-basic/lib/index.js",
     must: [/session\.append\("user\/message", checkpointMessage, \{\n\s*surfaceOp: \{\n\s*op: "replace",/, /systemHead\(session, surfaceNodes\[0\]\) === void 0 \? 0 : 1/],
     users: "plugins/clear (/clear)",
+  },
+  {
+    seam: "user-questions/request is a waterfall that names the asking agent",
+    file: "dsh-user-questions/lib/types/types.d.ts",
+    must: [/'user-questions\/request'\(this: Scoped<Agent>, request: AskUserQuestionRequestEvent, next: \(\) => Promise<AskUserQuestionAnswer>\)/, /agent\?: Agent;/],
+    users: "plugins/mission (a session waiting for the person's answer)",
+  },
+  {
+    seam: "uiWorkspace.openSession shows a session by its id",
+    file: "dsh-client-ui-workspace/lib/types/client/navigation.d.ts",
+    must: [/openSession\(target: SessionTarget\): void/],
+    users: "plugins/mission (a card opens its session)",
+  },
+  {
+    seam: "the client's session list: displayTitle and blank per row",
+    file: "dsh-api-session-controller/lib/types/client/sessions/service.d.ts",
+    must: [/displayTitle: string;/, /\n    blank: boolean;/, /byId: Record<SessionId, SessionSummary>;/],
+    users: "plugins/mission (card titles)",
+  },
+  // Session 1A
+  {
+    seam: "the local sandbox provider builds every confined command line: bwrap's options end at '--', Seatbelt's profile is the '-p' text",
+    file: "dsh-sandbox-local/lib/index.js",
+    must: [/async confine\(argv, policy, signal\)/, /argv: \[\s*\.\.\.runnerArgv,\s*"--",\s*\.\.\.argv\s*\]/, /case "bwrap": return \["bwrap", \.\.\.bwrapProfileArgs\(policy\)\]/, /return \["-p", forms\.join\(" "\)\]/, /"\(allow default\)"/],
+    users: "plugins/shell-offline",
+  },
+  {
+    seam: "the sandboxed bash executor confines through ctx.sandbox, except in full access",
+    file: "dsh-bash-sandbox/lib/index.js",
+    must: [/async execute\(spec\) \{\s*const policy = spec\.sandboxPolicy;/, /if \(mode === "danger-full-access"\)/, /this\.ctx\.sandbox\.confine\(/],
+    users: "plugins/shell-offline",
+  },
+  {
+    seam: "the PowerShell executor confines through the same call",
+    file: "dsh-pwsh-sandbox/lib/index.js",
+    must: [/this\.ctx\.sandbox\.confine\(/, /"danger-full-access"/],
+    users: "plugins/shell-offline",
+  },
+  {
+    seam: "a code run confines through ctx.sandbox, except in full access",
+    file: "dsh-ptc-runtime-node/lib/index.js",
+    must: [/policy\.mode === "danger-full-access" \? void 0 : await this\.ctx\.sandbox\.confine\(/],
+    users: "plugins/shell-offline",
+  },
+  {
+    seam: "a session's permission preset by name",
+    file: "dsh-permission-presets/lib/types/index.d.ts",
+    must: [/current\(session: Session\): string;/],
+    users: "plugins/auto-safety (runs only in Auto)",
+  },
+  // Session 1B
+  {
+    seam: "the job registry: followed by events, read without consuming, projected with its spill files",
+    file: "dsh-jobs/lib/types/index.d.ts",
+    must: [/abstract readonly events: JobEvents;/, /abstract readAt\(id: JobId, from: number, caller\?: SessionId\): JobOutputRead;/, /abstract get\(id: JobId, caller\?: SessionId\): JobView;/],
+    users: "plugins/long-jobs",
+  },
+  {
+    seam: "job events and chunks as the registry sends them",
+    file: "dsh-jobs/lib/types/types.d.ts",
+    must: [/readonly type: 'output';\s*readonly id: JobId;/, /subscribe\(filter: JobEventFilter, listener: JobEventListener\): \(\) => void;/, /readonly owners: 'all' \| 'scope';/],
+    users: "plugins/long-jobs",
+  },
+  {
+    seam: "a bash call that outlives its wait becomes a job, with its output so far",
+    file: "dsh-tool-bash/lib/index.js",
+    must: [/kind: "promoted"/, /onExpiry: "none"/, /value\.kind === "background" \? `started background job \$\{value\.jobId\}`/],
+    users: "plugins/long-jobs, plugins/loop (gates that need more than the shell's cap)",
+  },
+  {
+    seam: "job_output's value: the text since the last read and the job's public state",
+    file: "dsh-tool-jobs/lib/index.js",
+    must: [/job: publicJob\(read\.job\)/, /startedAt: job\.startedAt/, /name: "job_output"/, /name: "job_kill"/],
+    users: "plugins/long-jobs",
+  },
+  {
+    seam: "a tools/pre-execute decision: allow, deny with a reason, or cancel",
+    file: "dsh-tools/lib/types/index.d.ts",
+    must: [/PreToolDecision = \{\s*kind: 'allow';\s*\} \| \{\s*kind: 'deny';\s*reason: string;/, /kind: 'cancel';/],
+    users: "plugins/auto-safety",
+  },
+  {
+    seam: "a child session's header names its parent and says it's a subagent",
+    file: "dsh-session/lib/types/types.d.ts",
+    must: [/readonly parentSession\?: SessionId;/, /readonly origin\?: 'subagent';/],
+    users: "plugins/auto-safety (the person's words, not the lead's), plugins/loop decision notes and blind review",
+  },
+  {
+    seam: "a failed compaction ends with an error",
+    file: "dsh-compaction/lib/types/types.d.ts",
+    must: [/'compaction\/end': \{[^}]*error\?: string;/],
+    users: "src/late-text.js, src/decisions.js",
   },
 ]
 

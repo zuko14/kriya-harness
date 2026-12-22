@@ -347,6 +347,28 @@ judged by: 126 fixture tasks with hidden checks (Core 80, Small 30, Long 10,
 Parallel 6). `dry-run` proves the runner with scripted agents for free; paid
 arms need the owner's go-ahead and budget.
 
+### Domain depth (Session 1B): on in Standalone, off by default signed in
+
+- **Tools on this computer** (`--toolchain`): one quick look at which tools
+  of your project's domains are installed, told to the agent before its first
+  request, so it doesn't spend turns finding out. It reads names and versions
+  only, runs nothing slow, installs nothing, and warns when a data store in
+  the project's env files points off this computer. `kriya doctor` shows this
+  project's tools; `kriya doctor --tools` all sixteen domains and how to get
+  what's missing.
+- **Long commands** (`--long-jobs`): a background command (training, a native
+  or container build, a full end-to-end run) is read back as elapsed time,
+  exit code, progress, metrics, errors and the last lines, with the path of
+  the full log. A command that would leave a process nobody can stop (nohup,
+  setsid, a trailing `&`) is refused, with the way to do it.
+- **What runs on this computer** (`kriya stack use`): beside the app and the
+  database, local services, a local cluster, a data and an artifact folder and
+  a simulator. Only this computer is accepted, never a hosted address.
+- **Gates**: `kriya gates use data` also checks keys, nulls, row counts,
+  personal data and rows shared by train and test; `eval` takes limits, an
+  artifact and a repeat run; any gate takes `--timeout-min`.
+  `kriya doctor --gates` proves one detector per domain here.
+
 ## How it's put together
 
 - `bin/kriya.js` signs in, prepares the Kriya profiles in `~/.kriya`

@@ -81,6 +81,14 @@ Fallbacks: with reduced transparency, or where `backdrop-filter` isn't
 drawn, panes turn solid (Sheet, Leaf-sheet). With more contrast, every pane
 gets a solid 1 px edge.
 
+## Kriya's pages
+
+Kriya's own pages in the main column (Run board, Automations, Memory, Hooks,
+Review and the rest) share one set of classes, `.kh-page` in `src/client.js`:
+a Fraunces heading at the same place on every page, glass cards, chip
+buttons, fields in a well, and status tags whose colour is only ever a dot
+beside the word. A page's plugin styles only what no other page has.
+
 ## Type
 
 - **Geist** (variable): interface and conversation text. A plain, technical

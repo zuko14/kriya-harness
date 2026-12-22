@@ -5,7 +5,7 @@ import { compactFile, effectiveSettings } from "./compact-controls.js"
 import { diagnosticsState } from "./diagnostics.js"
 import { featureMatrix } from "./features.js"
 import { loadHooks } from "./hooks.js"
-import { HARNESS3_SWITCHES, HARNESS31_SWITCHES, SAVED_SWITCHES, SET_BY_PERSON, SWITCHES, saveSwitch, savedSwitches } from "./modes.js"
+import { HARNESS3_SWITCHES, HARNESS31_SWITCHES, HARNESS32_SWITCHES, HARNESS33_SWITCHES, SAVED_SWITCHES, SET_BY_PERSON, SWITCHES, saveSwitch, savedSwitches } from "./modes.js"
 import { readServers } from "./my-mcp.js"
 import { kriyaHome } from "./paths.js"
 import { offFor, projectRoot, readSwitches } from "./skill-switches.js"
@@ -35,13 +35,13 @@ const WHY = Object.freeze({
   "github-write": "lets the agent write to GitHub after your approval",
 })
 
-const era = (flag) => (HARNESS31_SWITCHES.includes(flag) ? "3.1" : HARNESS3_SWITCHES.includes(flag) ? "3.0" : "core")
+const era = (flag) => (HARNESS33_SWITCHES.includes(flag) ? "3.3" : HARNESS32_SWITCHES.includes(flag) ? "3.2" : HARNESS31_SWITCHES.includes(flag) ? "3.1" : HARNESS3_SWITCHES.includes(flag) ? "3.0" : "core")
 
 /** Every switch's row: group, state, who set it, whether it needs a restart to match what's saved */
 export function settingsRows({ env = process.env, home = kriyaHome() } = {}) {
   const person = new Set((env[SET_BY_PERSON] ?? "").split(",").filter(Boolean))
   const saved = savedSwitches(join(home, "switches.json"))
-  const checks = new Map([...featureMatrix({ env, home }), ...featureMatrix({ env, home, list: HARNESS31_SWITCHES })].map((r) => [r.switch, r]))
+  const checks = new Map([...featureMatrix({ env, home }), ...featureMatrix({ env, home, list: [...HARNESS31_SWITCHES, ...HARNESS32_SWITCHES, ...HARNESS33_SWITCHES] })].map((r) => [r.switch, r]))
   return SWITCHES.map(([flag, variable, byDefault]) => {
     const on = env[variable] === "on"
     const check = checks.get(flag)

@@ -1,0 +1,13 @@
+{
+  "name": "@kriya-ai/harness-long-jobs",
+  "description": "Long commands for Kriya Harness: a background job's output read back as status, metrics, errors and a tail",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "license": "UNLICENSED"
+}

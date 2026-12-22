@@ -22,7 +22,7 @@ import { startGatewayProxy } from "../src/gateway-proxy.js"
 import { validateAction } from "../src/github-write.js"
 import { createGovernor, GovernorRefusal } from "../src/governor.js"
 import { launchEnv } from "../src/launch.js"
-import { pythonLiterals, repairArguments, repairingStream } from "../src/local-stream.js"
+import { repairArguments, repairingStream, tidyJson } from "../src/local-stream.js"
 import { capResult, mcpSession, readCapped } from "../src/mcp.js"
 import { browserCommand } from "../src/mcp-oauth.js"
 import { confirmAll, listMemory, markSessionUntrusted, memoryDir, noteToolResult, saveMemory, sessionUntrusted, untrustedDir } from "../src/memory-local.js"
@@ -302,7 +302,7 @@ test("W1-09: repairingStream: CRLF events, sparse and negative indices, Python l
   assert.equal(sparse[0].index, 0)
   assert.equal(sparse[0].function.name, "glob")
   // True/False/None only outside strings
-  assert.equal(pythonLiterals(`{"a": True, "s": "d = {'a': True}", "n": [None, False]}`), `{"a": true, "s": "d = {'a': True}", "n": [null, false]}`)
+  assert.equal(tidyJson(`{"a": True, "s": "d = {'a': True}", "n": [None, False]}`), `{"a": true, "s": "d = {'a': True}", "n": [null, false]}`)
   assert.equal(JSON.parse(repairArguments(`{"code": "d = {'a': True}", x: True}`)).code, "d = {'a': True}")
   // passthrough: a valid stream comes out byte for byte (LF and CRLF, usage after the finish)
   for (const nl of ["\n", "\r\n"]) {

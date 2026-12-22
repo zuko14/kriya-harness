@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
-import {
-  basename,
-  dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path"
+import nodePath, { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve } from "node:path"
+
+import { safeRealpath } from "./skill-switches.js"
 
 // Code reconnaissance (KRIYA_RECON=on, `--recon`): look before reading. The
 // outline lists a file's symbols with their line numbers; impact lists the
@@ -82,8 +82,8 @@ export function outline(cwd, path) {
 
 function sourceFiles(root) {
   try {
-    const listed = execFileSync("git", ["ls-files", "-co", "--exclude-standard"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 })
-    return listed.split("\n").filter((f) => FAMILY[extname(f)]).slice(0, MAX_FILES)
+    const listed = execFileSync("git", ["ls-files", "-z", "-co", "--exclude-standard"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 })
+    return listed.split("\0").filter((f) => FAMILY[extname(f)]).slice(0, MAX_FILES)
   } catch {
     const out = []
     const walk = (dir) => {
@@ -97,7 +97,7 @@ function sourceFiles(root) {
         if (out.length >= MAX_FILES || entry.name.startsWith(".") || SKIP.has(entry.name)) continue
         const path = join(dir, entry.name)
         if (entry.isDirectory()) walk(path)
-        else if (FAMILY[extname(entry.name)]) out.push(relative(root, path))
+        else if (FAMILY[extname(entry.name)]) out.push(toPosix(relative(root, path)))
       }
     }
     walk(root)
@@ -105,22 +105,74 @@ function sourceFiles(root) {
   }
 }
 
-const SPECIFIER = /(?:from\s+|import\s+|require\(\s*|import\(\s*|vi\.mock\(\s*)["']([^"']+)["']/g
-const PY_IMPORT = /^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))/gm
+const SPECIFIER = /(?:from\s+|import\s+|require\(\s*|import\(\s*|(?:vi|jest)\.mock\(\s*)["']([^"']+)["']/g
+const PY_FROM = /^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+(\([^)]*\)|[^\n#]+)/gm
+const PY_IMPORT = /^[ \t]*import[ \t]+([^\n#]+)/gm
 const toPosix = (rel) => String(rel).replaceAll("\\", "/")
-const stem = (rel) => toPosix(rel).replace(/\.[^./]+$/, "").replace(/\/index$/, "")
+const stem = (rel) => toPosix(rel).replace(/\.[^./]+$/, "").replace(/\/index$/, "").replace(/^index$/, ".")
 // git ls-files emits `/`, while Windows walk/normalize emits `\`; look up verbatim first, then POSIX
 const lookupGraph = (map, rel) => map.get(rel) ?? map.get(toPosix(rel))
 
-// tsconfig's `paths` ("@/*": ["./*"]): how most TypeScript projects import across folders
+/** JSON with comments and trailing commas (tsconfig.json and friends), parsed; text inside strings is left alone */
+export const jsonc = (text) =>
+  JSON.parse(
+    String(text)
+      .replace(/^\uFEFF/, "")
+      .replace(/("(?:\\.|[^"\\])*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (_, string) => string ?? "")
+      .replace(/("(?:\\.|[^"\\])*")|,(?=\s*[}\]])/g, (_, string) => string ?? ""),
+  )
+
+// tsconfig's `paths` ("@/*": ["./*"], "@db": ["./src/db.ts"]) and `baseUrl`: how most TypeScript projects import
+// across folders. shortcut: this folder's tsconfig only, not what it extends
 function pathAliases(root) {
   try {
-    const text = readFileSync(join(root, "tsconfig.json"), "utf8").replace(/^\s*\/\/.*$/gm, "")
-    const paths = JSON.parse(text).compilerOptions?.paths ?? {}
-    return Object.entries(paths).flatMap(([from, [to]]) => (from.endsWith("/*") && to?.endsWith("/*") ? [{ from: from.slice(0, -1), to: normalize(to.slice(0, -1)) }] : []))
+    const { baseUrl, paths = {} } = jsonc(readFileSync(join(root, "tsconfig.json"), "utf8")).compilerOptions ?? {}
+    const base = typeof baseUrl === "string" ? baseUrl : "."
+    const out = Object.entries(paths).flatMap(([from, [to] = []]) => {
+      if (typeof to !== "string") return []
+      if (from.endsWith("/*") && to.endsWith("/*")) return [{ from: from.slice(0, -1), to: normalize(join(base, to.slice(0, -1))) }]
+      return from.includes("*") || to.includes("*") ? [] : [{ exact: from, to: normalize(join(base, to)) }]
+    })
+    return typeof baseUrl === "string" ? [...out, { from: "", to: normalize(base) }] : out
   } catch {
     return []
   }
+}
+
+/** Python modules by dotted path (`a/b`), and by every shorter ending of it, first listed first */
+function pythonModules(files) {
+  const exact = new Map()
+  const endings = new Map()
+  for (const rel of files) {
+    if (!rel.endsWith(".py")) continue
+    const path = toPosix(rel).replace(/\.py$/, "").replace(/\/__init__$/, "")
+    if (!exact.has(path)) exact.set(path, rel)
+    for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) if (!endings.has(path.slice(i + 1))) endings.set(path.slice(i + 1), rel)
+  }
+  return { exact, endings }
+}
+
+/** The project files a Python file's import statements name */
+function* pythonImports(rel, text, { exact, endings }) {
+  const here = toPosix(dirname(rel))
+  const at = (folder, path) => exact.get(folder === "." ? path : path ? `${folder}/${path}` : folder)
+  // Absolute: from the root, else beside the file (a script's own folder), else wherever the path ends so (src/)
+  const find = (path) => exact.get(path) ?? at(here, path) ?? endings.get(path)
+  const names = (list) => list.replace(/[()\\]/g, " ").replace(/#[^\n]*/g, "").split(",").map((n) => n.trim().split(/\s+/)[0]).filter((n) => /^[\w.]+$/.test(n))
+  for (const [, dots, module, list] of text.matchAll(PY_FROM)) {
+    const path = module.replaceAll(".", "/")
+    if (!dots) {
+      yield find(path)
+      // `from package import module`
+      for (const name of names(list)) yield find(`${path}/${name}`)
+      continue
+    }
+    let folder = here
+    for (let up = 1; up < dots.length; up++) folder = toPosix(dirname(folder))
+    if (path) yield at(folder, path)
+    for (const name of names(list)) yield at(folder, path ? `${path}/${name}` : name)
+  }
+  for (const [, list] of text.matchAll(PY_IMPORT)) for (const name of names(list)) yield find(name.replaceAll(".", "/"))
 }
 
 /**
@@ -133,6 +185,12 @@ export function importGraph(root) {
   const files = sourceFiles(root)
   const stems = new Map(files.map((rel) => [stem(normalize(rel)), rel]))
   const aliases = pathAliases(root)
+  const modules = pythonModules(files)
+  // The path as written first: in `./user.service` the dot is part of the name, not an extension
+  const target = (path) => {
+    const p = toPosix(normalize(path)).replace(/(.)\/$/, "$1")
+    return stems.get(p) ?? stems.get(stem(p))
+  }
   const texts = new Map()
   const importedBy = new Map()
   const importsOf = new Map()
@@ -153,24 +211,25 @@ export function importGraph(root) {
     }
     texts.set(rel, text)
     for (const [, spec] of text.matchAll(SPECIFIER)) {
-      if (spec.startsWith(".")) edge(rel, stems.get(stem(normalize(join(dirname(rel), spec)))))
+      if (spec.startsWith(".")) edge(rel, target(join(dirname(rel), spec)))
       else {
-        const alias = aliases.find((a) => spec.startsWith(a.from))
-        if (alias) edge(rel, stems.get(stem(normalize(join(alias.to, spec.slice(alias.from.length))))))
+        const alias = aliases.find((a) => (a.exact ? spec === a.exact : spec.startsWith(a.from)))
+        if (alias) edge(rel, target(alias.exact ? alias.to : join(alias.to, spec.slice(alias.from.length))))
       }
     }
-    if (rel.endsWith(".py"))
-      for (const [, a, b] of text.matchAll(PY_IMPORT)) {
-        const dotted = (a ?? b).replaceAll(".", "/")
-        edge(rel, stems.get(dotted) ?? [...stems.keys()].filter((k) => k.endsWith(`/${dotted}`)).map((k) => stems.get(k))[0])
-      }
+    if (rel.endsWith(".py")) for (const to of pythonImports(rel, text, modules)) edge(rel, to)
   }
   return { root, files, importedBy, importsOf, text: (rel) => texts.get(rel) ?? "" }
 }
 
+/** A path as the graph names it: relative to the project's folder, with `/` */
+export const projectPath = (root, target, p = nodePath) => toPosix(p.normalize(p.isAbsolute(target) ? p.relative(root, target) : target))
+
 /** Project files that import `target`, by what their import statements resolve to */
 export function importers(root, target, graph = importGraph(root)) {
-  return [...(lookupGraph(graph.importedBy, normalize(target)) ?? [])]
+  // An absolute path may name the folder by another of its names (/var and /private/var)
+  const rel = isAbsolute(target) ? projectPath(safeRealpath(root), safeRealpath(target)) : projectPath(root, target)
+  return [...(lookupGraph(graph.importedBy, rel) ?? [])]
 }
 
 const TEST_PATH = /(^|\/)(tests?|__tests__|spec|specs)\/|\.(test|spec)\.[^/]+$|(^|\/)test_[^/]+\.py$|_test\.(py|go)$/

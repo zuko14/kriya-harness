@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 
 // The strict loop (KRIYA_STRICT_LOOP=on, `--strict-loop`; Kriya repository,
 // docs/kriya-harness/harness_upgradation/KRIYA_CODING_HARNESS_REPORT.md): the
@@ -90,7 +90,7 @@ export const isSource = (rel) => SOURCE.test(rel)
 const quote = (text, platform = process.platform) => (platform === "win32" ? `'${text.replace(/'/g, "''")}'` : `'${text.replace(/'/g, `'\\''`)}'`)
 let windowsPython
 // Windows has `python` (python.org, conda) or only the `py` launcher; the Store's WindowsApps stub isn't Python
-const python = (platform = process.platform) => {
+export const python = (platform = process.platform) => {
   if (platform !== "win32") return "python3"
   if (windowsPython === undefined) {
     const where = (bin) => spawnSync("where", [bin], { encoding: "utf8", windowsHide: true }).stdout?.split(/\r?\n/).filter((l) => l.trim() && !/\\WindowsApps\\/i.test(l)) ?? []
@@ -126,49 +126,129 @@ export function syntaxCommand(paths, platform = process.platform) {
   return parts.length ? parts.join(" && ") : undefined
 }
 
-/** How this project runs named test files, or undefined when it can't be told */
-function testCommand(root, tests, platform = process.platform) {
-  const scripts = (() => {
-    try {
-      return JSON.stringify(JSON.parse(read(join(root, "package.json")) ?? "{}").scripts ?? {})
-    } catch {
-      return "{}"
-    }
-  })()
-  const files = tests.map((t) => quote(t, platform)).join(" ")
-  // Before the JS runners: a polyglot repository's Python tests never go to vitest or jest
-  if (tests.every((t) => t.endsWith(".py"))) return `${python(platform)} -m pytest -q ${files}`
-  if (/vitest/.test(scripts)) return `npx --no-install vitest run ${files}`
-  if (/jest/.test(scripts)) return `npx --no-install jest ${files}`
-  if (/node --test/.test(scripts)) return `node --test ${files}`
-  return undefined
+// Config files their own tools read as JSON with comments
+const COMMENTED_JSON = /(^|\/)((ts|js)config[^/]*|\.eslintrc|\.babelrc|\.swcrc|\.hintrc|tslint|turbo|biome|deno|api-extractor|devcontainer|\.devcontainer)\.json$|(^|\/)\.vscode\//
+// Inputs of tests, often broken on purpose
+const FIXTURE = /(^|\/)(fixtures?|__fixtures__|testdata|test-data)\//
+const PY_NEW = /^\s*(match|case)\s.+:\s*(#.*)?$|\bexcept\*|^\s*type\s+\w+.*=|^\s*(def|class)\s+\w+\[/m
+
+/** The first `name` in `folder` or a folder above it, up to `top` */
+function above(folder, name, top) {
+  for (let dir = folder; ; dir = dirname(dir)) {
+    if (existsSync(join(dir, name))) return join(dir, name)
+    if (dir === top || dirname(dir) === dir) return undefined
+  }
+}
+const packageOf = (folder, top) => {
+  try {
+    return JSON.parse(read(above(folder, "package.json", top)) ?? "{}")
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * Whether the plain parsers (`node --check`, Python's ast, JSON.parse) can judge this file. JSX or untyped ESM in a
+ * `.js`, a config that allows comments, and Python newer than the interpreter may be are valid files those parsers
+ * refuse, so they get no syntax rung: the project's own check decides.
+ */
+export function parseable(root, rel) {
+  const path = String(rel).replaceAll("\\", "/")
+  if (FIXTURE.test(path) || COMMENTED_JSON.test(path)) return false
+  if (path.endsWith(".py")) return !PY_NEW.test(read(join(root, rel)) ?? "")
+  if (!path.endsWith(".js")) return true
+  const text = read(join(root, rel)) ?? ""
+  if (/<\/[A-Za-z][\w.:-]*\s*>|\/>|<>|@flow\b/.test(text)) return false
+  return !/^\s*(import\b(?!\s*[(.])|export\b)/m.test(text) || packageOf(dirname(join(root, rel))).type === "module"
+}
+
+const PY_TEST = /(^|\/)(test_[^/]*|[^/]*_test)\.py$/
+const JS_TEST = /\.(test|spec)\.[cm]?[jt]sx?$/
+
+/** How this project starts pytest: as the person's confirmed check does, else its virtual environment, else plain Python */
+function pytest(root, top, platform, check) {
+  const said = /^(.*\bpytest)(?=\s|$)/.exec(check ?? "")?.[1]
+  if (said && !/\bcd\s|[;|<>`$]|\b(tox|nox|make|npm|pnpm|yarn|bun|just|task|docker)\b/.test(said)) return { start: said }
+  for (const venv of [".venv", "venv"]) {
+    const bin = above(root, join(venv, ...(platform === "win32" ? ["Scripts", "python.exe"] : ["bin", "python"])), top)
+    if (bin) return { start: `${platform === "win32" ? "& " : ""}${quote(bin, platform)} -m pytest` }
+  }
+  return { start: `${python(platform)} -m pytest`, guess: true }
+}
+
+/** The commands that run these test files, one per runner, each with the files its runner collects */
+function testCommands(root, tests, platform, { top = root, check } = {}) {
+  const list = (files) => files.map((t) => quote(t, platform)).join(" ")
+  const out = []
+  const py = tests.filter((t) => PY_TEST.test(t))
+  if (py.length) {
+    const { start, guess } = pytest(root, top, platform, check)
+    out.push({ runner: "pytest", files: py, command: `${start} -q ${list(py)}`, ...(guess && { guess }) })
+  }
+  const scripts = JSON.stringify(packageOf(root, top).scripts ?? {})
+  const js = (runner, files, start) => files.length && out.push({ runner, files, command: `${start} ${list(files)}` })
+  if (/vitest/.test(scripts)) js("vitest", tests.filter((t) => JS_TEST.test(t)), "npx --no-install vitest run")
+  else if (/jest/.test(scripts)) js("jest", tests.filter((t) => JS_TEST.test(t) || /(^|\/)__tests__\/.*\.[cm]?[jt]sx?$/.test(t)), "npx --no-install jest")
+  // A loader named in the script (tsx, ts-node) isn't in this command, so TypeScript tests wait for the whole check
+  else if (/node\b[^"]*--test\b/.test(scripts)) js("node", tests.filter((t) => (/--(import|loader|require|experimental-loader)\b|\s-r\s/.test(scripts) ? /\.[cm]?js$/ : /\.[cm]?[jt]s$/).test(t)), "node --test")
+  return out
+}
+
+/**
+ * Whether a rung's result says nothing about the change: its tool isn't there or found no tests to run. The person's
+ * confirmed check decides then; a rung never fails a step for the computer's sake.
+ */
+export function saysNothing(rung, { exitCode, output = "", timedOut } = {}) {
+  if (timedOut) return false
+  if (exitCode === 127 || exitCode === 9009 || /could not determine executable to run|npx canceled due to missing packages|Python was not found/i.test(output)) return true
+  if (rung.runner === "pytest") return [4, 5].includes(exitCode) || (rung.guess && exitCode !== 1) || /No module named '?pytest\b/.test(output)
+  return (rung.runner === "vitest" && /No test files found/i.test(output)) || (rung.runner === "jest" && /No tests found/i.test(output))
+}
+
+/**
+ * Windows PowerShell 5.1 (DSH's fallback where PowerShell 7 isn't installed) has no `&&`: the same fail-fast chain in
+ * words it knows. Only a plain chain is rewritten; anything with `||`, `;` or a block is left as written.
+ */
+export function powershell5(command, shell, platform = process.platform) {
+  if (platform !== "win32" || !/(^|[\\/])powershell(\.exe)?$/i.test(shell ?? "") || !command.includes("&&")) return command
+  const bare = command.replace(/"[^"]*"|'[^']*'/g, (s) => "_".repeat(s.length))
+  if (/\|\||[;{}\n]/.test(bare)) return command
+  const parts = []
+  let from = 0
+  for (let at = bare.indexOf("&&"); at >= 0; at = bare.indexOf("&&", from)) {
+    parts.push(command.slice(from, at).trim())
+    from = at + 2
+  }
+  parts.push(command.slice(from).trim())
+  return parts.join("; if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }; ")
 }
 
 /**
  * The rungs under the person's check, cheapest first, for the files that
  * changed. `names` keeps a rung to this work: a type error elsewhere in the
  * project is older than this change and isn't the builder's to fix.
- * @param {string} root the repository's top folder
- * @param {string[]} changed paths relative to it
+ * @param {string} root the folder the commands run in; every path is relative to it
+ * @param {string[]} changed
  * @param {string[]} [tests] test files the change affects (src/recon.js)
  * @param {string[]} [neighbours] the blast radius's other test files (defensive)
- * @returns {Array<{ level: number, name: string, command: string, kind?: string, names?: string[] }>}
+ * @param {{ top?: string, check?: string }} [project] the repository's top folder, and the person's confirmed check
+ * @returns {Array<{ level: number, name: string, command: string, kind?: string, names?: string[], runner?: string, guess?: boolean, files?: string[], targeted?: boolean }>}
  */
-export function ladder(root, changed, tests = [], neighbours = [], platform = process.platform) {
+export function ladder(root, changed, tests = [], neighbours = [], platform = process.platform, project = {}) {
+  const { top = root } = project
   const present = changed.filter((rel) => existsSync(join(root, rel)))
   const rungs = []
-  const syntax = syntaxCommand(present, platform)
+  const syntax = syntaxCommand(present.filter((rel) => parseable(root, rel)), platform)
   if (syntax) rungs.push({ level: 1, name: "syntax", command: syntax, kind: "syntax" })
-  if (present.some((rel) => /\.tsx?$/.test(rel)) && existsSync(join(root, "tsconfig.json")) && existsSync(join(root, "node_modules", ".bin", "tsc")))
+  if (present.some((rel) => /\.tsx?$/.test(rel)) && above(root, "tsconfig.json", top) && above(root, join("node_modules", ".bin", "tsc"), top))
     rungs.push({ level: 2, name: "types", command: "npx --no-install tsc --noEmit", kind: "type", names: present })
-  if (tests.length) {
-    const command = testCommand(root, tests.slice(0, 10), platform)
-    if (command) rungs.push({ level: 3, name: "affected tests", command, targeted: true })
-  }
+  const runs = (files, name) => testCommands(root, files, platform, project).map((run) => ({ level: 3, name, ...run }))
+  // Tests outside the session's folder belong to another package's runner
+  const mine = (files) => files.filter((rel) => !rel.startsWith("../"))
+  const affected = runs(mine(tests), "affected tests")
+  // "Targeted" lets a step pass on these alone (tiered tests), so only when they are all of the affected tests
+  const all = affected.reduce((n, r) => n + r.files.length, 0) === tests.length
+  rungs.push(...affected.map((r) => ({ ...r, ...(all && { targeted: true }) })))
   // Slower, so after the tests of the code itself: a failure there costs seconds, not minutes
-  if (neighbours.length) {
-    const command = testCommand(root, neighbours, platform)
-    if (command) rungs.push({ level: 3, name: "neighbouring tests", command })
-  }
-  return rungs
+  return [...rungs, ...runs(mine(neighbours), "neighbouring tests")]
 }

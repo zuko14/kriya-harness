@@ -50,14 +50,15 @@ export function isPrivateAddress(address) {
     )
   }
   if (kind === 6) {
-    if (ip === "::" || ip === "::1") return true
-    const mapped = /^(?:0{0,4}:){0,5}(?::|ffff:)(\d{1,3}(?:\.\d{1,3}){3})$/.exec(ip)?.[1] ?? /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(ip)?.[1]
-    if (mapped) return isPrivateAddress(mapped)
-    const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip)
-    if (hex) return isPrivateAddress(`${parseInt(hex[1], 16) >> 8}.${parseInt(hex[1], 16) & 255}.${parseInt(hex[2], 16) >> 8}.${parseInt(hex[2], 16) & 255}`)
-    const first = parseInt(ip.split(":")[0] || "0", 16)
-    // fc00::/7 unique local, fe80::/10 link-local, ff00::/8 multicast, 64:ff9b::/96 NAT64, 2001:db8::/32 docs
-    return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00 || ip.startsWith("64:ff9b:") || ip.startsWith("2001:db8:")
+    // One spelling (compressed, hex) for every way to write it; a zone (fe80::1%en0) is only ever link-local
+    if (!URL.canParse(`http://[${ip}]`)) return true
+    const host = new URL(`http://[${ip}]`).hostname.slice(1, -1)
+    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host)
+    if (mapped) return isPrivateAddress(mapped.slice(1).flatMap((h) => [parseInt(h, 16) >> 8, parseInt(h, 16) & 255]).join("."))
+    const [first, second] = host.split(":").map((h) => parseInt(h || "0", 16))
+    // Public is global unicast (2000::/3) alone, without 2001::/23 (Teredo and other protocol addresses),
+    // 2001:db8::/32 and 3fff::/20 (documentation) and 2002::/16 (6to4, which carries an IPv4 address inside)
+    return first >> 13 !== 1 || (first === 0x2001 && (second < 0x200 || second === 0xdb8)) || first === 0x2002 || (first === 0x3fff && second < 0x1000)
   }
   return false
 }
@@ -171,9 +172,28 @@ export async function startEgressProxy({ schemes = ["https:"], resolve = lookupA
 // A CAPTCHA, a bot check or a verification wall: the person takes over, Kriya never solves one
 const CHALLENGE = [/\bcaptcha\b/i, /recaptcha|hcaptcha|turnstile|arkose|funcaptcha/i, /are you (a )?(human|robot)/i, /verify (that )?you are (a )?human/i, /unusual traffic from your/i, /press (and|&) hold/i, /checking (if the site connection is secure|your browser)/i, /cf-(challenge|chl)/i, /\/cdn-cgi\/challenge-platform\//i]
 
+// The sentence Google has a site show when it hides reCAPTCHA's badge: a notice, not a question
+const BADGE_NOTICE = /this site is protected by recaptcha(?: enterprise)?,? and the google\s+privacy policy\s+and\s+terms of service\s+apply/gi
+
+/**
+ * What one of Google's own reCAPTCHA frames is: the invisible "badge", which asks nothing, or the "popup"
+ * that holds a challenge once there is one. Undefined for the checkbox and for anything else.
+ */
+export function recaptchaFrame(url) {
+  try {
+    const { hostname, pathname, searchParams } = new URL(url)
+    const [, kind] = /^\/recaptcha\/(?:api2|enterprise)\/(anchor|bframe)$/.exec(pathname) ?? []
+    if (!kind || !["www.google.com", "www.recaptcha.net"].includes(hostname)) return undefined
+    if (kind === "bframe") return "popup"
+    return searchParams.getAll("size").join() === "invisible" ? "badge" : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** Whether a page is a challenge, from its address, title, visible text and frame addresses */
 export function detectChallenge({ url = "", title = "", text = "", frames = [] } = {}) {
-  const hay = [url, title, String(text).slice(0, 4000), ...frames].join("\n")
+  const hay = [url, title, String(text).slice(0, 4000).replace(BADGE_NOTICE, ""), ...frames].join("\n")
   return CHALLENGE.some((re) => re.test(hay))
 }
 
@@ -273,6 +293,7 @@ export class WebBrowser {
     this.target = target
     this.pages = new Map()
     this.refs = new Map()
+    this.statuses = new WeakMap() // page → the HTTP status it was last served with
     this.blocked = []
     this.opening = 0
   }
@@ -361,6 +382,7 @@ export class WebBrowser {
     try {
       const page = await ctx.newPage()
       this.pages.set(session, page)
+      page.on("response", (r) => r.request().isNavigationRequest() && r.frame() === page.mainFrame() && this.statuses.set(page, r.status()))
       return page
     } finally {
       this.opening--
@@ -380,7 +402,22 @@ export class WebBrowser {
 
   async challenge(page) {
     const text = await page.evaluate(VISIBLE_TEXT).catch(() => "")
-    return detectChallenge({ url: page.url(), title: await page.title().catch(() => ""), text, frames: page.frames().map((f) => f.url()) })
+    const frames = []
+    for (const frame of page.frames()) if (!(await this.quiet(page, frame))) frames.push(frame.url())
+    return detectChallenge({ url: page.url(), title: await page.title().catch(() => ""), text, frames })
+  }
+
+  /** Whether a frame is reCAPTCHA asking nothing: its invisible badge, or its popup while hidden. In doubt, or on a page served as a refusal, no */
+  async quiet(page, frame) {
+    const kind = recaptchaFrame(frame.url())
+    if (!kind || [403, 429, 503].includes(this.statuses.get(page))) return false
+    if (kind === "badge") return true
+    return frame.frameElement().then((el) => el.isVisible()).then((shown) => !shown, () => false)
+  }
+
+  /** On a page with the badge, Google scores whatever is sent: Kriya reads and follows links there, the person sends */
+  refuseOnBadge(page) {
+    if (page.frames().some((f) => recaptchaFrame(f.url()))) throw new WebBrowseError("This page checks for automated use when something is sent (an invisible reCAPTCHA): the person sends it themselves.")
   }
 
   /**
@@ -495,6 +532,7 @@ export class WebBrowser {
     const { page, handle, info } = await this.element(session, ref)
     if (isSensitive(info)) throw new WebBrowseError("That's a password, code or payment field: Kriya never touches those. The person types it themselves.")
     if (submitsPasswordForm(info)) throw new WebBrowseError("That button sends a sign-in form: signing in is the person's own step.")
+    if (info.tag !== "a") this.refuseOnBadge(page)
     const watch = this.watchNav(page)
     const before = page.url()
     await handle.click({ timeout: 10_000 })
@@ -513,6 +551,7 @@ export class WebBrowser {
   async submit(session, ref) {
     const { page, handle, info } = await this.element(session, ref)
     if (isSensitive(info) || info.inPasswordForm) throw new WebBrowseError("That form asks for a password: signing in is the person's own step.")
+    this.refuseOnBadge(page)
     const watch = this.watchNav(page)
     const before = page.url()
     await handle.evaluate((el) => (el.form ?? el.closest("form"))?.requestSubmit())

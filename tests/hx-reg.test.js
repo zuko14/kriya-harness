@@ -5,7 +5,7 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 
 import { planTiers } from "../src/launch.js"
-import { applyWorkforce, HARNESS3_SWITCHES, HARNESS31_SWITCHES, STANDALONE_SWITCHES, switchEnv, SWITCHES, WORKFORCE_SWITCHES } from "../src/modes.js"
+import { applyWorkforce, HARNESS3_SWITCHES, HARNESS31_SWITCHES, HARNESS32_SWITCHES, HARNESS33_SWITCHES, STANDALONE_SWITCHES, switchEnv, SWITCHES, WORKFORCE_SWITCHES } from "../src/modes.js"
 import { startFakeKriya } from "./fake-kriya.js"
 import { SESSIONS, snapshot } from "./fixtures/hx/sessions.js"
 
@@ -86,10 +86,30 @@ test("HXT-REG-01: every profile keeps 2.6.0's composed config; new rows only, ea
   }
 })
 
+// Session 1B (2026-12-22): the owner's brief rewrites all 13 non-editing skills, and Standalone puts the best picks'
+// bodies in the prompt. So an inlined body may differ from 2.6.0's only by being, word for word, the one this package
+// ships; which skills are picked, their order and everything around them must still be 2.6.0's. Snapshots unedited.
+const SHIPPED = Object.fromEntries(json(join(ROOT, "kriya-skills", "index.json")).items.filter((s) => !s.editing).map((s) => [s.id, s.body.trim()]))
+const skillText = (requests, sameAs) =>
+  JSON.parse(JSON.stringify(requests), (_key, value) =>
+    typeof value === "string" ? value.replace(/<skill_content name="([\w.:-]+)">\n([\s\S]*?)\n<\/skill_content>/g, (whole, id, body) => (SHIPPED[id] && sameAs(id, body) ? `<skill ${id}>` : whole)) : value,
+  )
+
+test("HXT-REG-02: only a skill's shipped text is excused; another text, another pick or anything around it still fails", () => {
+  const same = (id, body) => body === SHIPPED[id]
+  const prompt = (id, body, rest = "") => [{ messages: [{ role: "system", content: `Before\n<skill_content name="${id}">\n${body}\n</skill_content>\nAfter${rest}` }] }]
+  const recorded = skillText(prompt("kriya-tdd", "2.6.0's text"), () => true)
+  assert.deepEqual(skillText(prompt("kriya-tdd", SHIPPED["kriya-tdd"]), same), recorded)
+  assert.notDeepEqual(skillText(prompt("kriya-tdd", `${SHIPPED["kriya-tdd"]} more`), same), recorded)
+  assert.notDeepEqual(skillText(prompt("kriya-lean", SHIPPED["kriya-lean"]), same), recorded)
+  assert.notDeepEqual(skillText(prompt("kriya-tdd", SHIPPED["kriya-tdd"], "!"), same), recorded)
+  assert.equal(SHIPPED["kriya-edit-core"], undefined)
+})
+
 // The real pinned DSH with a scripted model; 2.6.0 snapshots were recorded on macOS (bash vs pwsh on Windows)
 for (const name of Object.keys(SESSIONS)) {
   test(`HXT-REG-02: ${name}: the first two agent requests equal 2.6.0's`, { timeout: 240000, skip: process.platform === "win32" && "2.6.0 snapshots were recorded on macOS (bash vs pwsh); HXT-REG-03 verifies modes3 parity on Windows" }, async () => {
-    assert.deepEqual(await snapshot(name), json(join(HX, "snapshots", `${name}.json`)))
+    assert.deepEqual(skillText(await snapshot(name), (id, body) => body === SHIPPED[id]), skillText(json(join(HX, "snapshots", `${name}.json`)), () => true))
   })
 }
 
@@ -97,11 +117,16 @@ for (const name of Object.keys(SESSIONS)) {
 const H3 = SWITCHES.filter(([flag]) => HARNESS3_SWITCHES.includes(flag)).map(([, variable]) => variable)
 // Harness 3.1: each switch variable "off" by default, in every mode
 const H31 = SWITCHES.filter(([flag]) => HARNESS31_SWITCHES.includes(flag)).map(([, variable]) => variable)
+// Session 1A's switches: off by default in every mode; Standalone turns on only the two that can't refuse a command
+const OPT_IN = ["shell-offline", "auto-safety"]
+const H32 = SWITCHES.filter(([flag]) => HARNESS32_SWITCHES.includes(flag)).map(([, variable]) => variable)
+// Session 1B's: off by default in every mode, both on in Standalone
+const H33 = SWITCHES.filter(([flag]) => HARNESS33_SWITCHES.includes(flag)).map(([, variable]) => variable)
 const envOf = (list, advertised) => {
   const env = {}
   switchEnv([], env, {})
   applyWorkforce(env, advertised, list)
-  for (const variable of [...H3, ...H31]) {
+  for (const variable of [...H3, ...H31, ...H32, ...H33]) {
     assert.equal(env[variable], "off", variable)
     delete env[variable]
   }
@@ -118,6 +143,16 @@ test("HXT-REG-04/05: signed-in workforce list keeps no 3.0/3.1 switch; Standalon
     assert.ok(!WORKFORCE_SWITCHES.includes(flag), `workforce must not include ${flag}`)
     assert.ok(STANDALONE_SWITCHES.includes(flag), `standalone must include ${flag}`)
   }
+  for (const flag of HARNESS32_SWITCHES) {
+    assert.ok(![...HARNESS3_SWITCHES, ...HARNESS31_SWITCHES, ...WORKFORCE_SWITCHES].includes(flag), `only in its own list: ${flag}`)
+    assert.equal(STANDALONE_SWITCHES.includes(flag), !OPT_IN.includes(flag), flag)
+    assert.equal(SWITCHES.find(([name]) => name === flag)[2], false, `${flag} is off by default`)
+  }
+  for (const flag of HARNESS33_SWITCHES) {
+    assert.ok(![...HARNESS3_SWITCHES, ...HARNESS31_SWITCHES, ...HARNESS32_SWITCHES, ...WORKFORCE_SWITCHES].includes(flag), `only in its own list: ${flag}`)
+    assert.ok(STANDALONE_SWITCHES.includes(flag), flag)
+    assert.equal(SWITCHES.find(([name]) => name === flag)[2], false, `${flag} is off by default`)
+  }
   const byDefaultOff = new Set(SWITCHES.filter(([flag, , byDefault]) => (HARNESS3_SWITCHES.includes(flag) || HARNESS31_SWITCHES.includes(flag)) && !byDefault).map(([flag]) => flag))
   assert.equal(byDefaultOff.size, HARNESS3_SWITCHES.length + HARNESS31_SWITCHES.length, "every 3.0 and 3.1 switch stays default false in SWITCHES")
 })
@@ -126,14 +161,18 @@ test("HXT-REG-04: Standalone defaults equal 2.6.0's plus every Harness 3.0 and 3
   const env = {}
   switchEnv([], env, {})
   applyWorkforce(env, true, STANDALONE_SWITCHES)
-  for (const variable of [...H3, ...H31]) {
+  for (const variable of [...H3, ...H31, ...H33]) {
     assert.equal(env[variable], "on", variable)
+    delete env[variable]
+  }
+  for (const variable of H32) {
+    assert.equal(env[variable], ["KRIYA_SHELL_OFFLINE", "KRIYA_AUTO_SAFETY"].includes(variable) ? "off" : "on", variable)
     delete env[variable]
   }
   assert.deepEqual(env, json(join(HX, "switches-2.6.0.json")).standalone)
   // Every 3.0 and 3.1 switch still yields to the person's explicit --no-<name>
   const declined = {}
-  switchEnv(["--no-hooks", "--no-automations", "--no-activity-ui", "--no-compact-controls", "--no-web-browse", "--no-github-write"], declined, {})
+  switchEnv(["--no-hooks", "--no-automations", "--no-activity-ui", "--no-compact-controls", "--no-web-browse", "--no-github-write", "--no-decisions", "--no-auto-safety", "--no-blind-review", "--no-toolchain", "--no-long-jobs"], declined, {})
   applyWorkforce(declined, true, STANDALONE_SWITCHES)
   assert.equal(declined.KRIYA_HOOKS, "off")
   assert.equal(declined.KRIYA_AUTOMATIONS, "off")
@@ -141,6 +180,14 @@ test("HXT-REG-04: Standalone defaults equal 2.6.0's plus every Harness 3.0 and 3
   assert.equal(declined.KRIYA_COMPACT_CONTROLS, "off")
   assert.equal(declined.KRIYA_WEB_BROWSE, "off")
   assert.equal(declined.KRIYA_GITHUB_WRITE, "off")
+  for (const variable of [...H32, ...H33]) assert.equal(declined[variable], "off", variable)
+  // The variable set to off in the shell counts the same, and the opt-in ones are the person's to turn on
+  const chosen = { KRIYA_DECISIONS: "off", KRIYA_AUTO_SAFETY: "on", KRIYA_SHELL_OFFLINE: "on" }
+  switchEnv([], chosen, {})
+  applyWorkforce(chosen, true, STANDALONE_SWITCHES)
+  assert.equal(chosen.KRIYA_DECISIONS, "off")
+  assert.equal(chosen.KRIYA_AUTO_SAFETY, "on")
+  assert.equal(chosen.KRIYA_SHELL_OFFLINE, "on")
 })
 
 test("HXT-REG-05: signed-in defaults are 2.6.0's; GET /models without v3 turns nothing new on", async (t) => {

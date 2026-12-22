@@ -1,12 +1,10 @@
-// Mission Control, browser half (Harness 3.0 HX9, UX_SPEC §6 and §12): a page (sidebar entry
-// "Run board", disambiguated from Harness 2.0's "Missions") with one card per session across
-// projects, a top bar ("Running 2 of 3", tokens, the
-// governor's pace), an Attention strip (approvals and questions, oldest first), New task (project,
-// mode, prompt: DSH's own session API creates the session in that project and sends the prompt;
-// past the cap it is queued and started here when a slot frees), and settings (how many run at
-// once; OS notifications, off until the person turns them on for this computer). Notifications: a
-// badge on the Run board entry and the tab title count, always; an OS notification per new item only
-// with the person's opt-in, and never with code, file contents or project names.
+// Run board, browser half (Harness 3.0 HX9, UX_SPEC §6, §12; kept distinct from the milestone "Missions"
+// page): a page (sidebar entry with a badge) of every session across open projects. What needs the person
+// comes first (approvals and questions, oldest first, then failed checks), then what runs; a click opens
+// the session. New tasks go through DSH's session API (a session in the chosen project, its mode, then the
+// prompt) when a slot is free, else they queue; one that can't start stays there with its reason. The
+// waiting count shows in the page title; OS notifications only when the person turned them on here, and
+// never with content. Shared page styles: plugins/brand (`.kh-page`).
 window.__ModuleLoader__.load({
   id: "@kriya-ai/harness-mission",
   factory: (require) => {
@@ -19,38 +17,27 @@ window.__ModuleLoader__.load({
     const LABEL = "Run board"
     const API = "api/kriya.mission"
     const REFRESH_MS = 3000
+    // A hidden tab still counts what waits and starts queued tasks, at a fifth of the pace
+    const HIDDEN_EVERY = 5
     const NOTIFY_KEY = "kriya.mission.notify"
 
     const CSS = `
-.kh-mc { height: 100%; overflow: auto; color: var(--dsw-alias-label-primary); font-size: 13px; }
-.kh-mc-in { max-width: 1100px; margin: 0 auto; padding: 20px 16px 40px; }
-.kh-mc-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; margin-bottom: 14px; }
-.kh-mc-top h1 { margin: 0; font-size: 20px; }
-.kh-mc-dim { color: var(--dsw-alias-label-tertiary); font-size: 12px; }
-.kh-mc-att { border: 1px solid var(--dsw-alias-state-warning-primary, #d97706); border-radius: 12px; padding: 10px 12px; margin-bottom: 14px; }
-.kh-mc-att h2, .kh-mc-h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
-.kh-mc-att li { min-height: 32px; display: flex; align-items: center; gap: 8px; }
-.kh-mc-form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; padding: 12px; margin-bottom: 16px; box-sizing: border-box; }
-.kh-mc-form textarea { grid-column: 1 / -1; min-height: 72px; resize: vertical; }
-.kh-mc-form .kh-mc-row { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.kh-mc-ctl { min-height: 44px; min-width: 0; box-sizing: border-box; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; font: inherit; }
-.kh-mc-form .kh-mc-ctl { width: 100%; }
-.kh-mc-btn { min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid currentColor; background: transparent; color: var(--dsw-alias-link); font: inherit; cursor: pointer; }
-.kh-mc-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
-.kh-mc-ctl:focus-visible, .kh-mc-btn:focus-visible, .kh-mc-tog input:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 1px; }
-.kh-mc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
-.kh-mc-card { border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.kh-mc-card b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kh-mc-st { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
-.kh-mc-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); }
-.kh-mc-dot.running { background: #3b82f6; } .kh-mc-dot.verified { background: #16a34a; } .kh-mc-dot.failed { background: var(--dsw-alias-state-error-primary); } .kh-mc-dot.wait { background: #d97706; }
-.kh-mc-set { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin-top: 18px; }
-.kh-mc-tog { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; cursor: pointer; }
-.kh-mc-tog input { width: 18px; height: 18px; }
-.kh-mc-err { color: var(--dsw-alias-state-error-primary); font-size: 12px; grid-column: 1 / -1; }
-.kh-mc-note { grid-column: 1 / -1; font-size: 12px; color: var(--dsw-alias-label-secondary); }
-.kh-mc-badge { position: absolute; top: -4px; right: -6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: #d97706; color: #fff; font-size: 10px; line-height: 16px; text-align: center; font-weight: 700; }
-@media (max-width: 600px) { .kh-mc-form { grid-template-columns: 1fr; } .kh-mc-grid { grid-template-columns: 1fr; } }
+.kh-rb-card { position: relative; gap: 6px; }
+.kh-rb-card:hover { background: var(--kh-chip-hover, var(--dsw-alias-bg-layer-2)); }
+/* The whole card opens its session; the button's name is the session's */
+.kh-rb-open { all: unset; cursor: pointer; font-size: 14px; line-height: 20px; font-weight: 560; letter-spacing: -0.01em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kh-rb-open::after { content: ""; position: absolute; inset: 0; border-radius: 16px; }
+.kh-page .kh-rb-open:focus-visible { outline: none; }
+.kh-page .kh-rb-open:focus-visible::after { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
+.kh-rb-line { display: flex; gap: 8px; align-items: center; justify-content: space-between; min-width: 0; }
+.kh-rb-line > .kh-page-tag { flex: none; }
+.kh-rb-queued { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.kh-rb-meter { flex: 1 1 120px; height: 6px; border-radius: 3px; background: var(--kh-well, var(--dsw-alias-border-l2)); overflow: hidden; }
+.kh-rb-meter > i { display: block; height: 100%; border-radius: 3px; background: var(--dsw-alias-state-success-primary); }
+.kh-page .kh-rb-max { width: auto; }
+.kh-rb-tog { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+.kh-rb-tog input { width: 18px; height: 18px; accent-color: var(--dsw-alias-link); }
+.kh-mc-badge { position: absolute; top: -8px; right: -5px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--dsw-alias-state-warn-label, #8f4c1f); color: var(--dsw-alias-label-primary-inverted, #fff); font-size: 10px; line-height: 16px; text-align: center; font-weight: 700; box-sizing: border-box; }
 `
     function installStyles() {
       const tag = document.createElement("style")
@@ -70,19 +57,23 @@ window.__ModuleLoader__.load({
     // Shared across the page, the entry badge and the title count: one poll for all
     const listeners = new Set()
     let latest = null
+    let failure = ""
     let timer = null
     let host = null
     let seenAttention = 0
     let starting = false
+    let beats = 0
     const baseTitle = () => document.title.replace(/^\(\d+\) /, "")
     async function poll() {
       try {
         latest = await call()
-      } catch {
-        latest = latest && { ...latest, stale: true }
+        failure = ""
+      } catch (error) {
+        failure = error.message
       }
       const n = latest?.summary?.attention ?? 0
-      if (typeof document !== "undefined") document.title = n ? `(${n}) ${baseTitle()}` : baseTitle()
+      const title = n ? `(${n}) ${baseTitle()}` : baseTitle()
+      if (document.title !== title) document.title = title
       // An OS notification per new item, only with the person's opt-in on this computer; no content
       if (n > seenAttention && localStorage.getItem(NOTIFY_KEY) === "on" && typeof Notification !== "undefined" && Notification.permission === "granted") {
         try {
@@ -91,12 +82,16 @@ window.__ModuleLoader__.load({
       }
       seenAttention = n
       // A queued task whose turn has come starts from here, once (claimed on the host first)
-      if (latest?.next && !starting && host) {
+      if (!failure && latest?.next && !starting && host) {
         starting = true
+        let task = null
         try {
-          const claimed = await call({ action: "claim", id: latest.next.id })
-          if (claimed.start) await startTask(claimed.start)
-        } catch {}
+          task = (await call({ action: "claim", id: latest.next.id })).start
+          if (task) await startTask(task)
+        } catch (error) {
+          // Claimed and not started: back in the queue with the reason, never lost
+          if (task) await call({ action: "failed", workspaceId: task.workspaceId, mode: task.mode, prompt: task.prompt, error: error.message }).catch(() => (failure = `A queued task couldn't start: ${error.message}`))
+        }
         starting = false
       }
       for (const fn of listeners) fn(latest)
@@ -105,7 +100,7 @@ window.__ModuleLoader__.load({
       listeners.add(fn)
       if (!timer) {
         poll()
-        timer = setInterval(poll, REFRESH_MS)
+        timer = setInterval(() => (document.hidden && ++beats % HIDDEN_EVERY) || poll(), REFRESH_MS)
       }
       return () => {
         listeners.delete(fn)
@@ -117,7 +112,8 @@ window.__ModuleLoader__.load({
     }
     const useBoard = () => {
       const [data, setData] = useState(latest)
-      useEffect(() => subscribe(setData), [])
+      const [, render] = useState(0)
+      useEffect(() => subscribe((next) => (setData(next), render((n) => n + 1))), [])
       return data
     }
 
@@ -126,91 +122,170 @@ window.__ModuleLoader__.load({
       const created = await host.remote.session.create({ workspaceId: task.workspaceId })
       if (!created.ok) throw new Error(`${created.error.message} (${created.error.code})`)
       const sessionId = created.value.sessionId
-      if (task.mode && task.mode !== "auto") await host.remote.commands.execute(sessionId, `/work ${task.mode}`, [])
+      if (task.mode && task.mode !== "auto") {
+        const moded = await host.remote.commands.execute(sessionId, `/work ${task.mode}`, [])
+        if (moded?.ok === false) throw new Error(`The mode couldn't be set: ${moded.error?.message ?? "unknown reason"}`)
+      }
       const sent = await host.remote.session.prompt({ requestId: crypto.randomUUID(), sessionId, mode: "queue", content: [{ type: "text", text: task.prompt }] })
       if (!sent.ok) throw new Error(`${sent.error.message} (${sent.error.code})`)
       return sessionId
     }
 
-    const dot = (s) => (s === "running" ? "running" : s === "verified" ? "verified" : s === "failed" ? "failed" : s.startsWith("waiting") ? "wait" : "")
-    const secs = (ms) => (ms >= 3_600_000 ? `${Math.floor(ms / 3_600_000)}h ${Math.round((ms % 3_600_000) / 60_000)}m` : ms >= 60_000 ? `${Math.floor(ms / 60_000)}m` : `${Math.round(ms / 1000)}s`)
+    /* ─────────────────────────────── words ──────────────────────────────── */
+
+    const TONE = { running: "run", verified: "ok", failed: "bad", "waiting for approval": "wait", "waiting for you": "wait" }
+    const WORD = { running: "Running", verified: "Check passed", failed: "Check failed", "waiting for approval": "Needs your approval", "waiting for you": "Needs your answer", stopped: "Stopped", idle: "Idle", queued: "Queued" }
+    const secs = (ms) => (ms >= 3_600_000 ? `${Math.floor(ms / 3_600_000)} h ${Math.round((ms % 3_600_000) / 60_000)} min` : ms >= 60_000 ? `${Math.floor(ms / 60_000)} min` : `${Math.round(ms / 1000)} s`)
     const fmt = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n ?? 0))
+    const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`
+
+    /** Waiting on the person first (oldest first), then failed, then running, then the rest, latest first */
+    const RANK = { "waiting for approval": 0, "waiting for you": 0, failed: 1, running: 2 }
+    const byNeed = (a, b) => (RANK[a.state] ?? 3) - (RANK[b.state] ?? 3) || (a.since ?? 0) - (b.since ?? 0) || (b.ended ?? Infinity) - (a.ended ?? Infinity) || 0
+
+    /** The session as the sidebar names it; its row can arrive after the board's */
+    const rowOf = (session) => host?.sessions?.list?.getSnapshot()?.byId?.[session]
+    const openSession = (session) => host?.uiWorkspace?.openSession(session)
+
+    /* ─────────────────────────────── pieces ─────────────────────────────── */
+
+    function Card({ c, label }) {
+      const title = rowOf(c.session)?.displayTitle ?? c.project
+      const word = c.error && c.state === "failed" ? "Stopped by an error" : (WORD[c.state] ?? c.state)
+      return h(
+        "li",
+        { className: `kh-page-card kh-rb-card ${TONE[c.state] === "wait" ? "wait" : ""}` },
+        h("div", { className: "kh-rb-line" }, h("button", { type: "button", className: "kh-rb-open", title, "aria-label": `Open ${title}: ${word}`, onClick: () => openSession(c.session) }, title), h("span", { className: `kh-page-tag ${TONE[c.state] ?? ""}` }, word)),
+        h("span", { className: "kh-page-dim" }, [c.project !== title && c.project, c.mode && `${label(c.mode)} mode`, c.model].filter(Boolean).join(" · ")),
+        h("span", { className: "kh-page-dim" }, [c.elapsed ? secs(c.elapsed) : null, c.tokens ? `about ${fmt(c.tokens)} tokens` : null, c.last && `last tool: ${c.last}`].filter(Boolean).join(" · ") || "From before Kriya was last started"),
+        c.error && c.state === "failed" ? h("span", { className: "kh-page-err kh-page-dim" }, c.error) : null,
+      )
+    }
+
+    function Queued({ q, label }) {
+      const [busy, setBusy] = useState(false)
+      const act = (action) => {
+        setBusy(true)
+        call({ action, id: q.id })
+          .catch((error) => (failure = error.message))
+          .then(poll)
+          .then(() => setBusy(false))
+      }
+      return h(
+        "li",
+        { className: "kh-page-card" },
+        h(
+          "div",
+          { className: "kh-page-bar" },
+          h("div", { className: "kh-rb-queued" }, h("h3", null, q.prompt), h("span", { className: "kh-page-dim" }, [q.project, q.mode === "auto" ? "Auto mode" : `${label(q.mode)} mode`].join(" · ")), q.error ? h("p", { className: "kh-page-err" }, `Couldn't start: ${q.error}`) : null),
+          h("div", { className: "kh-page-row" }, q.error ? h("button", { type: "button", className: "kh-page-btn", disabled: busy, onClick: () => act("retry") }, "Try again") : null, h("button", { type: "button", className: "kh-page-btn quiet danger", disabled: busy, "aria-label": `Remove from the queue: ${q.prompt}`, onClick: () => act("remove") }, "Remove")),
+        ),
+      )
+    }
 
     function MissionPage() {
       const data = useBoard()
       const [form, setForm] = useState({ workspaceId: "", mode: "auto", prompt: "" })
-      const [error, setError] = useState(null)
-      const [note, setNote] = useState(null)
+      const [error, setError] = useState("")
+      const [note, setNote] = useState({ text: "", session: "" })
+      const [busy, setBusy] = useState(false)
       const [notify, setNotify] = useState(() => localStorage.getItem(NOTIFY_KEY) === "on")
       useEffect(() => {
-        if (!form.workspaceId && data?.projects?.length) setForm((f) => ({ ...f, workspaceId: data.projects[0].id }))
+        if (data?.projects?.length && !data.projects.some((p) => p.id === form.workspaceId)) setForm((f) => ({ ...f, workspaceId: data.projects[0].id }))
       }, [data, form.workspaceId])
       const submit = useCallback(async (e) => {
         e.preventDefault()
-        setError(null)
-        setNote(null)
+        setError("")
+        setNote({ text: "", session: "" })
+        setBusy(true)
         try {
           const answer = await call({ action: "task", ...form })
-          if (answer.start) {
-            await startTask(answer.start)
-            setNote("Started.")
-          } else setNote(answer.note)
+          if (answer.start) setNote({ text: "Started.", session: await startTask(answer.start) })
+          else setNote({ text: answer.note, session: "" })
           setForm((f) => ({ ...f, prompt: "" }))
-          poll()
+          await poll()
         } catch (err) {
           setError(err.message)
         }
+        setBusy(false)
       }, [form])
       const toggleNotify = async (on) => {
+        setError("")
         if (on && typeof Notification !== "undefined" && Notification.permission !== "granted") {
           const permission = await Notification.requestPermission()
           if (permission !== "granted") return setError("Notifications are blocked for this page in your browser.")
         }
         localStorage.setItem(NOTIFY_KEY, on ? "on" : "off")
         setNotify(on)
-        call({ action: "settings", notifications: on }).catch(() => {})
+        call({ action: "settings", notifications: on }).catch((err) => setError(err.message))
       }
-      if (!data) return h("div", { className: "kh-mc" }, h("div", { className: "kh-mc-in" }, h("h1", null, LABEL), h("p", { className: "kh-mc-dim" }, "Loading…")))
+      const alert = (text) => h("div", { className: "kh-page-alert bad", role: "alert" }, h("span", null, text), h("button", { type: "button", className: "kh-page-btn", onClick: poll }, "Try again"))
+      const page = (...children) => h("section", { className: "kh-page", "aria-label": LABEL }, h("div", { className: "kh-page-in" }, ...children))
+      const sub = "Every session in your open projects, with what needs you first."
+      if (!data)
+        return page(
+          h("header", { className: "kh-page-head" }, h("div", null, h("h1", null, LABEL), h("p", { className: "kh-page-sub" }, sub))),
+          failure ? alert(`Couldn't load the board: ${failure}`) : h("div", { className: "kh-page-list", role: "status", "aria-label": "Loading the board" }, h("div", { className: "kh-page-skel" }), h("div", { className: "kh-page-skel" })),
+        )
       const s = data.summary
-      return h(
-        "div",
-        { className: "kh-mc" },
+      const label = (mode) => data.modeLabels?.[mode] ?? mode
+      const free = s.max - s.running
+      const cards = data.cards.filter((c) => c.ran && !rowOf(c.session)?.blank).sort(byNeed)
+      const needs = cards.filter((c) => (RANK[c.state] ?? 3) < 2)
+      const rest = cards.filter((c) => (RANK[c.state] ?? 3) >= 2)
+      const field = (text, control, className = "") => h("label", { className: `kh-page-field ${className}` }, text, control)
+      const cardList = (list) => h("ul", { className: "kh-page-cards" }, ...list.map((c) => h(Card, { key: c.session, c, label })))
+      return page(
         h(
-          "div",
-          { className: "kh-mc-in" },
-          h("div", { className: "kh-mc-top" }, h("h1", null, LABEL), h("span", null, s.text), h("span", { className: "kh-mc-dim" }, `${fmt(s.tokens)} tokens in these sessions`), h("span", { className: "kh-mc-dim" }, s.pacing), data.queue.length ? h("span", { className: "kh-mc-dim" }, `${data.queue.length} queued`) : null),
-          data.attention.length > 0 &&
-            h("section", { className: "kh-mc-att", "aria-label": "Waiting for you" }, h("h2", null, `Waiting for you · ${data.attention.length}`), h("ul", { style: { listStyle: "none", margin: 0, padding: 0 } }, ...data.attention.map((a) => h("li", { key: a.session }, h("span", { className: "kh-mc-dot wait" }), h("span", null, `${a.project ?? "A session"}: ${a.kind === "approval" ? "an approval" : "a question"}`), h("span", { className: "kh-mc-dim" }, "Open the session from the sidebar to answer."))))),
-          h(
-            "form",
-            { className: "kh-mc-form", onSubmit: submit, "aria-label": "New task" },
-            h("h2", { className: "kh-mc-h2", style: { gridColumn: "1 / -1" } }, "New task"),
-            h("select", { className: "kh-mc-ctl", "aria-label": "Project", value: form.workspaceId, onChange: (e) => setForm({ ...form, workspaceId: e.target.value }) }, ...(data.projects.length ? data.projects.map((p) => h("option", { key: p.id, value: p.id }, p.title)) : [h("option", { key: "none", value: "" }, "No projects yet: open a folder first")])),
-            h("select", { className: "kh-mc-ctl", "aria-label": "Mode", value: form.mode, onChange: (e) => setForm({ ...form, mode: e.target.value }) }, h("option", { value: "auto" }, "Mode: Auto"), ...data.modes.map((m) => h("option", { key: m, value: m }, `Mode: ${m}`))),
-            h("textarea", { className: "kh-mc-ctl", "aria-label": "Task", placeholder: "What should Kriya do in this project?", value: form.prompt, onChange: (e) => setForm({ ...form, prompt: e.target.value }) }),
-            error && h("div", { className: "kh-mc-err", role: "alert" }, error),
-            note && h("div", { className: "kh-mc-note", role: "status" }, note),
-            h("div", { className: "kh-mc-row" }, h("button", { type: "submit", className: "kh-mc-btn" }, "Start"), h("span", { className: "kh-mc-dim" }, s.running >= s.max ? "Queued: starts when one finishes." : `${s.max - s.running} slot${s.max - s.running === 1 ? "" : "s"} free`)),
-          ),
-          h("h2", { className: "kh-mc-h2" }, `Sessions · ${data.cards.length}`),
-          data.cards.length
-            ? h(
-                "div",
-                { className: "kh-mc-grid" },
-                ...data.cards
-                  .slice()
-                  .sort((a, b) => (b.state === "running") - (a.state === "running") || a.elapsed - b.elapsed)
-                  .map((c) => h("article", { key: c.session, className: "kh-mc-card", "aria-label": `${c.project}: ${c.state}` }, h("b", { title: c.project }, c.project), h("span", { className: "kh-mc-st" }, h("span", { className: `kh-mc-dot ${dot(c.state)}` }), c.state, c.verdict ? h("span", { className: "kh-mc-dim" }, ` · check ${c.verdict}`) : null), h("span", { className: "kh-mc-dim" }, [c.mode && `mode ${c.mode}`, c.model, secs(c.elapsed), `${fmt(c.tokens)} tokens (est.)`].filter(Boolean).join(" · ")), c.last && h("span", { className: "kh-mc-dim" }, `last: ${c.last}`))),
-              )
-            : h("p", { className: "kh-mc-dim" }, "No sessions yet. Start one above, or from any project."),
-          // Insights (HX13): outcome counts from run records, by code
-          data.insights?.length ? h("section", { "aria-label": "Insights", style: { marginTop: 16 } }, h("h2", { className: "kh-mc-h2" }, "Insights"), h("div", { className: "kh-mc-grid" }, ...data.insights.map((i) => h("article", { key: `${i.mode}-${i.model}`, className: "kh-mc-card" }, h("b", null, `${i.mode} · ${i.model}`), h("span", null, `${i.delivered} of ${i.runs} delivered`), h("span", { className: "kh-mc-dim" }, `about ${Math.max(1, Math.round(i.minutes))} min each`))))) : null,
+          "header",
+          { className: "kh-page-head" },
+          h("div", null, h("h1", null, LABEL), h("p", { className: "kh-page-sub" }, sub)),
+          h("div", { className: "kh-page-row" }, h("span", { className: `kh-page-tag ${s.running ? "run" : ""}` }, s.text), h("span", { className: "kh-page-tag" }, `${fmt(s.tokens)} tokens`), s.pacing === "pacing: off" ? null : h("span", { className: "kh-page-tag" }, s.pacing)),
+        ),
+        failure ? alert(`This board may be out of date: ${failure}`) : null,
+        needs.length ? h("section", { className: "kh-page-sec", "aria-label": "Needs you" }, h("h2", null, "Needs you", h("span", { className: "kh-page-dim" }, String(needs.length))), cardList(needs)) : null,
+        h(
+          "form",
+          { className: "kh-page-card", onSubmit: submit, "aria-label": "New task" },
+          h("h2", null, "New task", h("span", { className: "kh-page-dim" }, free > 0 ? `starts now, ${plural(free, "slot")} free` : "waits until a session finishes")),
+          data.projects.length ? null : h("p", { className: "kh-page-dim" }, "Open a project first, from the sidebar or the Projects page."),
+          field("What should Kriya do?", h("textarea", { className: "kh-page-ctl", required: true, maxLength: 8000, value: form.prompt, onChange: (e) => setForm({ ...form, prompt: e.target.value }) })),
           h(
             "div",
-            { className: "kh-mc-set" },
-            h("label", { className: "kh-mc-tog" }, "Run at most ", h("select", { className: "kh-mc-ctl", value: data.settings.maxSessions, onChange: (e) => call({ action: "settings", maxSessions: Number(e.target.value) }).then(poll).catch((err) => setError(err.message)) }, ...[1, 2, 3, 4, 5, 6].map((n) => h("option", { key: n, value: n }, String(n)))), " at once"),
-            h("label", { className: "kh-mc-tog" }, h("input", { type: "checkbox", checked: notify, onChange: (e) => toggleNotify(e.target.checked) }), "Notify me on this computer (no content)"),
+            { className: "kh-page-grid" },
+            field("Project", h("select", { className: "kh-page-ctl", disabled: !data.projects.length, value: form.workspaceId, onChange: (e) => setForm({ ...form, workspaceId: e.target.value }) }, ...data.projects.map((p) => h("option", { key: p.id, value: p.id }, p.title)))),
+            field("Mode", h("select", { className: "kh-page-ctl", value: form.mode, onChange: (e) => setForm({ ...form, mode: e.target.value }) }, h("option", { value: "auto" }, "Auto (Kriya picks)"), ...data.modes.map((m) => h("option", { key: m, value: m }, label(m))))),
           ),
+          error ? h("p", { className: "kh-page-err", role: "alert" }, error) : null,
+          h(
+            "div",
+            { className: "kh-page-row" },
+            h("button", { type: "submit", className: "kh-page-btn primary", disabled: busy || !data.projects.length }, busy ? "Starting…" : free > 0 ? "Start" : "Add to queue"),
+            note.text ? h("span", { className: "kh-page-dim", role: "status" }, note.text) : null,
+            note.session ? h("button", { type: "button", className: "kh-page-btn quiet", onClick: () => openSession(note.session) }, "Open it") : null,
+          ),
+        ),
+        data.queue.length ? h("section", { className: "kh-page-sec", "aria-label": "Queue" }, h("h2", null, "Queue", h("span", { className: "kh-page-dim" }, String(data.queue.length))), h("ul", { className: "kh-page-list" }, ...data.queue.map((q) => h(Queued, { key: q.id, q, label })))) : null,
+        h(
+          "section",
+          { className: "kh-page-sec", "aria-label": "Sessions" },
+          h("h2", null, "Sessions", h("span", { className: "kh-page-dim" }, String(rest.length))),
+          rest.length ? cardList(rest) : h("div", { className: "kh-page-empty" }, h("b", null, needs.length ? "Nothing else is running" : "No sessions yet"), h("p", null, "Sessions you start here or from any project show up with their state, time and tokens.")),
+        ),
+        // Insights (HX13): outcome counts from run records, by code
+        data.insights?.length
+          ? h(
+              "section",
+              { className: "kh-page-sec", "aria-label": "Insights" },
+              h("h2", null, "How each mode does", h("span", { className: "kh-page-dim" }, "sessions whose last check passed")),
+              h("ul", { className: "kh-page-cards" }, ...data.insights.map((i) => h("li", { key: `${i.mode}-${i.model}`, className: "kh-page-card" }, h("h3", null, `${i.mode === "auto" ? "Auto" : label(i.mode)} on ${i.model}`), h("div", { className: "kh-page-row" }, h("span", null, `${i.delivered} of ${i.runs}`), h("span", { className: "kh-rb-meter", "aria-hidden": true }, h("i", { style: { width: `${Math.round((i.delivered / i.runs) * 100)}%` } })), h("span", { className: "kh-page-dim" }, `about ${Math.max(1, Math.round(i.minutes))} min each`))))),
+            )
+          : null,
+        h(
+          "div",
+          { className: "kh-page-row", style: { gap: "8px 24px" } },
+          h("label", { className: "kh-rb-tog" }, "Sessions at once", h("select", { className: "kh-page-ctl kh-rb-max", value: data.settings.maxSessions, onChange: (e) => call({ action: "settings", maxSessions: Number(e.target.value) }).then(poll).catch((err) => setError(err.message)) }, ...[1, 2, 3, 4, 5, 6].map((n) => h("option", { key: n, value: n }, String(n))))),
+          h("label", { className: "kh-rb-tog" }, h("input", { type: "checkbox", checked: notify, onChange: (e) => toggleNotify(e.target.checked) }), "Notify me on this computer when something needs me"),
         ),
       )
     }
@@ -226,7 +301,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    const inject = ["slots", "remote", "remote.session", "remote.commands"]
+    const inject = ["slots", "remote", "remote.session", "remote.commands", "sessions", "uiWorkspace"]
 
     function apply(ctx) {
       host = ctx
@@ -237,6 +312,6 @@ window.__ModuleLoader__.load({
       if (typeof document !== "undefined") ctx.effect(() => subscribe(() => {}), "kriya-mission: poll")
     }
 
-    return { apply, inject, MissionPage, MissionIcon, API, PANEL_ID, LABEL }
+    return { apply, inject, MissionPage, MissionIcon, byNeed, API, PANEL_ID, LABEL }
   },
 })

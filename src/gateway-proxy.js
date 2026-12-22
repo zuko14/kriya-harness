@@ -226,10 +226,11 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
       const admit = async (server, ownPaid = false) => {
         if (!modelCall) return true
         try {
-          const release = await governor.acquire({ role, local: server, ownPaid })
+          const release = await governor.acquire({ role, local: server, ownPaid, signal: upstream.signal })
           if (res.destroyed) release()
           else res.on("close", release)
         } catch (e) {
+          if (upstream.signal.aborted) return false
           if (e instanceof GovernorRefusal) {
             reply(402, JSON.stringify({ error: { message: e.message, type: e.code, code: e.code } }))
             return false

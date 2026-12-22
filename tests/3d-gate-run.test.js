@@ -10,6 +10,9 @@ import { browserTarget } from "../src/browser.js"
 import { budgetFor, bufferProblem, CEILINGS, GATE_MS, threeGate } from "../src/gates/three.js"
 import { freshHome, ROOT } from "./helpers.js"
 
+// Named to start first: node --test takes files in name order, and this one runs longest (was workforce-three-run,
+// which started last and kept the whole suite waiting).
+//
 // Harness 2.0 W13 (WD-17), WT-GATE-3D-*: G-3D on one raw-WebGL fixture scene
 // (tests/fixtures/gates/three/scene.html) with faults picked by ?mode=, in the
 // installed Chrome, headless. Every mutant fails, the clean scene passes, and
@@ -90,7 +93,7 @@ test("WT-GATE-3D-07: an uncapped device pixel ratio fails, at both widths", T, a
 test("WT-GATE-3D-08: no WebGL in the browser reads not_checked, never pass; no app or direction is a note", { ...T, skip }, async () => {
   const { chromium } = await import("playwright-core")
   const launch = () => chromium.launch({ ...browserTarget(), headless: true, args: ["--disable-3d-apis", "--disable-webgl", "--disable-webgl2"] })
-  assert.deepEqual(await gate("clean", {}, { launch }), { id: "G-3D", status: "not_checked", reason: "no WebGL in this browser" })
+  assert.deepEqual(await gate("clean", {}, { launch }), { id: "G-3D", status: "not_checked", reason: "no WebGL in this browser", optional: true })
   const none = await threeGate({ root, label: "x", app: undefined })
   assert.equal(none.status, "not_checked")
   assert.equal(none.optional, true)

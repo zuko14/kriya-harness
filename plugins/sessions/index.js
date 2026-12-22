@@ -1,6 +1,7 @@
 import { readdirSync, rmSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 
+import { dropNotes } from "../../src/decisions.js"
 import { kriyaHome } from "../../src/paths.js"
 import { running as remoteControl } from "../remote/index.js"
 
@@ -50,7 +51,10 @@ async function runDelete(id, host) {
   if (!sessionFolders(id, host.root).length) throw new RangeError("This session has no history on disk yet.")
   await host.archive(id)
   await host.forget?.(id)
-  for (const one of ids) for (const dir of sessionFolders(one, host.root)) rmSync(dir, { recursive: true, force: true })
+  for (const one of ids) {
+    for (const dir of sessionFolders(one, host.root)) rmSync(dir, { recursive: true, force: true })
+    dropNotes(one, host.root ? dirname(host.root) : undefined)
+  }
   await host.unarchive(id)
   return { deleted: ids.length }
 }

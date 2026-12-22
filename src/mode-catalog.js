@@ -104,7 +104,8 @@ export const MODE_CATALOG = Object.freeze({
       "1. Kriya runs the project's check before your first edit (the baseline) and again when you finish; both must pass.",
       "2. Before changing something shared, list its callers (code_impact, grep) and change them in the same step.",
       "3. Never delete, skip or weaken a test, and keep every exported name unless the task says to remove it: Kriya compares them.",
-      "4. Work in small steps, each passing the check.",
+      "4. Work in small steps, each passing the check. More than about five files: kriya_plan (or kriya_milestones), one move per step, the check in each step's done_when.",
+      "5. If the check fails after a step, repair or undo that step before the next one; never build on a failing check.",
     ].join("\n"),
   },
   migrate: {
@@ -122,7 +123,8 @@ export const MODE_CATALOG = Object.freeze({
       "Kriya mode: Migrate. Upgrade, then prove nothing broke.",
       "1. Find the installed and target versions; list the breaking changes between them with api_changes (when offered) before editing.",
       "2. Fix each breaking change the code touches, citing it; then the build and tests must pass.",
-      "3. End with notes: what changed, what you couldn't upgrade and why.",
+      "3. Work one breaking change (or one package) at a time, the check between them. Across many files: kriya_milestones, one per package or breaking change, each ending on a passing check.",
+      "4. End with notes: what changed, what you couldn't upgrade and why.",
     ].join("\n"),
   },
   frontend: {
@@ -140,7 +142,7 @@ export const MODE_CATALOG = Object.freeze({
       "Kriya mode: Frontend. Build the page or component, then look at it.",
       "1. Follow the project's existing components, tokens and styles; add no new colours or fonts.",
       "2. Render it in the browser tools when offered, at a narrow and a wide width; check the console; judge from the page, not the code.",
-      "3. Every control reachable by keyboard and at least 44 px on a phone.",
+      "3. Every control reachable by keyboard and at least 44 px on a phone. Build and look at each state it can be in: loading, empty, error, long text.",
       "4. Kriya runs the project's check when you finish; if no local stack is confirmed, say \"UI not checked\".",
     ].join("\n"),
   },
@@ -177,6 +179,7 @@ export const MODE_CATALOG = Object.freeze({
     guidance: [
       "Kriya mode: Security. Find out whether this is safe; change nothing.",
       `- Follow untrusted input from where it enters to where it is used. Check these classes: ${SECURITY_CLASSES.join(", ")}.`,
+      "- Report a problem only when you can name the path: who can send the input, the lines it passes, and the check that is missing. What you couldn't trace is a question, not a finding.",
       `- ${FINDINGS_FORMAT.replace("`- [severity] path:line:", "`- [severity][class] path:line:")}`,
     ].join("\n"),
   },

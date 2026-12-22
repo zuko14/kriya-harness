@@ -122,9 +122,11 @@ test("W5-07: no skill or cartridge names a tool or skill that doesn't exist", ()
   }
 })
 
-test("W5-08: the sixteen cartridges stay within their 2026-12-21 size", () => {
+// Raised from 47,751 by Session 1B (2026-12-22), which the owner asked to deepen all sixteen playbooks. A builder gets
+// one cartridge per step, so a step's prompt grew by about 1,400 characters; the total is pinned again at the new size
+test("W5-08: the sixteen cartridges stay within their 2026-12-22 size", () => {
   assert.equal(CARTRIDGES.length, 16)
   const total = CARTRIDGES.reduce((n, c) => n + c.body.length, 0)
-  assert.ok(total <= 47751, `cartridge bodies: ${total} characters`)
+  assert.ok(total <= 69881, `cartridge bodies: ${total} characters`)
   for (const c of CARTRIDGES) assert.ok(c.body.length <= c.cartridge.maxPromptChars, c.id)
 })

@@ -30,11 +30,12 @@ window.__ModuleLoader__.load({
 .kh-pg-stage.now { color: var(--dsw-alias-link); border-color: currentColor; font-weight: 600; }
 .kh-pg-arrow { color: var(--dsw-alias-label-tertiary); font-size: 11px; }
 .kh-pg-verdict { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
-.kh-pg-verdict.verified { color: var(--dsw-alias-state-success-primary); }
-.kh-pg-verdict.failed, .kh-pg-verdict.blocked { color: var(--dsw-alias-state-error-primary); }
+.kh-pg-verdict.verified { color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 72%, var(--dsw-alias-label-primary)); }
+.kh-pg-verdict.failed, .kh-pg-verdict.blocked { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 .kh-pg-verdict.stale, .kh-pg-verdict.not-checked, .kh-pg-verdict.partial { color: var(--dsw-alias-state-warn-label); }
 .kh-pg-goal { line-height: 1.45; margin: 6px 0 0; }
 .kh-pg-check { margin-top: 6px; color: var(--dsw-alias-label-tertiary); }
+.kh-pg .kh-pg-refused { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 .kh-pg-use { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .kh-pg-usebtn { min-height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-primary); cursor: pointer; font: inherit; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
 .kh-pg-usebtn:hover { background: var(--dsw-alias-interactive-bg-hover); }
@@ -62,7 +63,7 @@ window.__ModuleLoader__.load({
 .kh-pg-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .kh-pg-btn:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: -2px; }
 .kh-pg-note { padding: 14px; color: var(--dsw-alias-label-tertiary); line-height: 1.5; }
-.kh-pg-error { padding: 10px 14px; color: var(--dsw-alias-state-error-primary); }
+.kh-pg-error { padding: 10px 14px; color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 `
 
     function installStyles() {
@@ -177,6 +178,7 @@ window.__ModuleLoader__.load({
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
       const [busy, setBusy] = useState(false)
+      const [refused, setRefused] = useState("") // why the last pick didn't take; polling never clears it
 
       const load = useCallback(async () => {
         if (!sessionId) return
@@ -195,13 +197,14 @@ window.__ModuleLoader__.load({
       const useCheck = useCallback(
         async (command) => {
           setBusy(true)
+          setRefused("")
           try {
             const response = await fetch(CHECK_API, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ session: sessionId, command }) })
             const body = await response.json().catch(() => ({}))
             if (!response.ok) throw new Error(body.error || `Kriya answered ${response.status}.`)
             await load()
           } catch (e) {
-            setError(e.message)
+            setRefused(e.message)
           } finally {
             setBusy(false)
           }
@@ -212,7 +215,7 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!visible) return
         load()
-        const timer = setInterval(load, REFRESH_MS)
+        const timer = setInterval(() => document.hidden || load(), REFRESH_MS)
         return () => clearInterval(timer)
       }, [visible, load])
 
@@ -254,6 +257,7 @@ window.__ModuleLoader__.load({
                 )
               )
             ),
+          refused && h("div", { className: "kh-pg-check kh-pg-refused", role: "alert" }, `Couldn't use that check: ${refused}`),
           data.verdict.touched && h("div", { className: "kh-pg-check" }, `The passing work changed test or check files: ${data.verdict.touched.join(", ")}.`)
         ),
         data.plan
@@ -269,6 +273,9 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // Another session is another page: nothing of the last one's stays, and a late answer for it lands nowhere
+    const perSession = (Body) => (props) => h(Body, { ...props, key: props.sessionId ?? "" })
+
     const definition = {
       id: PLUGIN,
       kind: KIND,
@@ -283,7 +290,7 @@ window.__ModuleLoader__.load({
       if (typeof document !== "undefined") ctx.effect(installStyles, "kriya-progress: styles")
       ctx.effect(() => ctx.sidebarRightTabs.register(definition), "kriya-progress: type")
       ctx.effect(
-        () => ctx.slots.inject("sidebar.right.pane.tab", () => ctx.slots.register({ name: "sidebar.right.pane.tab", key: PLUGIN }, ProgressBody)),
+        () => ctx.slots.inject("sidebar.right.pane.tab", () => ctx.slots.register({ name: "sidebar.right.pane.tab", key: PLUGIN }, perSession(ProgressBody))),
         "kriya-progress: body"
       )
     }

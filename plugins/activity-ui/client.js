@@ -234,11 +234,11 @@ window.__ModuleLoader__.load({
   place-items: center;
   color: var(--dsw-alias-label-tertiary);
 }
-.kh-ac-icon.pass { color: var(--dsw-alias-state-success-primary); }
+.kh-ac-icon.pass { color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 72%, var(--dsw-alias-label-primary)); }
 .kh-ac-icon.done { color: var(--dsw-alias-label-secondary); }
 .kh-ac-icon.running { color: var(--dsw-alias-link); }
 .kh-ac-icon.fail, .kh-ac-icon.warn { color: var(--dsw-alias-state-warn-label); }
-.kh-ac-icon.blocked, .kh-ac-icon.error { color: var(--dsw-alias-state-error-primary); }
+.kh-ac-icon.blocked, .kh-ac-icon.error { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 .kh-ac-spin { animation: kh-ac-rotate 1s linear infinite; transform-origin: center; }
 @keyframes kh-ac-rotate { to { transform: rotate(360deg); } }
 .kh-ac-title {
@@ -821,9 +821,12 @@ window.__ModuleLoader__.load({
       if (!subagents?.length) return null
       const active = subagents.filter((s) => s.status === "running" || s.status === "verifying").length
       const verifying = subagents.filter((s) => s.status === "verifying").length
-      const parts = [`${subagents.length} subagent${subagents.length === 1 ? "" : "s"}`]
+      const noun = subagents.every((s) => s.part) ? "part" : "subagent"
+      const parts = [`${subagents.length} ${noun}${subagents.length === 1 ? "" : "s"}`]
       if (verifying > 0) parts.push(`${verifying} verifying`)
       else if (active > 0) parts.push(`${active} running`)
+      const failed = subagents.filter((s) => s.status === "error").length
+      if (failed > 0) parts.push(`${failed} failed`)
       return parts.join(" · ")
     }
 
@@ -860,7 +863,7 @@ window.__ModuleLoader__.load({
             ? "warn"
             : "default"
       const telParts = []
-      if (data?.telemetry?.tools > 0) telParts.push(`${data.telemetry.tools} tool${data.telemetry.tools === 1 ? "" : "s"}`)
+      if (data?.telemetry?.tools > 0) telParts.push(`${data.telemetry.tools} tool${data.telemetry.tools === 1 ? "" : "s"}${data.telemetry.failed ? ` (${data.telemetry.failed} failed)` : ""}`)
       if (data?.telemetry?.tokensLabel) telParts.push(data.telemetry.tokensLabel)
       if (typeof data?.telemetry?.cacheHitPct === "number") telParts.push(`${data.telemetry.cacheHitPct}% cache`)
       const subText = subagentSummary(data?.subagents)
@@ -874,7 +877,9 @@ window.__ModuleLoader__.load({
               ? "warn"
               : isRunning
                 ? "running"
-                : "done"
+                : data?.stepCounts?.total > data?.stepCounts?.done
+                  ? "pending"
+                  : "done"
 
       const headline = data?.label || (isRunning ? "Working" : "Done")
       const toggleRow = (id) => setOpenRows((prev) => ({ ...prev, [id]: !prev[id] }))
@@ -894,12 +899,8 @@ window.__ModuleLoader__.load({
           },
           h(StatusIcon, { status: iconState }),
           h("span", { className: "kh-ac-title", title: headline }, headline),
-          data?.attention &&
-            h(
-              "span",
-              { className: `kh-ac-pill ${data.attention.kind === "blocked" ? "blocked" : "fail"}` },
-              data.attention.text,
-            ),
+          // "Failed · step 3" and "Blocked" already say it
+          data?.status === "needs_you" && data.attention && h("span", { className: "kh-ac-pill fail" }, data.attention.text),
           subText && h("span", { className: "kh-ac-pill kh-ac-tel-wide" }, subText),
           telParts.length > 0 && h("span", { className: "kh-ac-meta kh-ac-tel-wide" }, telParts.join(" · ")),
           (elapsedMs > 0 || isRunning) && h("span", { className: "kh-ac-timer" }, isRunning ? formatElapsed(elapsedMs) : formatToolMs(elapsedMs)),
@@ -937,12 +938,12 @@ window.__ModuleLoader__.load({
             data?.subagents?.length > 0 &&
               h(
                 "div",
-                { className: "kh-ac-subbar", "aria-label": "Subagents" },
+                { className: "kh-ac-subbar", role: "group", "aria-label": data.subagents.every((s) => s.part) ? "Swarm parts" : "Subagents" },
                 ...data.subagents.map((sub) =>
                   h(
                     "span",
                     { key: sub.id, className: `kh-ac-pill ${sub.status === "error" ? "blocked" : ""}`, title: sub.last || sub.label },
-                    `${sub.label} · ${sub.status === "done" ? "done" : sub.status === "verifying" ? "verifying" : sub.status === "error" ? "failed" : "running"}`,
+                    `${sub.label} · ${sub.word ? sub.word : sub.status === "done" ? "done" : sub.status === "verifying" ? "verifying" : sub.status === "error" ? "failed" : "running"}`,
                   ),
                 ),
               ),
@@ -1082,9 +1083,9 @@ window.__ModuleLoader__.load({
         lastKeyRef.current = key
         if (merged.status === "needs_you") setAnnounced("Needs your input.")
         else if (merged.status === "blocked") setAnnounced("A step is blocked.")
-        else if (merged.status === "failed") setAnnounced("A step failed.")
+        else if (merged.status === "failed") setAnnounced(`${merged.label}.`)
         else if (merged.status === "running") setAnnounced("Working.")
-        else if (merged.status === "done") setAnnounced(merged.stepCounts?.total ? `Done: ${merged.stepCounts.done} of ${merged.stepCounts.total}.` : "Done.")
+        else if (merged.status === "done") setAnnounced(`${merged.label || "Done"}.`)
       }, [merged?.status, merged?.stepCounts?.done, merged?.stepCounts?.total, merged?.attention?.kind])
 
       const hasDock = Boolean(sessionId && merged?.hasContent && ((merged.steps?.length ?? 0) > 0 || merged.running || (merged.activities?.length ?? 0) > 0 || merged.attention || (merged.subagents?.length ?? 0) > 0 || merged.status === "done"))

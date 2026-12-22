@@ -1,5 +1,6 @@
 import { defineTool } from "@deepseek-ai/dsh-tools"
 
+import { lateText } from "../../src/late-text.js"
 import { sessionBase } from "../../src/checkpoints.js"
 import { projectRoot } from "../../src/skill-switches.js"
 import { makeReceipt } from "../../src/receipts.js"
@@ -236,10 +237,9 @@ export function apply(ctx) {
     },
   }
   for (const tool of repoTools(host)) ctx.tools.register(tool)
-  ctx.systemPrompt.section({
+  lateText(ctx, {
     name: "kriya:ci",
     order: 10264,
-    interpolate: false,
     text: ({ scope }) => {
       const cwd = scope && (folders.get(scope) ?? scope.session?.header?.cwd)
       return cwd ? ciText(failures.get(projectRoot(cwd)) ?? []) : ""

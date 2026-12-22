@@ -224,5 +224,6 @@ test("WT-GATE-12: a cartridge that names detectors runs G-DETECT even when its g
   assert.equal(r.failure?.id, "G-DETECT")
   assert.match(r.failure.excerpt, /SEC-XSS/)
   const none = await gate(dir, { cartridge: { ...security, detectors: [] } })
-  assert.deepEqual(none.results.map((x) => x.id), ["G-CONTRACT", "G-SECRETS"])
+  // Session 1B: security's required G-TENANT runs even though this cartridge leaves it out
+  assert.deepEqual(none.results.map((x) => x.id), ["G-CONTRACT", "G-SECRETS", "G-TENANT"])
 })

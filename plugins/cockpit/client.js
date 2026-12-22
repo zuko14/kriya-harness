@@ -32,11 +32,11 @@ window.__ModuleLoader__.load({
 .kh-dv-title { font-size: 18px; font-weight: 600; margin: 0 0 6px; }
 .kh-dv-steps { font-size: 12px; line-height: 1.5; margin: 4px 0 6px; padding-left: 18px; display: grid; gap: 6px; }
 .kh-dv-warn { color: var(--dsw-alias-state-warn-label, var(--dsw-alias-state-error-primary)); }
-.kh-dv-err { color: var(--dsw-alias-state-error-primary); }
-.kh-dv-ok { color: var(--dsw-alias-state-success-primary); }
+.kh-dv-err { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
+.kh-dv-ok { color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 72%, var(--dsw-alias-label-primary)); }
 .kh-dv-pill { flex: none; font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-secondary); white-space: nowrap; }
-.kh-dv-pill.ok { color: var(--dsw-alias-state-success-primary); border-color: currentColor; }
-.kh-dv-pill.bad { color: var(--dsw-alias-state-error-primary); border-color: currentColor; }
+.kh-dv-pill.ok { color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 72%, var(--dsw-alias-label-primary)); border-color: currentColor; }
+.kh-dv-pill.bad { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); border-color: currentColor; }
 .kh-dv-pill.wait { color: var(--dsw-alias-link); border-color: currentColor; }
 .kh-dv-btn { flex: none; min-height: 32px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1, transparent); color: inherit; font: inherit; font-size: 12.5px; cursor: pointer; }
 /* Accent text on a light tint of it: the theme's link colour already meets contrast on panels in light and dark */
@@ -68,9 +68,9 @@ window.__ModuleLoader__.load({
 select.kh-dv-input { padding-right: 6px; }
 .kh-dv-confirm { position: sticky; top: 0; z-index: 2; margin: 0 10px 6px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--dsw-alias-link); background: var(--dsw-alias-bg-layer-0, var(--dsw-alias-bg-primary, Canvas)); box-shadow: 0 4px 16px rgba(0,0,0,.12); }
 .kh-dv-confirm p { margin: 0 0 8px; line-height: 1.45; }
-.kh-dv-error { padding: 12px 14px; color: var(--dsw-alias-state-error-primary); }
+.kh-dv-error { padding: 12px 14px; color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 .kh-dv-empty { padding: 14px; color: var(--dsw-alias-label-tertiary); line-height: 1.5; }
-@media (pointer: coarse) { .kh-dv-btn, .kh-dv-input { min-height: 44px; } }
+@media (max-width: 760px), (pointer: coarse) { .kh-dv-btn, .kh-dv-input { min-height: 44px; } }
 /* The deck: one card per area, its state at a glance; the controls open in a dialog */
 .kh-dv-deck { display: grid; gap: 8px; padding: 8px 12px 4px; }
 .kh-dv-card { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1, transparent); color: inherit; font: inherit; text-align: left; cursor: pointer; transition: border-color .15s, background .15s, transform .15s; }
@@ -111,7 +111,7 @@ select.kh-dv-input { padding-right: 6px; }
 .kh-dv-prov { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 8px 12px; margin-bottom: 8px; border-radius: 14px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1, transparent); flex-wrap: wrap; }
 .kh-dv-add { display: flex; gap: 8px; flex-wrap: wrap; }
 .kh-dv-add > select { flex: 1 1 14em; }
-@media (pointer: coarse) { .kh-dv-tab { min-height: 44px; } }
+@media (max-width: 760px), (pointer: coarse) { .kh-dv-tab { min-height: 44px; } }
 /* A phone: the dialog is a sheet from the bottom */
 @media (max-width: 520px) {
   .kh-dv-dlg { width: 100vw; max-height: calc(100dvh - 32px); margin: auto 0 0; border-radius: 20px 20px 0 0; border-bottom: 0; }
@@ -707,6 +707,7 @@ select.kh-dv-input { padding-right: 6px; }
       const visible = tab?.visible !== false
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
+      const [failed, setFailed] = useState("") // why the last action didn't work; polling never clears it
       const [busy, setBusy] = useState(false)
       const [done, setDone] = useState(null)
       // An action waiting for the person's Confirm, shown in the tab (no native dialog)
@@ -731,7 +732,7 @@ select.kh-dv-input { padding-right: 6px; }
       useEffect(() => {
         if (!visible) return
         load()
-        const timer = setInterval(() => load(), REFRESH_MS)
+        const timer = setInterval(() => document.hidden || load(), REFRESH_MS)
         return () => clearInterval(timer)
       }, [visible, load])
 
@@ -740,18 +741,18 @@ select.kh-dv-input { padding-right: 6px; }
         setPending(null)
         setBusy(true)
         setDone(null)
+        setFailed("")
         try {
           const response = await fetch(API, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ session: sessionId, ...body }) })
           const answer = await response.json().catch(() => ({}))
           if (!response.ok) throw new Error(answer.error || `Kriya Harness answered ${response.status}.`)
           if (answer.url) setDone(answer.url)
-          setError(null)
           if (body.action.startsWith("own.")) setChanged(body.action !== "own.models.list")
           await load(body.action === "github.create" || body.action === "switch")
           setBusy(false)
           return answer
         } catch (e) {
-          setError(e.message)
+          setFailed(e.message)
         }
         setBusy(false)
         return null
@@ -772,7 +773,7 @@ select.kh-dv-input { padding-right: 6px; }
       const standalone = Boolean(data.mode?.standalone)
       // The confirm, the error and a created link show where the person is looking: in the open dialog, else on top
       const notices = [
-        error && h("div", { key: "e", className: "kh-dv-error", role: "alert" }, error),
+        (failed || error) && h("div", { key: "e", className: "kh-dv-error", role: "alert" }, failed || error),
         pending &&
           h(
             "div",
@@ -814,7 +815,7 @@ select.kh-dv-input { padding-right: 6px; }
       // Standalone, the models come first: nothing answers until one is set up
       const deck = standalone ? [...cards, ...project] : [project[0], ...cards, ...project.slice(1)]
 
-      const close = () => (setOpen(null), setPending(null))
+      const close = () => (setOpen(null), setPending(null), setFailed(""))
       const DIALOGS = {
         models: () =>
           h(
@@ -838,6 +839,9 @@ select.kh-dv-input { padding-right: 6px; }
       )
     }
 
+    // Another session is another page: nothing of the last one's stays, and a late answer for it lands nowhere
+    const perSession = (Body) => (props) => h(Body, { ...props, key: props.sessionId ?? "" })
+
     const definition = {
       id: PLUGIN,
       kind: KIND,
@@ -851,7 +855,7 @@ select.kh-dv-input { padding-right: 6px; }
     function apply(ctx) {
       if (typeof document !== "undefined") ctx.effect(installStyles, "kriya-cockpit: styles")
       ctx.effect(() => ctx.sidebarRightTabs.register(definition), "kriya-cockpit: type")
-      ctx.effect(() => ctx.slots.inject("sidebar.right.pane.tab", () => ctx.slots.register({ name: "sidebar.right.pane.tab", key: PLUGIN }, DeveloperBody)), "kriya-cockpit: body")
+      ctx.effect(() => ctx.slots.inject("sidebar.right.pane.tab", () => ctx.slots.register({ name: "sidebar.right.pane.tab", key: PLUGIN }, perSession(DeveloperBody))), "kriya-cockpit: body")
       // Settings → Models, where DSH's own section was (bundle/cordis.patch.yml turns that one off)
       ctx.effect(() => ctx.slots.inject("settings.section", () => ctx.slots.register({ name: "settings.section", id: "models", order: 10, label: () => "Models" }, SettingsModels)), "kriya-cockpit: settings models")
     }

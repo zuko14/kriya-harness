@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, relative } from "node:path"
 import { test } from "node:test"
@@ -10,6 +10,7 @@ import { doctorFeatures, featureMatrix } from "../src/features.js"
 import { HARNESS3_SWITCHES, SWITCHES } from "../src/modes.js"
 import { listCheckpoints } from "../src/checkpoints.js"
 import { verifyReceipt } from "../src/receipts.js"
+import { safeRealpath } from "../src/skill-switches.js"
 import { freshHome, ROOT } from "./helpers.js"
 
 // Harness 3.0 HX2: the feature self-check (HXT-FEAT-01/02), the gate self-tests'
@@ -111,8 +112,16 @@ const H3_MODULES = [
   "src/web-browse.js",
   "src/inline-ui.js",
   "src/github-write.js",
+  // Session 1A (HARNESS32_SWITCHES)
+  "src/decisions.js",
+  "src/auto-safety.js",
+  "src/blind-review.js",
+  "src/shell-offline.js",
+  // Session 1B (HARNESS33_SWITCHES)
+  "src/toolchain.js",
+  "src/long-jobs.js",
   ...["bench/v3"].flatMap((dir) => (existsSync(join(ROOT, dir)) ? readdirSync(join(ROOT, dir)).filter((f) => f.endsWith(".js")).map((f) => `${dir}/${f}`) : [])),
-  ...["plugins/features", "plugins/side", "plugins/agents", "plugins/mission", "plugins/automations", "plugins/hooks", "plugins/memory", "plugins/review", "plugins/ux", "plugins/activity-ui", "plugins/compact-controls", "plugins/settings-panel", "plugins/web-browse", "plugins/inline-ui", "plugins/github-write"].flatMap((dir) =>
+  ...["plugins/features", "plugins/side", "plugins/agents", "plugins/mission", "plugins/automations", "plugins/hooks", "plugins/memory", "plugins/review", "plugins/ux", "plugins/activity-ui", "plugins/compact-controls", "plugins/settings-panel", "plugins/web-browse", "plugins/inline-ui", "plugins/github-write", "plugins/auto-safety", "plugins/shell-offline", "plugins/toolchain", "plugins/long-jobs"].flatMap((dir) =>
     existsSync(join(ROOT, dir)) ? readdirSync(join(ROOT, dir)).filter((f) => f.endsWith(".js")).map((f) => `${dir}/${f}`) : [],
   ),
 ].filter((f) => existsSync(join(ROOT, f)))
@@ -146,7 +155,7 @@ test("HXT-REG-08: receipts and undo still read 2.6.0's data", async () => {
   assert.equal(verified.status, 0, verified.stderr)
 
   // A checkpoint ref as 2.6.0 writes it (refs/kriya/checkpoints/<session>/<n>, a commit of the tree)
-  const repo = realpathSync(mkdtempSync(join(tmpdir(), "kriya-hx-undo-")))
+  const repo = safeRealpath(mkdtempSync(join(tmpdir(), "kriya-hx-undo-")))
   const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8", env: { ...process.env, ...ENV } }).trim()
   git("init", "-q", "-b", "main")
   writeFileSync(join(repo, "a.js"), "1\n")

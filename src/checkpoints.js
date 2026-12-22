@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process"
-import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join, parse, relative, resolve, sep } from "node:path"
 
-import { kriyaHome } from "./paths.js"
+import { gitEnv, kriyaHome } from "./paths.js"
+import { safeRealpath } from "./skill-switches.js"
 
 // Step checkpoints and undo (H14b, K3; KRIYA_LOOP.md in the Kriya
 // repository). Before the agent changes files, the working tree (tracked
@@ -43,6 +44,17 @@ export const SHADOW_EXCLUDES = [
   "coverage/", "target/", ".venv/", "venv/", "__pycache__/", "*.pyc", ".gradle/", ".idea/", ".vscode/",
   ".DS_Store", "Thumbs.db", "*.log", "playwright-report/", "test-results/", ".playwright/", ".git/",
 ]
+const EXCLUDE_HEAD = "# Kriya Harness: never tracked in this folder"
+
+// A folder's snapshots and restores share one index file, so in this process they take turns
+const turns = new Map() // folder → the last one's promise
+function inTurn(root, work) {
+  const mine = (turns.get(root) ?? Promise.resolve()).then(work)
+  const settled = mine.catch(() => {}).then(() => turns.get(root) === settled && turns.delete(root))
+  turns.set(root, settled)
+  return mine
+}
+
 // The first snapshot of a big folder reads every file; later ones only what changed
 const SHADOW_TIMEOUT_MS = 60_000
 
@@ -51,11 +63,14 @@ function git(cwd, args, { env, input, timeout, raw = false } = {}) {
   const store = raw ? undefined : shadows.get(cwd)
   const full = store ? ["--git-dir", store, ...args] : args
   return new Promise((done, fail) => {
-    const child = execFile("git", full, { cwd, env: { ...process.env, ...env }, encoding: "buffer", maxBuffer: 256 * MB, ...(timeout && { timeout }) }, (error, stdout, stderr) => {
-      if (error) fail(new CheckpointError(stderr.toString().trim().split("\n")[0] || error.message))
+    const child = execFile("git", full, { cwd, env: gitEnv({ LC_ALL: "C", ...env }), encoding: "buffer", maxBuffer: 256 * MB, ...(timeout && { timeout }) }, (error, stdout, stderr) => {
+      const said = stderr.toString().trim()
+      if (error) fail(Object.assign(new CheckpointError(said.split("\n")[0] || error.message), { said }))
       else done(stdout)
     })
-    if (input !== undefined) child.stdin.end(input)
+    // A git that ends early closes the pipe; its exit code says why
+    child.stdin?.on("error", () => {})
+    if (input !== undefined) child.stdin?.end(input)
   })
 }
 const text = async (cwd, args, options) => (await git(cwd, args, options)).toString().trim()
@@ -91,25 +106,12 @@ export async function trackedRoot(cwd) {
     shadows.delete(repo)
     return { root: repo, shadow: false }
   }
-  let folder
-  try {
-    folder = realpathSync(cwd)
-  } catch {
-    return undefined
-  }
+  if (!existsSync(cwd)) return undefined
+  const folder = safeRealpath(cwd)
   if (tooBroad(folder)) return undefined
   const store = shadowDir(folder)
   try {
-    if (!existsSync(join(store, "HEAD"))) {
-      mkdirSync(dirname(store), { recursive: true })
-      await git(dirname(store), ["init", "-q", "--bare", store])
-      await git(dirname(store), ["--git-dir", store, "config", "core.bare", "false"])
-      await git(dirname(store), ["--git-dir", store, "config", "core.worktree", folder])
-      // Kriya's store keeps no reflogs or hooks of its own
-      await git(dirname(store), ["--git-dir", store, "config", "core.logAllRefUpdates", "false"])
-      mkdirSync(join(store, "info"), { recursive: true })
-      writeFileSync(join(store, "info", "exclude"), `# Kriya Harness: never tracked in this folder\n${SHADOW_EXCLUDES.join("\n")}\n`)
-    }
+    await inTurn(store, () => openStore(folder, store))
   } catch {
     return undefined
   }
@@ -117,24 +119,83 @@ export async function trackedRoot(cwd) {
   return { root: folder, shadow: true }
 }
 
+async function openStore(folder, store) {
+  // The exclude file is written last: with it, the store is whole
+  const exclude = join(store, "info", "exclude")
+  try {
+    if (readFileSync(exclude, "utf8").startsWith(EXCLUDE_HEAD)) return
+  } catch {
+    // No store yet
+  }
+  mkdirSync(dirname(store), { recursive: true })
+  await git(dirname(store), ["init", "-q", "--bare", store])
+  await git(dirname(store), ["--git-dir", store, "config", "core.bare", "false"])
+  await git(dirname(store), ["--git-dir", store, "config", "core.worktree", folder])
+  // Kriya's store keeps no reflogs or hooks of its own
+  await git(dirname(store), ["--git-dir", store, "config", "core.logAllRefUpdates", "false"])
+  mkdirSync(join(store, "info"), { recursive: true })
+  writeFileSync(exclude, `${EXCLUDE_HEAD}\n${SHADOW_EXCLUDES.join("\n")}\n`)
+}
+
 // Kriya's own index per repository, kept between snapshots so `add -A` only
 // rereads what changed; outside the repository, so .git gains nothing else
 const indexFile = (root) => join(kriyaHome(), "checkpoint-index", `${createHash("sha256").update(root).digest("hex").slice(0, 16)}.index`)
 
-/** The working tree as a tree object: tracked and untracked files, not ignored ones. */
-export async function snapshot(root) {
-  const index = indexFile(root)
-  mkdirSync(dirname(index), { recursive: true })
-  const env = { GIT_INDEX_FILE: index }
-  await git(root, ["add", "-A", "--", "."], { env, ...(shadows.has(root) && { timeout: SHADOW_TIMEOUT_MS }) })
-  return text(root, ["write-tree"], { env })
+// Longer than staging takes: a lock this old was left by a git that was killed
+const STALE_LOCK_MS = 10 * 60_000
+const NO_COMMIT = /^error: '.*' does not have a commit checked out$|^error: unable to index file '.*'$|^$/
+
+async function stage(root, index) {
+  const options = { env: { GIT_INDEX_FILE: index }, ...(shadows.has(root) && { timeout: SHADOW_TIMEOUT_MS }) }
+  try {
+    await git(root, ["add", "-A", "--", "."], options)
+  } catch (error) {
+    if (!/does not have a commit checked out/.test(error.said)) throw error
+    // A nested repository with no commit has nothing to point at: the rest is saved without it
+    await git(root, ["add", "-A", "--ignore-errors", "--", "."], options).catch((again) => {
+      if (!again.said?.split("\n").every((line) => NO_COMMIT.test(line.trim()))) throw again
+    })
+  }
+  return text(root, ["write-tree"], options)
 }
+
+async function takeSnapshot(root) {
+  const index = indexFile(root)
+  const lock = `${index}.lock`
+  mkdirSync(dirname(index), { recursive: true })
+  try {
+    return await stage(root, index)
+  } catch (error) {
+    if (/index file (smaller|corrupt)|index signature|bad (index|signature)|index file .*(corrupt|smaller)/i.test(error.said)) {
+      rmSync(index, { force: true })
+      return stage(root, index)
+    }
+    const held = statSync(lock, { throwIfNoEntry: false })
+    if (!held) throw error
+    if (Date.now() - held.mtimeMs > STALE_LOCK_MS) {
+      rmSync(lock, { force: true })
+      return stage(root, index)
+    }
+    // Another Kriya process is staging this folder: work on a copy of the index
+    const copy = `${index}.${process.pid}.${randomUUID()}`
+    try {
+      if (statSync(index, { throwIfNoEntry: false })) copyFileSync(index, copy)
+      return await stage(root, copy)
+    } finally {
+      rmSync(copy, { force: true })
+      rmSync(`${copy}.lock`, { force: true })
+    }
+  }
+}
+
+/** The working tree as a tree object: tracked and untracked files, not ignored ones. */
+export const snapshot = (root) => inTurn(root, () => takeSnapshot(root))
 
 const seq = (ref) => Number(ref.split("/").pop())
 
-/** Kriya's checkpoints, newest first: { ref, commit, tree, at, label, session, kind } */
-export async function listCheckpoints(root) {
-  const out = await text(root, ["for-each-ref", "--format=%(refname)%09%(objectname)%09%(tree)%09%(creatordate:iso-strict)%09%(contents:subject)", REF_ROOT])
+/** Kriya's checkpoints (all, or those under one ref), newest first: { ref, commit, tree, at, label, session, kind } */
+export async function listCheckpoints(root, under = REF_ROOT) {
+  const out = await text(root, ["for-each-ref", "--format=%(refname)%09%(objectname)%09%(tree)%09%(creatordate:iso-strict)%09%(contents:subject)", under])
   if (!out) return []
   return out
     .split("\n")
@@ -148,14 +209,23 @@ export async function listCheckpoints(root) {
 }
 
 async function save(root, prefix, tree, label, now) {
-  const existing = (await listCheckpoints(root)).filter((c) => c.ref.startsWith(`${prefix}/`))
-  const n = existing.reduce((max, c) => Math.max(max, c.n), 0) + 1
+  const existing = await listCheckpoints(root, prefix)
+  let n = existing.reduce((max, c) => Math.max(max, c.n), 0) + 1
   const date = now().toISOString()
   const commit = await text(root, ["commit-tree", tree, "-m", label], {
     env: { ...IDENTITY, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
   })
-  const ref = `${prefix}/${String(n).padStart(6, "0")}`
-  await git(root, ["update-ref", ref, commit])
+  // Created, never overwritten: another Kriya process may have just taken this number
+  let ref
+  for (const last = n + 5; ; n++) {
+    ref = `${prefix}/${String(n).padStart(6, "0")}`
+    try {
+      await git(root, ["update-ref", ref, commit, "0".repeat(commit.length)])
+      break
+    } catch (error) {
+      if (n >= last) throw error
+    }
+  }
   // Keep the newest KEEP; dropping a ref leaves its objects to git's own gc
   for (const old of existing.sort((a, b) => b.n - a.n).slice(KEEP - 1)) await git(root, ["update-ref", "-d", old.ref])
   return { ref, commit, tree, at: date, label }
@@ -170,11 +240,13 @@ export async function checkpoint(cwd, sessionId, label, now = () => new Date()) 
   if (!SESSION.test(sessionId)) throw new CheckpointError("That session id can't name a checkpoint.")
   const root = (await trackedRoot(cwd))?.root
   if (!root) return undefined
-  const tree = await snapshot(root)
-  const prefix = `${REF_ROOT}/checkpoints/${sessionId}`
-  const last = (await listCheckpoints(root)).find((c) => c.ref.startsWith(`${prefix}/`))
-  if (last?.tree === tree) return { ...last, created: false }
-  return { ...(await save(root, prefix, tree, String(label).replace(/\s+/g, " ").slice(0, 200), now)), created: true }
+  return inTurn(root, async () => {
+    const tree = await takeSnapshot(root)
+    const prefix = `${REF_ROOT}/checkpoints/${sessionId}`
+    const last = (await listCheckpoints(root, prefix))[0]
+    if (last?.tree === tree) return { ...last, created: false }
+    return { ...(await save(root, prefix, tree, String(label).replace(/\s+/g, " ").slice(0, 200), now)), created: true }
+  })
 }
 
 /** The files that differ between two trees, by what restoring `to` does to each. */
@@ -207,12 +279,14 @@ export function stepBack(checkpoints, current) {
 export async function undo(cwd, { target, now = () => new Date() } = {}) {
   const root = (await trackedRoot(cwd))?.root
   if (!root) throw new CheckpointError("Kriya doesn't track this folder (your home folder or a drive root), so there are no checkpoints to go back to.")
-  const all = await listCheckpoints(root)
-  const current = await snapshot(root)
-  const chosen = target === undefined ? stepBack(all.filter((c) => c.kind === "checkpoint"), current) : all[target - 1]
-  if (!chosen) throw new CheckpointError(target === undefined ? "Nothing to undo: no checkpoint differs from the files as they are." : `There's no checkpoint ${target}; kriya undo --list shows them.`)
-  if (chosen.tree === current) return { root, restored: chosen, changed: 0, saved: undefined }
-  return { root, restored: chosen, ...(await restore(root, current, chosen.tree, `before undo to ${chosen.label}`, now)) }
+  return inTurn(root, async () => {
+    const all = await listCheckpoints(root)
+    const current = await takeSnapshot(root)
+    const chosen = target === undefined ? stepBack(all.filter((c) => c.kind === "checkpoint"), current) : all[target - 1]
+    if (!chosen) throw new CheckpointError(target === undefined ? "Nothing to undo: no checkpoint differs from the files as they are." : `There's no checkpoint ${target}; kriya undo --list shows them.`)
+    if (chosen.tree === current) return { root, restored: chosen, changed: 0, saved: undefined }
+    return { root, restored: chosen, ...(await restore(root, current, chosen.tree, `before undo to ${chosen.label}`, now)) }
+  })
 }
 
 /**
@@ -223,8 +297,10 @@ export async function undo(cwd, { target, now = () => new Date() } = {}) {
 export async function restoreTree(cwd, tree, label, now = () => new Date()) {
   const root = (await trackedRoot(cwd))?.root
   if (!root) return undefined
-  const current = await snapshot(root)
-  return current === tree ? { changed: 0, saved: undefined } : restore(root, current, tree, String(label).replace(/\s+/g, " ").slice(0, 200), now)
+  return inTurn(root, async () => {
+    const current = await takeSnapshot(root)
+    return current === tree ? { changed: 0, saved: undefined } : restore(root, current, tree, String(label).replace(/\s+/g, " ").slice(0, 200), now)
+  })
 }
 
 async function restore(root, current, tree, label, now) {
@@ -232,27 +308,21 @@ async function restore(root, current, tree, label, now) {
   // What this replaces is kept first: nothing is lost
   const saved = await save(root, `${REF_ROOT}/undone`, current, label, now)
 
-  if (write.length) {
-    const index = join(dirname(indexFile(root)), `${createHash("sha256").update(root).digest("hex").slice(0, 16)}.restore.index`)
-    const env = { GIT_INDEX_FILE: index }
-    await git(root, ["read-tree", tree], { env })
-    await git(root, ["checkout-index", "-f", "-z", "--stdin"], { env, input: `${write.join("\0")}\0` })
-    try {
-      unlinkSync(index)
-    } catch {
-      // Already gone
-    }
-  }
+  // Removed first: where only a name's case changed, both names are one file on macOS and Windows
+  const base = resolve(root) // git names it with "/" on Windows too
+  const kept = []
   for (const path of remove) {
-    const file = resolve(root, path)
-    if (relative(root, file).startsWith("..")) continue
+    const file = resolve(base, path)
+    if (/^\.\.($|[\\/])/.test(relative(base, file))) continue
     try {
       unlinkSync(file)
     } catch {
+      // Already gone, or a nested repository's folder, which an undo leaves alone
+      if (lstatSync(file, { throwIfNoEntry: false })?.isDirectory() === false) kept.push(path)
       continue
     }
     // Folders the undo emptied go too, never the root
-    for (let dir = dirname(file); dir !== root && dir.startsWith(root + sep); dir = dirname(dir)) {
+    for (let dir = dirname(file); dir !== base && dir.startsWith(base + sep); dir = dirname(dir)) {
       try {
         rmdirSync(dir)
       } catch {
@@ -260,8 +330,19 @@ async function restore(root, current, tree, label, now) {
       }
     }
   }
+  if (write.length) {
+    const index = `${indexFile(root)}.${process.pid}.${randomUUID()}`
+    const env = { GIT_INDEX_FILE: index }
+    try {
+      await git(root, ["read-tree", tree], { env })
+      await git(root, ["checkout-index", "-f", "-z", "--stdin"], { env, input: `${write.join("\0")}\0` })
+    } finally {
+      rmSync(index, { force: true })
+    }
+  }
   // Kriya's index now matches the restored files
-  await snapshot(root)
+  await takeSnapshot(root)
+  if (kept.length) throw new CheckpointError(`${kept[0]}${kept.length > 1 ? ` and ${kept.length - 1} more` : ""} couldn't be removed; every other file was put back`)
   return { changed: write.length + remove.length, saved }
 }
 
@@ -307,7 +388,10 @@ export async function treeChanges(root, from, to) {
   return files
 }
 
+// A diff Kriya reads or applies looks the same whatever the person's git config says
+export const PLAIN_DIFF = ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-U3", "--submodule=short"]
+
 /** One file's unified diff between two trees */
 export async function treeFileDiff(root, from, to, path, fromPath) {
-  return (await git(root, ["diff", "--no-color", "-M", from, to, "--", ...(fromPath ? [fromPath] : []), path])).toString()
+  return (await git(root, ["--literal-pathspecs", "diff", ...PLAIN_DIFF, "-M", from, to, "--", ...(fromPath ? [fromPath] : []), path])).toString()
 }

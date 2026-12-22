@@ -17,7 +17,7 @@ export class MissionError extends Error {}
 export const clampMax = (n) => (Number.isInteger(n) && n >= 1 && n <= MAX_SESSIONS_CAP ? n : DEFAULT_MAX)
 
 /** A board state from DSH's agent status and the session's last verdict (code-computed, never model text) */
-export function stateOf({ status, verdict, waiting } = {}) {
+export function stateOf({ status, verdict, waiting, error } = {}) {
   if (waiting === "approval") return "waiting for approval"
   if (waiting === "question") return "waiting for you"
   const s = String(status ?? "")
@@ -25,6 +25,7 @@ export function stateOf({ status, verdict, waiting } = {}) {
   if (/question|input|ask/i.test(s)) return "waiting for you"
   if (/abort|cancel|stop/i.test(s)) return "stopped"
   if (s && s !== "idle") return "running"
+  if (error) return "failed"
   if (verdict === "pass" || verdict === "verified") return "verified"
   if (verdict === "fail" || verdict === "blocked") return "failed"
   return "idle"
@@ -87,8 +88,19 @@ export function taskQueue({ now = Date.now, max = MAX_QUEUE } = {}) {
       items.push(item)
       return item
     },
+    /** A claimed task that couldn't start, back in the queue with its reason; it waits for the person's Try again */
+    putBack(task, error) {
+      const item = { id: `t${++seq}`, ...task, at: now(), claimed: false, error: String(error || "It couldn't start.").slice(0, 300) }
+      items.push(item)
+      return item
+    },
+    retry(id) {
+      const item = items.find((i) => i.id === id)
+      if (item) delete item.error
+      return Boolean(item)
+    },
     /** The first unclaimed task, if a slot is free */
-    next: (free) => (free ? items.find((i) => !i.claimed) ?? null : null),
+    next: (free) => (free ? items.find((i) => !i.claimed && !i.error) ?? null : null),
     claim(id) {
       const i = items.findIndex((x) => x.id === id && !x.claimed)
       if (i === -1) return null

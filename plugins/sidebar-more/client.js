@@ -55,6 +55,7 @@ window.__ModuleLoader__.load({
 .kriya-sidebar-edit button { min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; cursor: pointer; font: inherit; font-size: 14px; }
 .kriya-sidebar-edit button.primary { background: var(--dsw-alias-button-primary-fill, var(--dsw-alias-label-primary)); color: var(--dsw-alias-label-primary-foreground, var(--dsw-alias-bg-layer-1, #fff)); border-color: transparent; }
 .kriya-sidebar-edit :focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
+@media (max-width: 760px), (pointer: coarse) { .hHd-Xa_moreMenu [role^="menuitem"] { min-height: 44px; } }
 `
 
     let applyAll = () => {}

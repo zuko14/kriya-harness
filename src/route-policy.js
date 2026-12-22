@@ -1,7 +1,7 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
-import { kriyaHome } from "./paths.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 
 // Routing per step (Harness 3.0 HX11, switch route-policy; Kriya-Tavi
 // docs/kriya-harness/upgrade_3.0/PERFORMANCE_ENGINE.md §5, HXD-14 approved by the owner
@@ -39,6 +39,12 @@ export function bound(level, offered) {
   return list.find((l) => LEVELS.indexOf(l) > want) ?? list.at(-1)
 }
 
+/**
+ * Where an attempt's outcome is kept. Attempts 3 and later of a build only happen on steps the cheaper level already
+ * failed twice: counted with first attempts, easy passes there would "prove" that level equal and end the escalation.
+ */
+export const statsKey = (cls, attempt = 1) => (cls === "build" && attempt > 2 ? "build:takeover" : cls)
+
 const cheaperThan = (level, offered) => LEVELS.filter((l) => offered.includes(l)).find((l) => LEVELS.indexOf(l) > LEVELS.indexOf(level))
 const rate = (s) => (s?.n ? (s.pass * 100) / s.n : 0)
 
@@ -52,7 +58,7 @@ export function chooseLevel({ cls, attempt = 1, offered, stats = {}, adaptive = 
   if (!adaptive || level === "session" || !level) return { level, reason: "static" }
   const cheaper = cheaperThan(level, offered)
   if (!cheaper) return { level, reason: "static" }
-  const s = stats[cls] ?? {}
+  const s = stats[statsKey(cls, attempt)] ?? {}
   if (s.back) return { level, reason: "moved back" }
   const dear = s[level]
   const cheap = s[cheaper]
@@ -103,8 +109,7 @@ export function readStats(file = statsFile()) {
 export function writeStats(stats, file = statsFile()) {
   try {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-    writeFileSync(`${file}.tmp`, JSON.stringify(stats), { mode: 0o600 })
-    renameSync(`${file}.tmp`, file)
+    writeAtomic(file, JSON.stringify(stats))
     return true
   } catch {
     return false

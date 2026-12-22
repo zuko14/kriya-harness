@@ -11,12 +11,16 @@ const TEST = /(^|\/)(tests?|__tests__|spec|specs)\/|\.(test|spec)\.[^/]+$|(^|\/)
 const CODE = /\.(m?[jt]sx?|cjs|py)$/
 export const isTest = (rel) => TEST.test(rel)
 
+// Past this a line is generated or minified: the rules' patterns would take seconds on it, and nobody reads it
+const MAX_LINE = 2000
+const LINES = /\r?\n/ // a Windows checkout has CRLF where Git's copy has LF
+
 /** Lines of `after` that `before` doesn't have, as many times as they're new, with their numbers */
 export function addedLines(before, after) {
   const left = new Map()
-  for (const line of String(before ?? "").split("\n")) left.set(line, (left.get(line) ?? 0) + 1)
+  for (const line of String(before ?? "").split(LINES)) left.set(line, (left.get(line) ?? 0) + 1)
   const out = []
-  String(after ?? "").split("\n").forEach((text, i) => {
+  String(after ?? "").split(LINES).forEach((text, i) => {
     const n = left.get(text) ?? 0
     if (n > 0) left.set(text, n - 1)
     else if (text.trim()) out.push({ line: i + 1, text })
@@ -60,6 +64,7 @@ const RULES = [
   },
   {
     rule: "secret in code",
+    anywhere: true, // in a comment or a minified line too: it's just as public
     applies: () => true,
     match: /\bsk-[A-Za-z0-9_-]{20,}|\bAKIA[0-9A-Z]{16}\b|-----BEGIN [A-Z ]*PRIVATE KEY|\bghp_[A-Za-z0-9]{30,}/,
     why: "puts a secret in source; read it from the environment",
@@ -77,9 +82,9 @@ export function sentinel(diffs, facts = {}) {
   for (const { rel, before, after } of diffs) {
     if (after === null || isTest(rel) || !CODE.test(rel)) continue
     for (const { line, text } of addedLines(before, after)) {
-      if (COMMENT.test(text)) continue
+      const skip = COMMENT.test(text) || text.length > MAX_LINE
       for (const r of RULES) {
-        if (!r.applies(rel, facts)) continue
+        if ((skip && !r.anywhere) || !r.applies(rel, facts)) continue
         if (typeof r.match === "function" ? r.match(text) : r.match.test(text)) found.push({ file: rel, line, rule: r.rule, why: r.why })
       }
     }
@@ -87,50 +92,84 @@ export function sentinel(diffs, facts = {}) {
   return found
 }
 
-function splitParams(text) {
-  const out = []
+const MAX_CALL = 5000
+
+/** Where the bracket opened just before `from` closes, with the commas and the `=` signs at its own depth; null when it doesn't */
+function closing(text, from) {
+  const commas = []
+  const equals = []
   let depth = 0
-  let part = ""
-  for (const ch of text) {
-    if ("([{<".includes(ch)) depth++
-    if (")]}>".includes(ch)) depth--
-    if (ch === "," && depth === 0) (out.push(part.trim()), (part = ""))
-    else part += ch
+  let quote = ""
+  const end = Math.min(text.length, from + MAX_CALL)
+  for (let i = from; i < end; i++) {
+    const ch = text[i]
+    if (quote) {
+      if (ch === "\\") i++
+      else if (ch === quote) quote = ""
+    } else if (ch === '"' || ch === "'" || ch === "`") quote = ch
+    else if ("([{<".includes(ch)) depth++
+    else if (")]}".includes(ch)) {
+      if (depth-- === 0) return { at: i, commas, equals }
+    } else if (ch === ">" && text[i - 1] !== "=") depth--
+    else if (depth === 0 && ch === ",") commas.push(i)
+    else if (depth === 0 && ch === "=" && text[i + 1] !== ">") equals.push(i)
   }
-  if (part.trim()) out.push(part.trim())
-  return out
+  return null
 }
 
-const param = (text) => {
-  const [head, value] = text.split(/=(?!>)/, 2).map((t) => t.trim())
-  const name = head.replace(/^\.\.\./, "").replace(/[?:].*$/, "").trim()
-  return { name, required: value === undefined && !/\?\s*:/.test(head) && !head.startsWith("..."), default: value }
+function paramsOf(text, from, { at, commas, equals }) {
+  const cuts = [from - 1, ...commas, at]
+  return cuts.slice(1).flatMap((end, i) => {
+    const start = cuts[i] + 1
+    const eq = equals.find((e) => e >= start && e < end)
+    const head = text.slice(start, eq ?? end).trim()
+    const name = /^[{[]/.test(head) ? head : head.replace(/^\.\.\./, "").replace(/[?:].*$/s, "").trim()
+    // Python's bare * and / only separate parameters
+    if (!name || /^(self|cls|\*|\/)$/.test(name)) return []
+    return [{ name, required: eq === undefined && !/^(\.\.\.|\*)/.test(head) && !/^[\w$]+\s*\?/.test(head), default: eq === undefined ? undefined : text.slice(eq + 1, end).trim() }]
+  })
 }
 
-const FUNCTION = /^\s*export\s+(?:default\s+)?(async\s+)?function\s*\*?\s*([\w$]+)\s*(?:<[^>]*>)?\s*\(([^)]*)\)|^\s*export\s+const\s+([\w$]+)\s*(?::[^=]+)?=\s*(async\s+)?\(([^)]*)\)\s*(?::[^=]+)?=>|^\s*(async\s+)?def\s+(\w+)\s*\(([^)]*)\)/gm
+const FUNCTION = /^\s*export\s+(?:default\s+)?(async\s+)?function\s*\*?\s*([\w$]+)\s*(?:<[^>]*>)?\s*\(|^\s*export\s+const\s+([\w$]+)\s*(?::[^=]+)?=\s*(async\s+)?\(|^\s*(async\s+)?def\s+(\w+)\s*\(/gm
 
 /** A file's exported functions: name → whether async, and their parameters */
-export function exportedFunctions(text) {
+export function exportedFunctions(source) {
+  const text = String(source ?? "")
   const out = new Map()
-  for (const m of String(text ?? "").matchAll(FUNCTION)) {
-    const name = m[2] ?? m[4] ?? m[8]
-    if (name.startsWith("_")) continue
-    out.set(name, { async: Boolean(m[1] ?? m[5] ?? m[7]), params: splitParams(m[3] ?? m[6] ?? m[9] ?? "").map(param).filter((p) => p.name && p.name !== "self") })
+  for (const m of text.matchAll(FUNCTION)) {
+    const name = m[2] ?? m[3] ?? m[6]
+    const from = m.index + m[0].length
+    const end = closing(text, from)
+    // `export const x = (1 + 2)` is a value, not a function
+    if (name.startsWith("_") || !end || (m[3] && !/^\s*(:[^=]+)?=>/.test(text.slice(end.at + 1, end.at + 500)))) continue
+    out.set(name, { async: Boolean(m[1] ?? m[4] ?? m[5]), params: paramsOf(text, from, end) })
   }
   return out
 }
 const REEXPORT = /^\s*export\s*\{([^}]*)\}/gm
 const reexported = (text, name) => [...String(text ?? "").matchAll(REEXPORT)].some(([, list]) => list.split(",").some((n) => n.trim().split(/\s+as\s+/).at(-1) === name))
 
-const calls = (text, name) => new RegExp(`(^|[^\\w$.])${name.replace(/\$/g, "\\$")}\\s*\\(`).test(text)
-const names = (text, name) => new RegExp(`(^|[^\\w$])${name.replace(/\$/g, "\\$")}([^\\w$]|$)`).test(text)
+const literal = (name) => name.replace(/\$/g, "\\$")
+const calls = (text, name) => new RegExp(`(^|[^\\w$.])${literal(name)}\\s*\\(`).test(text)
+const names = (text, name) => new RegExp(`(^|[^\\w$])${literal(name)}([^\\w$]|$)`).test(text)
 
 const GENERATED = /(\.bundle\.|\.min\.|(^|\/)dist\/)/
 
 /** `const x = call()` with x awaited later is deliberate: the work starts now, and is waited for */
 function heldForLater(text, file) {
   const held = /(?:const|let|var)\s+([\w$]+)\s*=/.exec(text)?.[1]
-  return Boolean(held) && new RegExp(`\\bawait\\s+${held}\\b|\\b${held}\\.(then|catch|finally)\\(|Promise\\.\\w+\\([^)]*\\b${held}\\b`).test(file)
+  if (!held) return false
+  const it = `(?<![\\w$])${literal(held)}(?![\\w$])`
+  return new RegExp(`\\b(await|return)\\s+${it}|${it}\\.(then|catch|finally)\\(|Promise\\.\\w+\\([^)]*${it}`).test(file)
+}
+
+/** The call to `name` on this line goes on as `.then(…)`, or is an argument or an array's element: something else has the promise */
+function passedOn(source, start, name) {
+  const at = new RegExp(`(?<![\\w$])${literal(name)}\\s*\\(`, "g")
+  at.lastIndex = start
+  const open = at.exec(source)
+  const end = open && closing(source, at.lastIndex)
+  return Boolean(end) && /^\s*(\.\s*(then|catch|finally)\s*\(|[,\])])/.test(source.slice(end.at + 1, end.at + 300))
 }
 
 /**
@@ -152,7 +191,7 @@ export function reviewDiff(graph, diffs) {
       if (!users.length) continue
       const next = now.get(name)
       if (!next) {
-        if (!reexported(after, name) && !new RegExp(`\\b${name}\\b`).test(String(after ?? ""))) found.push({ file: rel, hazard: "removed export", why: `${name} is gone but ${users[0]} still uses it` })
+        if (!reexported(after, name) && !names(String(after ?? ""), name)) found.push({ file: rel, hazard: "removed export", why: `${name} is gone but ${users[0]} still uses it` })
         continue
       }
       const callers = users.filter((by) => calls(graph.text(by), name))
@@ -174,17 +213,18 @@ export function reviewDiff(graph, diffs) {
     const pending = new Set([...now, ...[...String(after).matchAll(/\basync\s+function\s+([\w$]+)|(?:const|let)\s+([\w$]+)\s*=\s*async\b/g)].map((m) => [m[1] ?? m[2], { async: true }])].filter(([, f]) => f.async).map(([n]) => n))
     for (const dep of graph.importsOf.get(rel) ?? []) for (const [n, f] of exportedFunctions(graph.text(dep))) if (f.async && names(after, n)) pending.add(n)
     const added = addedLines(before, after)
-    const lines = String(after).split("\n")
-    // A call ending in a comma is an element of something, usually Promise.all
-    const element = (text) => /,\s*$/.test(text)
+    const source = String(after)
+    const lines = source.split(LINES)
+    const starts = [0]
+    for (const m of source.matchAll(/\n/g)) starts.push(m.index + 1)
     for (const { line, text } of added) {
-      if (COMMENT.test(text)) continue
+      if (COMMENT.test(text) || text.length > MAX_LINE) continue
       for (const n of pending) {
-        const floating = new RegExp(`^\\s*${n.replace(/\$/g, "\\$")}\\s*\\(|=\\s*${n.replace(/\$/g, "\\$")}\\s*\\(`).test(text)
-        if (floating && !element(text) && !/=>\s*$/.test(lines[line - 2] ?? "") && !heldForLater(text, after) && !/\b(await|return|void|yield)\b|\.then\(|\.catch\(|Promise\.(all|race|allSettled)|=>\s*$/.test(text) && !/^\s*(async\s+)?(function|def)\b|^\s*export\b/.test(text)) found.push({ file: rel, line, hazard: "missing await", why: `${n}() returns a promise and nothing waits for it` })
+        const floating = new RegExp(`^\\s*${literal(n)}\\s*\\(|=\\s*${literal(n)}\\s*\\(`).test(text)
+        if (floating && !/,\s*$/.test(text) && !passedOn(source, starts[line - 1], n) && !/=>\s*$/.test(lines[line - 2] ?? "") && !heldForLater(text, after) && !/\b(await|return|void|yield)\b|\.then\(|\.catch\(|Promise\.(all|race|allSettled)|=>\s*$/.test(text) && !/^\s*(async\s+)?(function|def)\b|^\s*export\b/.test(text)) found.push({ file: rel, line, hazard: "missing await", why: `${n}() returns a promise and nothing waits for it` })
       }
       if (/\.forEach\(\s*async\b/.test(text)) found.push({ file: rel, line, hazard: "race", why: "forEach doesn't wait for async callbacks, so these run unordered and errors are lost; use for…of or Promise.all" })
-      if (/\.map\(\s*async\b/.test(text) && !/Promise\.(all|allSettled)/.test(lines.slice(Math.max(0, line - 4), line).join(" "))) found.push({ file: rel, line, hazard: "race", why: "these promises are never awaited together; wrap in Promise.all" })
+      if (/\.map\(\s*async\b/.test(text) && !/Promise\.(all|allSettled)/.test(lines.slice(Math.max(0, line - 4), line).join(" ")) && !heldForLater(text, after)) found.push({ file: rel, line, hazard: "race", why: "these promises are never awaited together; wrap in Promise.all" })
     }
     for (const { text } of addedLines(after, before)) {
       const m = /\bawait\s+([\w$.]+)\s*\(/.exec(text)

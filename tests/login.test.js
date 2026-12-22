@@ -55,7 +55,7 @@ test("a denied sign-in stops with a plain message and stores nothing", async () 
 
 test("a deploy while waiting (dropped connections, 503s) doesn't end the sign-in", async () => {
   freshHome()
-  const fake = await startFakeKriya({ tokenResets: 2, tokenOutages: 2, approveAfter: 5 })
+  const fake = await startFakeKriya({ tokenResets: 2, tokenOutages: 2, approveAfter: 5, interval: 5 })
   try {
     const lines = []
     await login(fake.url, quick(lines))
@@ -82,7 +82,7 @@ test("an old client gets Kriya's upgrade message", async () => {
 
 test("the code expires after expiresIn even if nobody answers", async () => {
   freshHome()
-  const fake = await startFakeKriya({ approveAfter: 10_000 })
+  const fake = await startFakeKriya({ approveAfter: 10_000, interval: 5 })
   try {
     await assert.rejects(login(fake.url, quick([])), /expired/)
     assert.equal(readDevice(), null)

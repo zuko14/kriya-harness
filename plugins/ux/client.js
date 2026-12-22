@@ -35,13 +35,13 @@ window.__ModuleLoader__.load({
 .kh-ux { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: auto; color: var(--dsw-alias-label-primary); font-size: 13px; }
 .kh-ux-in { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 .kh-ux-dim { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; }
-.kh-ux-err { color: var(--dsw-alias-state-error-primary); font-size: 12px; }
+.kh-ux-err { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); font-size: 12px; }
 .kh-ux-ok { color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .kh-ux-btn { min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; cursor: pointer; }
 .kh-ux-btn.primary { border-color: var(--dsw-alias-link); color: var(--dsw-alias-link); font-weight: 600; }
 .kh-ux-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .kh-ux-btn:disabled { opacity: .55; cursor: default; }
-.kh-ux-btn:focus-visible, .kh-ux-ver:focus-visible, .kh-ux-tg:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 1px; }
+.kh-ux-btn:focus-visible, .kh-ux-ver:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 1px; }
 .kh-ux-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .kh-ux-ver { min-height: 44px; min-width: 44px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .kh-ux-ver[aria-pressed="true"] { border-color: var(--dsw-alias-link); color: var(--dsw-alias-link); font-weight: 600; }
@@ -59,20 +59,6 @@ window.__ModuleLoader__.load({
 .kh-ux-loc { font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12px; overflow-wrap: anywhere; }
 .kh-ux-steer { display: inline-flex; align-items: center; min-height: 32px; padding: 0 10px; border-radius: 999px; font-size: 12px; color: var(--dsw-alias-label-secondary); border: 1px dashed var(--dsw-alias-border-l2); white-space: nowrap; }
 .kh-ux-steer kbd { font: inherit; font-weight: 600; color: var(--dsw-alias-label-primary); }
-.kh-ft { height: 100%; overflow: auto; color: var(--dsw-alias-label-primary); font-size: 13px; }
-.kh-ft-in { max-width: 960px; margin: 0 auto; padding: 20px 16px 40px; }
-.kh-ft h1 { margin: 0 0 4px; font-size: 20px; }
-.kh-ft-list { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.kh-ft-card { border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; padding: 10px 12px; display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: center; min-width: 0; }
-.kh-ft-card b { font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 13px; overflow-wrap: anywhere; }
-.kh-ft-meta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
-.kh-ft-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: var(--dsw-alias-label-tertiary); }
-.kh-ft-dot.on { background: #16a34a; } .kh-ft-dot.unavailable { background: var(--dsw-alias-state-error-primary); }
-.kh-ux-tg { min-height: 44px; min-width: 88px; border-radius: 22px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; font: inherit; cursor: pointer; padding: 0 12px; }
-.kh-ux-tg[aria-checked="true"] { border-color: var(--dsw-alias-link); color: var(--dsw-alias-link); font-weight: 600; }
-.kh-ft-how { font-size: 12px; color: var(--dsw-alias-label-secondary); text-align: right; }
-.kh-ft-how code { overflow-wrap: anywhere; }
-@media (max-width: 520px) { .kh-ft-card { grid-template-columns: 1fr; } .kh-ft-how { text-align: left; } }
 `
     function installStyles() {
       const tag = document.createElement("style")
@@ -287,33 +273,36 @@ window.__ModuleLoader__.load({
         call(API.features, { switch: row.switch, on })
           .then((r) => (setNote(`${row.switch} ${on ? "on" : "off"}. ${r.note}`), refresh()))
           .catch((e) => setError(e.message))
-      if (!data) return h("div", { className: "kh-ft" }, h("div", { className: "kh-ft-in" }, h("h1", null, "Kriya features"), error ? h("p", { className: "kh-ux-err", role: "alert" }, error, " ", h("button", { className: "kh-ux-btn", onClick: refresh }, "Retry")) : h("p", { className: "kh-ux-dim" }, "Loading…")))
+      const STATE = { on: ["ok", "On"], off: ["", "Off"], unavailable: ["bad", "Unavailable"] }
       return h(
-        "div",
-        { className: "kh-ft" },
+        "section",
+        { className: "kh-page", "aria-labelledby": "kh-ft-title" },
         h(
           "div",
-          { className: "kh-ft-in" },
-          h("h1", null, "Kriya features"),
-          h("p", { className: "kh-ux-dim" }, "Kriya Harness 3.0's features, all off unless you or Kriya turned them on. The same check as kriya doctor --features. You can turn on the ones marked below for this computer; the rest are a flag when you start Kriya."),
-          error && h("p", { className: "kh-ux-err", role: "alert" }, error),
-          note && h("p", { className: "kh-ux-ok", role: "status" }, note),
-          h(
-            "ul",
-            { className: "kh-ft-list" },
-            ...data.switches.map((row) => {
-              const want = row.saved ?? row.state !== "off"
-              return h(
-                "li",
-                { key: row.switch, className: "kh-ft-card" },
-                h("span", null, h("span", { className: `kh-ft-dot ${row.state}`, "aria-hidden": true }), h("b", null, row.switch), h("span", { className: "kh-ux-dim" }, ` · ${row.state}`)),
-                row.saveable
-                  ? h("button", { type: "button", role: "switch", className: "kh-ux-tg", "aria-checked": want ? "true" : "false", "aria-label": `${row.switch} at the next start`, onClick: () => toggle(row, !want) }, want ? "On" : "Off")
-                  : h("span", { className: "kh-ft-how" }, "Start with ", h("code", null, `--${row.switch}`)),
-                h("span", { className: "kh-ft-meta" }, h("span", null, row.reason), h("span", null, `Set by: ${row.setBy}`), h("span", null, `This week: ${row.activations} activation${row.activations === 1 ? "" : "s"}`), row.saved !== null && row.saved !== (row.state !== "off") ? h("span", null, "Changes at the next start") : null),
+          { className: "kh-page-in" },
+          h("header", { className: "kh-page-head" }, h("div", null, h("h1", { id: "kh-ft-title" }, "Kriya features"), h("p", { className: "kh-page-sub" }, "What Kriya Harness 3.0 added, whether each part runs now and how often it did this week. Some can be turned on here for the next start; the rest you add when you start Kriya."))),
+          error ? h("div", { className: "kh-page-alert bad", role: "alert" }, h("span", null, error), h("button", { type: "button", className: "kh-page-btn", onClick: refresh }, "Try again")) : null,
+          note ? h("p", { className: "kh-page-dim", role: "status" }, note) : null,
+          !data && !error ? h("div", { className: "kh-page-list", role: "status", "aria-label": "Loading" }, h("div", { className: "kh-page-skel" }), h("div", { className: "kh-page-skel" })) : null,
+          data
+            ? h(
+                "ul",
+                { className: "kh-page-list" },
+                ...data.switches.map((row) => {
+                  const want = row.saved ?? row.state !== "off"
+                  const [tone, word] = STATE[row.state] ?? ["", row.state]
+                  const waiting = row.saved !== null && row.saved !== (row.state !== "off")
+                  return h(
+                    "li",
+                    { key: row.switch, className: "kh-page-card line" },
+                    h("div", null, h("code", null, h("b", null, row.switch)), h("span", { className: "kh-page-dim" }, [row.reason, `set by: ${row.setBy}`, `used ${row.activations} time${row.activations === 1 ? "" : "s"} this week`].filter(Boolean).join(" · "))),
+                    waiting ? h("span", { className: "kh-page-tag wait" }, "Needs restart") : null,
+                    h("span", { className: `kh-page-tag ${tone}` }, word),
+                    row.saveable ? h("button", { type: "button", role: "switch", className: "kh-page-btn", "aria-checked": want ? "true" : "false", "aria-label": `${row.switch} at the next start`, onClick: () => toggle(row, !want) }, `Next start: ${want ? "On" : "Off"}`) : h("code", null, `kriya --${row.switch}`),
+                  )
+                }),
               )
-            }),
-          ),
+            : null,
         ),
       )
     }

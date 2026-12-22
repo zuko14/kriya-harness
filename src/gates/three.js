@@ -274,7 +274,8 @@ export async function threeGate({ root, label, launch, app: givenApp, direction:
   if (!direction) return { id: "G-3D", status: "not_checked", reason: `no ${DIRECTION} with routes in .kriya/contracts (the designer step writes it)`, optional: true }
   const dir = evidenceDir(root, label)
   const run = await withGateBrowser((_open, browser) => checkScenes(browser, app, direction, dir, budgetMs ? { budgetMs } : {}), { launch })
-  if (run.unavailable) return { id: "G-3D", status: "not_checked", reason: run.unavailable }
+  // Required for graphics: a missing browser, WebGL or time budget is this computer's, not the work's
+  if (run.unavailable) return { id: "G-3D", status: "not_checked", reason: run.unavailable, optional: true }
   return run.value
 }
 
@@ -327,7 +328,7 @@ async function checkScenes(browser, app, direction, dir, { budgetMs = GATE_MS } 
   if (probe.unreachable) return { id: "G-3D", status: "not_checked", reason: `${app} doesn't answer (${probe.unreachable}); start the app, or confirm another with kriya stack use --app` }
   const hasGl = await probe.page.evaluate(() => Boolean(document.createElement("canvas").getContext("webgl2") || document.createElement("canvas").getContext("webgl"))).catch(() => false)
   await probe.context.close().catch(() => {})
-  if (!hasGl) return { id: "G-3D", status: "not_checked", reason: "no WebGL in this browser" }
+  if (!hasGl) return { id: "G-3D", status: "not_checked", reason: "no WebGL in this browser", optional: true }
   let renderer = null
   for (const route of direction.routes)
     for (const viewport of VIEWPORTS_3D) {
@@ -424,7 +425,7 @@ async function checkScenes(browser, app, direction, dir, { budgetMs = GATE_MS } 
     }
   const note = [`renderer: ${renderer ?? "unknown"}`, ...reported, ...unknown.map((u) => `not checked: ${u}`)].join("\n")
   if (problems.length) return { id: "G-3D", status: "fail", kind: "gate", excerpt: `G-3D:\n${problems.slice(0, 12).map((p) => `- ${p}`).join("\n")}${problems.length > 12 ? `\n- … and ${problems.length - 12} more` : ""}\n(${note.split("\n")[0]})`, note }
-  if (unknown.length) return { id: "G-3D", status: "not_checked", reason: unknown[0], note }
+  if (unknown.length) return { id: "G-3D", status: "not_checked", reason: unknown[0], note, optional: true }
   return { id: "G-3D", status: "pass", note }
 }
 

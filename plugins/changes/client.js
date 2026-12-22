@@ -70,15 +70,15 @@ window.__ModuleLoader__.load({
 .kh-ch-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .kh-ch-row[aria-current="true"] { background: var(--dsw-specific-sidebar-nav-item-active, var(--dsw-alias-interactive-bg-active)); }
 .kh-ch-st { flex: none; width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; font-size: 11px; font-weight: 700; font-family: var(--dsw-font-code, ui-monospace, monospace); }
-.kh-ch-st.added { color: var(--dsw-alias-state-success-primary); background: var(--dsw-alias-state-success-tertiary); }
-.kh-ch-st.deleted, .kh-ch-st.conflict { color: var(--dsw-alias-state-error-primary); background: var(--dsw-alias-interactive-bg-hover-danger); }
+.kh-ch-st.added { color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 72%, var(--dsw-alias-label-primary)); background: var(--dsw-alias-state-success-tertiary); }
+.kh-ch-st.deleted, .kh-ch-st.conflict { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); background: var(--dsw-alias-interactive-bg-hover-danger); }
 .kh-ch-st.modified, .kh-ch-st.renamed { color: var(--dsw-alias-state-warn-label); background: var(--dsw-alias-state-warn-tertiary); }
 .kh-ch-path { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12px; }
 .kh-ch-path span { direction: ltr; unicode-bidi: plaintext; }
 .kh-ch-dir { color: var(--dsw-alias-label-tertiary); }
 .kh-ch-n { flex: none; font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 11.5px; }
-.kh-ch-plus { color: var(--dsw-alias-state-success-primary); }
-.kh-ch-minus { color: var(--dsw-alias-state-error-primary); margin-left: 6px; }
+.kh-ch-plus { color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 72%, var(--dsw-alias-label-primary)); }
+.kh-ch-minus { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); margin-left: 6px; }
 .kh-ch-diff { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 8px 0; font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12px; line-height: 1.55; }
 .kh-ch-line { display: block; padding: 0 12px; white-space: pre; min-width: max-content; }
 .kh-ch-line.add { background: var(--dsw-alias-state-success-tertiary); }
@@ -86,10 +86,11 @@ window.__ModuleLoader__.load({
 .kh-ch-line.hunk { color: var(--dsw-alias-label-tertiary); background: var(--dsw-alias-bg-layer-1); }
 .kh-ch-line.meta { color: var(--dsw-alias-label-tertiary); }
 .kh-ch-note { padding: 16px 12px; color: var(--dsw-alias-label-tertiary); line-height: 1.5; }
-.kh-ch-error { padding: 12px; color: var(--dsw-alias-state-error-primary); }
+.kh-ch-error { padding: 12px; color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 .kh-ch-line.can { cursor: pointer; }
 .kh-ch-line.can:hover, .kh-ch-line.can:focus-visible { outline: 1px solid var(--dsw-alias-link); outline-offset: -1px; }
 .kh-ch-line.noted { box-shadow: inset 3px 0 0 var(--dsw-alias-link); }
+@media (max-width: 760px), (pointer: coarse) { .kh-ch-row { min-height: 44px; } }
 @media (max-width: 520px) { .kh-ch-line.can { min-height: 44px; display: flex; align-items: center; } }
 .kh-ch-cbox { display: block; padding: 6px 12px; white-space: normal; font-family: var(--dsw-font-ui, inherit); }
 .kh-ch-cbox textarea { width: 100%; box-sizing: border-box; min-height: 56px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1, transparent); color: inherit; font: inherit; font-size: 12px; padding: 6px; }
@@ -329,7 +330,7 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!visible) return
         load()
-        const timer = setInterval(load, REFRESH_MS)
+        const timer = setInterval(() => document.hidden || load(), REFRESH_MS)
         return () => clearInterval(timer)
       }, [load, visible])
 
@@ -443,6 +444,9 @@ window.__ModuleLoader__.load({
       return h("div", { className: "kh-ch" }, head, tracks() && h(tracks().Changes, { sessionId }), body)
     }
 
+    // Another session is another page: nothing of the last one's stays, and a late answer for it lands nowhere
+    const perSession = (Body) => (props) => h(Body, { ...props, key: props.sessionId ?? "" })
+
     const definition = {
       id: PLUGIN,
       kind: KIND,
@@ -458,7 +462,7 @@ window.__ModuleLoader__.load({
       if (typeof document !== "undefined") ctx.effect(installStyles, "kriya-changes: styles")
       ctx.effect(() => ctx.sidebarRightTabs.register(definition), "kriya-changes: type")
       ctx.effect(
-        () => ctx.slots.inject("sidebar.right.pane.tab", () => ctx.slots.register({ name: "sidebar.right.pane.tab", key: PLUGIN }, ChangesBody)),
+        () => ctx.slots.inject("sidebar.right.pane.tab", () => ctx.slots.register({ name: "sidebar.right.pane.tab", key: PLUGIN }, perSession(ChangesBody))),
         "kriya-changes: body"
       )
     }

@@ -4,7 +4,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
 import { COMPACTION_AUTO_JS, COMPACTION_RETAIN_JS, COMPACTION_THRESHOLD_JS } from "./compact-controls.js"
-import { kriyaHome } from "./paths.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 
 // Kriya presets (Harness 3.0 HX4, MODES §5; KRIYA_PRESETS=on, `--kriya-presets`). Two rows of the
 // Web UI's profile, derived from the pinned DSH web bundle's own `standard` and `ptc` declarations so
@@ -21,10 +21,10 @@ export const PERSONA = "You are Kriya, a coding agent in Kriya Harness, working 
 const DSH_PERSONA = "You are a coding agent powered by the {{model}} model."
 
 export const KRIYA_PRESETS = Object.freeze({
-  "kriya-standard": { from: "standard", order: -2, name: "Kriya Standard", description: "Kriya's default: DSH's standard tools with Kriya's persona.", when: "process.env.KRIYA_PRESETS !== 'on' || ctx.get('profileContext')?.name !== 'kriya'" },
+  "kriya-standard": { from: "standard", order: -2, name: "Kriya Standard", description: "Start here: the standard tools, every call visible. Works with every model.", when: "process.env.KRIYA_PRESETS !== 'on' || ctx.get('profileContext')?.name !== 'kriya'" },
   // HXD-18: Standalone-only until the owner publishes which Kriya tiers passed; the launcher sets KRIYA_TURBO
   // only for a Standalone local model on the qualified list (turboFor)
-  "kriya-turbo": { from: "ptc", order: -1, name: "Kriya Turbo", description: "Many reads and searches in one program, fewer round trips. Only for models that passed kriya presets qualify.", when: "process.env.KRIYA_PRESETS !== 'on' || process.env.KRIYA_TURBO !== 'on' || ctx.get('profileContext')?.name !== 'kriya'" },
+  "kriya-turbo": { from: "ptc", order: -1, name: "Kriya Turbo", description: "For work that reads a lot, such as audits and large changes: many reads and searches in one program, so fewer model requests. Offered for a local model that passed kriya presets qualify.", when: "process.env.KRIYA_PRESETS !== 'on' || process.env.KRIYA_TURBO !== 'on' || ctx.get('profileContext')?.name !== 'kriya'" },
 })
 
 // A YAML single-quoted scalar
@@ -99,7 +99,7 @@ export function writeQualified(model, result, home = kriyaHome()) {
   if (result.qualified) qualified[model] = { at: new Date().toISOString(), ptc: result.ptc, standard: result.standard }
   else delete qualified[model]
   mkdirSync(home, { recursive: true, mode: 0o700 })
-  writeFileSync(presetsFile(home), `${JSON.stringify({ qualified }, null, 2)}\n`, { mode: 0o600 })
+  writeAtomic(presetsFile(home), `${JSON.stringify({ qualified }, null, 2)}\n`)
 }
 
 /** Whether Turbo is offered: Kriya presets on, Standalone, and this local model qualified (HXD-18) */
@@ -155,6 +155,26 @@ export function verdict({ ptc, standard }, need = 11) {
   return { qualified: reasons.length === 0, reasons, ptc, standard }
 }
 
+/** `kriya presets`: which preset new sessions start with, whether Turbo is offered and, if not, why */
+export function presetsStatus({ env = process.env, home = kriyaHome() } = {}) {
+  const models = Object.keys(readQualified(home))
+  const on = env.KRIYA_PRESETS === "on"
+  return [
+    on ? "New sessions start with Kriya Standard, unless you picked another default in the preset picker." : "Kriya presets are off here, so new sessions start with DSH's standard preset. They are on in Standalone; signed in, add --kriya-presets.",
+    "",
+    ...Object.values(KRIYA_PRESETS).map((p) => `  ${p.name.padEnd(15)} ${p.description}`),
+    `  ${"PTC mode".padEnd(15)} DSH's own version of Turbo, without the check that your model can use it. Pick Kriya Turbo instead when it is offered.`,
+    "",
+    models.length
+      ? `Kriya Turbo is offered in Standalone for: ${models.join(", ")}.`
+      : "Kriya Turbo isn't offered yet: no local model has passed. Test one, free on this computer: kriya presets qualify <model> --local-model",
+    "A session keeps the preset it started with.",
+  ].join("\n")
+}
+
+/** A qualification that never got an answer from the model: nothing was measured, so nothing is recorded */
+export class QualifyError extends Error {}
+
 /** Whether a model costs money to qualify: only a local model (Standalone, this computer) is free */
 export const paidModel = (model, { local } = {}) => !(local && typeof model === "string")
 
@@ -162,13 +182,14 @@ export const paidModel = (model, { local } = {}) => !(local && typeof model === 
  * `kriya presets qualify <model>` (MODES §5.1): every task through standard tools and through PTC
  * (DSH_TOOLS_MODE=ptc, `run_code`), each answer judged by `judgeAnswer`, requests and `run_code` calls
  * counted on the wire through `countingProxy`. Read-only runs in a throwaway project.
- * @param {{ model: string, runTask: (arm: "standard" | "ptc", task: object, dir: string) => Promise<{ answer: string, requests: number, tools: string[] }>, tasks?: readonly object[], dir: string, say?: (line: string) => void }} options
+ * @param {{ model: string, runTask: (arm: "standard" | "ptc", task: object, dir: string) => Promise<{ answer: string, requests: number, tools: string[], error?: string }>, tasks?: readonly object[], dir: string, say?: (line: string) => void }} options
  */
 export async function qualify({ model, runTask, tasks = QUALIFY_TASKS, dir, say = () => {} }) {
   const arms = { standard: { right: 0, requests: 0, ran: false }, ptc: { right: 0, requests: 0, ran: false } }
   for (const [i, task] of tasks.entries())
     for (const arm of ["standard", "ptc"]) {
       const out = await runTask(arm, task, dir)
+      if (out.error) throw new QualifyError(out.error)
       const right = judgeAnswer(task, out.answer)
       arms[arm].right += right ? 1 : 0
       arms[arm].requests += out.requests
@@ -188,13 +209,14 @@ export async function qualify({ model, runTask, tasks = QUALIFY_TASKS, dir, say 
  */
 export async function countingProxy(target) {
   const { createServer } = await import("node:http")
-  const stats = { requests: 0, tools: new Set() }
+  const stats = { requests: 0, answered: 0, problem: undefined, tools: new Set() }
   const base = new URL(target.endsWith("/") ? target : `${target}/`)
   const server = createServer(async (req, res) => {
     const chunks = []
     for await (const c of req) chunks.push(c)
     const body = Buffer.concat(chunks)
-    if (req.method === "POST" && /\/chat\/completions$/.test(req.url ?? "")) {
+    const chat = req.method === "POST" && /\/chat\/completions$/.test(req.url ?? "")
+    if (chat) {
       stats.requests++
       try {
         for (const m of JSON.parse(body.toString()).messages ?? []) for (const call of m.tool_calls ?? []) stats.tools.add(String(call.function?.name ?? ""))
@@ -205,10 +227,14 @@ export async function countingProxy(target) {
     try {
       const path = (req.url ?? "/").replace(/^\/v1\//, "").replace(/^\//, "")
       const upstream = await fetch(new URL(path, base), { method: req.method, headers: { "content-type": req.headers["content-type"] ?? "application/json" }, body: chunks.length ? body : undefined })
+      if (chat && upstream.ok) stats.answered++
+      else if (chat) stats.problem = `the model server answered ${upstream.status}`
       res.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "application/json" })
       if (upstream.body) for await (const part of upstream.body) res.write(part)
       res.end()
     } catch (error) {
+      if (chat) stats.problem = `the model server at ${base.origin} didn't answer`
+      if (res.headersSent) return res.destroy()
       res.writeHead(502).end(String(error?.message ?? error))
     }
   })

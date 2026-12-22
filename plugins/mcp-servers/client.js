@@ -28,15 +28,15 @@ window.__ModuleLoader__.load({
 .kh-mp-what { color: var(--dsw-alias-label-secondary); font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12px; overflow-wrap: anywhere; margin-top: 4px; }
 .kh-mp-state { font-variant-numeric: tabular-nums; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 10px; border-radius: 999px; font-size: 12.5px; box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3); color: var(--dsw-alias-label-secondary); }
 .kh-mp-state[data-state="connected"] { color: var(--dsw-alias-link); box-shadow: inset 0 0 0 1px var(--dsw-alias-link); }
-.kh-mp-state[data-state="failed"] { color: var(--dsw-alias-state-error-primary); box-shadow: inset 0 0 0 1px var(--dsw-alias-state-error-primary); }
+.kh-mp-state[data-state="failed"] { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); box-shadow: inset 0 0 0 1px var(--dsw-alias-state-error-primary); }
 .kh-mp-state[data-state="connecting"], .kh-mp-state[data-state="waiting"], .kh-mp-state[data-state="needs-key"] { color: var(--dsw-alias-state-warn-label, var(--dsw-alias-label-primary)); box-shadow: inset 0 0 0 1px var(--dsw-alias-state-warn-primary); }
-.kh-mp-err { margin: 8px 0 0; color: var(--dsw-alias-state-error-primary); font-size: 12.5px; overflow-wrap: anywhere; }
+.kh-mp-err { margin: 8px 0 0; color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); font-size: 12.5px; overflow-wrap: anywhere; }
 .kh-mp-tools { margin-top: 10px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .kh-mp-ctl { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
 .kh-mp button, .kh-mp select, .kh-mp input, .kh-mp textarea { min-height: 44px; min-width: 44px; border-radius: 12px; font: inherit; color: var(--dsw-alias-label-primary); }
 .kh-mp button { padding: 0 14px; border: 0; background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-layer-1)); box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3); cursor: pointer; }
 .kh-mp button.primary { background: var(--dsw-alias-link); color: var(--dsw-alias-label-primary-foreground, #fff); box-shadow: none; font-weight: 600; }
-.kh-mp button.danger { color: var(--dsw-alias-state-error-primary); }
+.kh-mp button.danger { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 .kh-mp button:disabled { opacity: .55; cursor: default; }
 .kh-mp select, .kh-mp input, .kh-mp textarea { padding: 0 12px; border: 0; background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-layer-1)); box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3); }
 .kh-mp textarea { padding: 10px 12px; min-height: 88px; width: 100%; font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12.5px; }
@@ -45,7 +45,7 @@ window.__ModuleLoader__.load({
 .kh-mp-form { display: grid; gap: 10px; max-width: 640px; }
 .kh-mp-form label { display: grid; gap: 4px; color: var(--dsw-alias-label-secondary); font-size: 13px; }
 .kh-mp-note { color: var(--dsw-alias-label-secondary); line-height: 1.55; font-size: 13px; text-wrap: pretty; }
-.kh-mp-alert { color: var(--dsw-alias-state-error-primary); }
+.kh-mp-alert { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 .kh-mp-more { margin-top: 10px; }
 .kh-mp-more > summary { display: inline-flex; align-items: center; min-height: 44px; color: var(--dsw-alias-label-secondary); font-size: 13px; cursor: pointer; border-radius: 10px; }
 .kh-mp-more > summary:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
@@ -107,8 +107,19 @@ window.__ModuleLoader__.load({
         k.set ? h("span", { className: "kh-mp-set" }, `set · ends in ${k.last4}`) : null,
         h("input", { id, type: "password", value, onChange: (e) => setValue(e.target.value), placeholder: k.set ? "Paste a new one to replace it" : "Paste it here", autoComplete: "off", spellCheck: false }),
         h("button", { type: "submit", disabled: busy || !value.trim() }, k.set ? "Replace" : "Save"),
-        k.set && h("button", { type: "button", className: "danger", disabled: busy, onClick: () => act(API.serverKey, { id: s.id, name: k.name, value: "" }) }, "Remove")
+        k.set && h(Sure, { sure: "Remove this key", name: `${k.name} of ${s.name ?? s.id}`, disabled: busy, onSure: () => act(API.serverKey, { id: s.id, name: k.name, value: "" }) })
       )
+    }
+
+    /** A removal takes two clicks: the button first says what it will do; looking away or five seconds put it back */
+    function Sure({ sure, name, disabled, onSure }) {
+      const [asked, setAsked] = useState(false)
+      useEffect(() => {
+        if (!asked) return
+        const timer = setTimeout(() => setAsked(false), 5000)
+        return () => clearTimeout(timer)
+      }, [asked])
+      return h("button", { type: "button", className: "danger", disabled, "aria-label": `${asked ? sure : "Remove"}: ${name}`, onBlur: () => setAsked(false), onClick: () => (asked ? (setAsked(false), onSure()) : setAsked(true)) }, asked ? sure : "Remove")
     }
 
     function Server({ s, busy, act }) {
@@ -158,7 +169,7 @@ window.__ModuleLoader__.load({
             h("option", { value: "allow" }, "Allow without asking")
           ),
           h("button", { type: "button", disabled: busy, "aria-pressed": s.enabled, onClick: () => act(API.update, { id: s.id, enabled: !s.enabled }) }, s.enabled ? "Turn off" : "Turn on"),
-          h("button", { type: "button", className: "danger", disabled: busy, onClick: () => act(API.remove, { id: s.id }) }, "Remove")
+          h(Sure, { sure: "Remove for good", name: s.name ?? s.id, disabled: busy, onSure: () => act(API.remove, { id: s.id }) })
         )
       )
     }

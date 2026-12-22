@@ -14,8 +14,8 @@ import { CheckpointError, listCheckpoints, trackedRoot, undo } from "../src/chec
 import { clearCheck, confirmCheck, confirmedCheck, discoverChecks, MAX_ATTEMPTS, sessionReport, VerifyError } from "../src/verify.js"
 import { projectRoot, setSkillSwitch, SwitchError } from "../src/skill-switches.js"
 import { confirmRule, dismissRule, forgetRule, listRules, RulesError } from "../src/rules.js"
-import { forgetStack, hostedDatabase, readStack, shownDatabase, StackError, useStack } from "../src/stack.js"
-import { COMMAND_GATES, confirmBaseline, forgetGateCommand, GateCommandError, gateCommands, useGateCommand } from "../src/gate-commands.js"
+import { forgetStack, hostedDatabase, readStack, shownStack, StackError, stackState, useStack } from "../src/stack.js"
+import { COMMAND_GATES, confirmBaseline, forgetGateCommand, GateCommandError, gateCommands, useGateCommand, gateOptions } from "../src/gate-commands.js"
 import { login } from "../src/login.js"
 import { setShare, shareStatus } from "../src/outcomes.js"
 import { latestSession, makeReceipt, makeReport, ReceiptError, verifyReceipt } from "../src/receipts.js"
@@ -53,6 +53,7 @@ Usage:
                         confirm how this project's production build is made and checked
   kriya release         show it
   kriya doctor --gates  which gates work on this computer, and their self-tests
+  kriya doctor --tools  the tools of all sixteen domains on this computer, and how to get the missing ones
   kriya doctor --features   each Harness 3.0 switch: on, off or unavailable, and why
   kriya report          write a redacted bundle for a bug report (you attach it)
   kriya receipt make [<session>]
@@ -118,11 +119,20 @@ Usage:
   kriya stack use --app http://localhost:<port> [--db postgresql://…@127.0.0.1:<port>/<db>]
                         confirm the app and database you run on this computer, for
                         the live gates (--gates): only local addresses are accepted
+      [--service <name>=<url>]… [--cluster <kubectl context>] [--data <folder>]
+      [--artifacts <folder>] [--device <simulator or emulator>]
+                        what else the agent may use on this computer: a cache, a queue or a
+                        registry, a local cluster, a dataset, where results go, a simulator
   kriya stack           show them; kriya stack forget removes them
   kriya gates use <data|eval|san|iac|sim|sim-headless> "<command>" [options]
-                        confirm the command a gate runs (data: --output <path>;
-                        eval: --metrics <file.json> --metric <name> [--direction
-                        lower] [--margin <n>]; sim-headless: [--frame-budget-ms <n>])
+                        confirm the command a gate runs; any of them: [--timeout-min <n>]
+                        data: --output <path> [--key <columns>] [--required <columns>]
+                        [--max-null <0-1>] [--min-rows <n>] [--no-pii] [--train <file>
+                        --test <file>] [--label <column>]
+                        eval: --metrics <file.json> --metric <name> [--direction lower]
+                        [--margin <n>] [--min <name>=<n>] [--max <name>=<n>] [--artifact
+                        <path>] [--repeat]
+                        sim-headless: [--frame-budget-ms <n>] [--frame-p95-ms <n>]
   kriya gates           show them; kriya gates forget <gate> removes one
   kriya eval baseline confirm
                         make the last recorded evaluation the baseline G-EVAL compares to
@@ -189,6 +199,10 @@ The turn budget (on; --no-budget turns it off): each turn is bounded by
   happened in each session, never what a file said, in ~/.kriya/runs; and
   --modes3, --verify-at-end, --kriya-presets, --custom-modes, --commands);
   kriya doctor --features shows each one. A --no-<switch> of yours still wins.
+
+--toolchain, --long-jobs (beta; on in Standalone, off signed in): the agent is
+  told which tools of this project's domains are installed; a long command's
+  output comes back as status, metrics, errors and the last lines.
 
 --modes3 (beta, off; needs --work-modes): nine Kriya modes beside the work
   modes, each checked by code when a turn ends: /design (a plan, no code),
@@ -710,7 +724,7 @@ async function main(argv) {
       const au = await import("../src/automations.js")
       const [sub, target] = args
       try {
-        if (["add", "remove", "apply", "discard", "tick"].includes(sub)) personOnly(`kriya automations ${sub}`)
+        if (["add", "remove", "pause", "resume", "apply", "discard", "tick"].includes(sub)) personOnly(`kriya automations ${sub}`)
         if (sub === "add") {
           const daily = option(args, "--daily")
           const weekly = option(args, "--weekly")
@@ -725,6 +739,7 @@ async function main(argv) {
           return 0
         }
         if (sub === "remove") return (au.removeAutomation(target), say(`Removed ${target}.`), 0)
+        if (sub === "pause" || sub === "resume") return (au.pauseAutomation(target, sub === "pause"), say(sub === "pause" ? `Paused ${target}; it won't run until you resume it.` : `Resumed ${target}; its next time counts, not the ones it missed.`), 0)
         if (sub === "show") {
           const e = au.showEntry(target)
           say(`${e.name} · ${e.verdict} · ${e.status} · ${e.minutes} min\n${e.report}\n\n${e.patch || "(no change)"}`)
@@ -738,13 +753,13 @@ async function main(argv) {
           if (!made.length) say(blocked ? `Nothing ran: ${blocked}.` : "Nothing was due.")
           return 0
         }
-        if (sub !== undefined && sub !== "queue" && sub !== "list") throw new au.AutomationError("kriya automations [list | queue | add --daily HH:MM | --weekly <day> HH:MM [--mode read|ask] [--budget <min>] [--project <dir>] <prompt> | remove <id> | show <entry> | apply <entry> | discard <entry> | tick]")
-        const { automations, refused, queue } = au.overview()
+        if (sub !== undefined && sub !== "queue" && sub !== "list") throw new au.AutomationError("kriya automations [list | queue | add --daily HH:MM | --weekly <day> HH:MM [--mode read|ask] [--budget <min>] [--project <dir>] <prompt> | pause <id> | resume <id> | remove <id> | show <entry> | apply <entry> | discard <entry> | tick]")
+        const { automations, refused, queue, running } = au.overview()
         const blocked = au.automationsBlocked()
         say(`Automations (${blocked ? `not running: ${blocked}` : "on"}):`)
         if (sub !== "queue") {
           if (!automations.length) say("  None. Add one with kriya automations add --daily 09:00 \"Review yesterday's changes\".")
-          for (const a of automations) say(`  ${a.id.padEnd(10)} ${a.schedule.padEnd(18)} ${a.mode === "read" ? "Read only" : "Ask      "} next ${a.next.slice(0, 16).replace("T", " ")}  ${a.name}`)
+          for (const a of automations) say(`  ${a.id.padEnd(10)} ${a.schedule.padEnd(18)} ${a.mode === "read" ? "Read only" : "Ask      "} ${running.some((r) => r.id === a.id) ? "running now          " : a.paused ? "paused               " : `next ${a.next.slice(0, 16).replace("T", " ")}`}  ${a.name}`)
           for (const r of refused) say(`  refused ${r.id}: ${r.reason}`)
         }
         say(`Review queue (${queue.filter((e) => e.status === "review").length} waiting):`)
@@ -758,24 +773,25 @@ async function main(argv) {
     }
     case "presets": {
       // Harness 3.0 HX4 (MODES §5): Kriya's presets, the qualified list, and `qualify <model>`
-      const { KRIYA_PRESETS, readQualified } = await import("../src/presets.js")
+      const { presetsStatus } = await import("../src/presets.js")
       const [action, model] = args
       if (action === "qualify") return presetsQualify(model, args.slice(2))
       if (action !== undefined) {
         process.stderr.write("kriya presets: use `kriya presets` or `kriya presets qualify <model>`.\n")
         return 2
       }
-      const qualified = readQualified()
-      console.log(`Kriya presets (${process.env.KRIYA_PRESETS === "on" ? "on" : "off; turn on with --kriya-presets"}):`)
-      for (const [id, p] of Object.entries(KRIYA_PRESETS)) console.log(`  ${id.padEnd(15)} ${p.description}`)
-      const models = Object.keys(qualified)
-      console.log(models.length ? `Qualified for Kriya Turbo: ${models.join(", ")}` : "No model qualified for Kriya Turbo yet: kriya presets qualify <model> --local-model")
+      console.log(presetsStatus())
       return 0
     }
     case "doctor":
       if (args.includes("--gates")) {
         const { doctorGates } = await import("../src/doctor.js")
         return (await doctorGates()) ? 0 : 1
+      }
+      if (args.includes("--tools")) {
+        const { doctorTools } = await import("../src/doctor.js")
+        await doctorTools({ all: true })
+        return 0
       }
       if (args.includes("--features")) {
         const { doctorFeatures } = await import("../src/doctor.js")
@@ -1107,9 +1123,12 @@ async function main(argv) {
     case "stack": {
       const [action, ...rest] = args
       if (action === "use") {
-        const entry = useStack(process.cwd(), { app: option(rest, "--app"), db: option(rest, "--db") })
-        say(`Confirmed for ${entry.root}:${entry.app ? ` app ${entry.app}` : ""}${entry.db ? ` database ${shownDatabase(entry.db)}` : ""}`)
-        say("With --gates, the live gates check against these and nothing else. The API and tenant gates send requests to this app, writes included, using the test identities in .kriya/gates/tenants.json; migrations run in a transaction that is rolled back.")
+        const services = []
+        while (rest.includes("--service")) services.push(option(rest, "--service"))
+        const entry = useStack(process.cwd(), { app: option(rest, "--app"), db: option(rest, "--db"), services, cluster: option(rest, "--cluster"), data: option(rest, "--data"), artifacts: option(rest, "--artifacts"), device: option(rest, "--device") })
+        say(`Confirmed for ${entry.root}:`)
+        for (const line of shownStack(entry, {}, entry.root)) if (!line.endsWith(": none")) say(`  ${line}`)
+        if (entry.app || entry.db) say("With --gates, the live gates check against these and nothing else. The API and tenant gates send requests to this app, writes included, using the test identities in .kriya/gates/tenants.json; migrations run in a transaction that is rolled back.")
         return 0
       }
       if (action === "forget") {
@@ -1121,7 +1140,8 @@ async function main(argv) {
         return 1
       }
       const stack = readStack(process.cwd())
-      say(stack.app || stack.db ? `App: ${stack.app ?? "none"}\nDatabase: ${stack.db ? shownDatabase(stack.db) : "none"}` : 'No stack confirmed: kriya stack use --app http://localhost:<port> sets one.')
+      if (stack.confirmedAt) for (const line of shownStack(stack, await stackState(stack), projectRoot(process.cwd()))) say(line)
+      else say("No stack confirmed: kriya stack use --app http://localhost:<port> sets one.")
       const hosted = hostedDatabase(projectRoot(process.cwd()))
       if (hosted) say(`${hosted.variable} in ${hosted.file} points off this computer, so the database gate won't run here.`)
       return 0
@@ -1129,14 +1149,8 @@ async function main(argv) {
     case "gates": {
       const [action, gate, ...rest] = args
       if (action === "use") {
-        const words = []
-        const opts = {}
-        for (let i = 0; i < rest.length; i++) {
-          const m = /^--(output|metrics|metric|direction|margin|frame-budget-ms)$/.exec(rest[i])
-          if (m) opts[m[1] === "frame-budget-ms" ? "frameBudgetMs" : m[1]] = rest[++i]
-          else words.push(rest[i])
-        }
-        const e = useGateCommand(process.cwd(), gate, words.join(" "), opts)
+        const { words, options } = gateOptions(rest)
+        const e = useGateCommand(process.cwd(), gate, words.join(" "), options)
         say(`Confirmed ${COMMAND_GATES[gate].id} for ${e.root}: ${e.command}`)
         return 0
       }
@@ -1450,11 +1464,11 @@ main(process.argv.slice(2)).then(
  * runs only after the person confirms the forecast (no price is invented: requests are billed on their plan).
  */
 async function presetsQualify(model, rest) {
-  const { mkdtempSync } = await import("node:fs")
+  const { mkdtempSync, rmSync } = await import("node:fs")
   const { tmpdir } = await import("node:os")
   const { spawn } = await import("node:child_process")
   const { fileURLToPath } = await import("node:url")
-  const { countingProxy, paidModel, qualify, qualifyProject, QUALIFY_TASKS, writeQualified } = await import("../src/presets.js")
+  const { countingProxy, paidModel, qualify, QualifyError, qualifyProject, QUALIFY_TASKS, readQualified, writeQualified } = await import("../src/presets.js")
   const { KNOWN_SERVERS } = await import("../src/local-model.js")
   if (!model || model.startsWith("--")) {
     process.stderr.write("kriya presets qualify: name the model, e.g. kriya presets qualify qwen3-coder:30b --local-model\n")
@@ -1471,7 +1485,6 @@ async function presetsQualify(model, rest) {
     console.log(rest.includes("--confirm-cost") ? "Kriya tiers are qualified by the owner, who publishes the list (HXD-18); nothing was run." : "Nothing was run. A local model qualifies for free: add --local-model.")
     return 1
   }
-  const dir = qualifyProject(mkdtempSync(join(tmpdir(), "kriya-qualify-")))
   const bin = fileURLToPath(import.meta.url)
   // Requests are counted on the wire, through a pass-through in front of the local server
   let target = url
@@ -1481,27 +1494,44 @@ async function presetsQualify(model, rest) {
     process.stderr.write("kriya presets qualify: no local model server found (Ollama or LM Studio); give its address after --local-model.\n")
     return 1
   }
-  const runTask = (arm, task) =>
-    new Promise(async (done) => {
-      const proxy = await countingProxy(target)
-      const home = mkdtempSync(join(tmpdir(), "kriya-qualify-home-"))
+  const root = mkdtempSync(join(tmpdir(), "kriya-qualify-"))
+  const dir = qualifyProject(join(root, "project"))
+  const runTask = async (arm, task) => {
+    const proxy = await countingProxy(target)
+    return new Promise((done) => {
+      const home = mkdtempSync(join(root, "home-"))
       const modelArgs = ["--standalone", "--local-model", proxy.url, "--local-model-name", model]
       const env = { ...process.env, KRIYA_HOME: home, DSH_TOOLS_MODE: "ptc" }
       // Standard tools: DSH's default; an empty DSH_TOOLS_MODE is not a mode and stops the tools row
       if (arm !== "ptc") delete env.DSH_TOOLS_MODE
-      const child = spawn(process.execPath, [bin, "run", "--mode", "read", ...modelArgs, `${task.ask} Answer with the file paths.`], { cwd: dir, env })
+      const child = spawn(process.execPath, [bin, "run", "--mode", "read", ...modelArgs, `${task.ask} Answer with the file paths.`], { cwd: dir, env, timeout: 10 * 60_000 })
       let answer = ""
+      let said = ""
       child.stdout.on("data", (d) => (answer += d))
-      child.stderr.resume()
-      child.on("exit", async () => {
+      child.stderr.on("data", (d) => (said = `${said}${d}`.slice(-2000)))
+      const end = async (failure) => {
         await proxy.close()
-        done({ answer, requests: proxy.stats.requests, tools: [...proxy.stats.tools] })
-      })
+        const { requests, answered, problem, tools } = proxy.stats
+        const why = failure ?? problem ?? (said.trim().split("\n").at(-1) || "the run ended before it asked the model anything")
+        done({ answer, requests, tools: [...tools], ...(!answered && { error: why }) })
+      }
+      child.on("error", (error) => end(error.message))
+      child.on("exit", () => end())
     })
+  }
   console.log(`Qualifying ${model} for Kriya Turbo: ${QUALIFY_TASKS.length} tasks, standard tools and PTC, judged by code.`)
-  const result = await qualify({ model, runTask, dir, say: (line) => console.log(line) })
+  let result
+  try {
+    result = await qualify({ model, runTask, dir, say: (line) => console.log(line) })
+  } catch (error) {
+    if (!(error instanceof QualifyError)) throw error
+    process.stderr.write(`kriya presets qualify: ${model} gave no answer (${error.message}). Nothing was recorded${Object.hasOwn(readQualified(), model) ? "; its earlier pass still stands" : ""}. Check the model's name and that its server is running.\n`)
+    return 1
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+  }
   writeQualified(model, result)
   console.log(`PTC ${result.ptc.right}/${QUALIFY_TASKS.length} right in ${result.ptc.requests} requests; standard ${result.standard.right}/${QUALIFY_TASKS.length} in ${result.standard.requests}.`)
-  console.log(result.qualified ? `${model} qualified: Kriya Turbo is offered for it in Standalone with --kriya-presets.` : `${model} didn't qualify: ${result.reasons.join("; ")}.`)
+  console.log(result.qualified ? `${model} qualified: pick Kriya Turbo when you start a session with it in Standalone.` : `${model} didn't qualify: ${result.reasons.join("; ")}. Kriya Standard is the preset for it.`)
   return result.qualified ? 0 : 1
 }

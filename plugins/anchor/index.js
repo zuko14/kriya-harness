@@ -9,6 +9,8 @@
 // tool output, reminder or runtime context gets in. Per agent, so a step's
 // builder keeps its own step. Off unless kriya was started with --anchor.
 
+import { compactions } from "../../src/late-text.js"
+
 export const name = "kriya-anchor"
 export const inject = ["systemPrompt"]
 
@@ -40,6 +42,10 @@ export function anchorText(kept) {
 export function apply(ctx) {
   /** @type {WeakMap<object, string[]>} */
   const kept = new WeakMap()
+  // With context-engine on, only after a compaction, with the messages it condensed: until then, and for later ones,
+  // the conversation still holds them word for word, and a section that changed with each would cost its cache
+  const settled = process.env.KRIYA_CONTEXT_ENGINE === "on" ? compactions(ctx) : undefined
+  const condensed = new WeakMap()
   ctx.on("agent/inbox/inserted", ({ agent, message }) => {
     if (message?.source?.kind !== "user") return
     const text = textOf(message)
@@ -51,6 +57,12 @@ export function apply(ctx) {
     // After DSH's environment suffix (10200), so the shared prefix is unchanged
     order: 10300,
     interpolate: false,
-    text: ({ scope }) => anchorText((scope && kept.get(scope)) ?? []),
+    text: ({ scope }) => {
+      const messages = (scope && kept.get(scope)) ?? []
+      if (!settled) return anchorText(messages)
+      const n = scope ? settled(scope.session) : 0
+      if (n && condensed.get(scope)?.n !== n) condensed.set(scope, { n, text: anchorText(messages) })
+      return (n && condensed.get(scope).text) || ""
+    },
   })
 }

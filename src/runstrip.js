@@ -110,7 +110,7 @@ export function levelSplit(progress, orchestra) {
   const cascade = Boolean(orchestra.coder)
   const out = { head: { builds: 0, tokens: 0 }, worker: { builds: 0, tokens: 0 },
     ...(cascade && { coder: { builds: 0, tokens: 0 } }),
-    local: 0, reviews: (progress.critiques ?? []).length, advice: 0,
+    local: 0, reviews: (progress.critiques ?? []).filter((c) => !c.unavailable).length, advice: 0,
     scouts: Number.isSafeInteger(progress.scouts) ? progress.scouts : 0 }
   for (const b of builders) {
     const level = b.tier === orchestra.head ? out.head

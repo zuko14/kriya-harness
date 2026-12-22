@@ -16,6 +16,7 @@ export const CRITIC_MS = 90_000
 // reading files: hunks only, secrets replaced by a hash, at most DIFF_CHARS in all
 export const DIFF_CHARS = 9000
 const FILE_DIFF_CHARS = 3000
+const MIN_PIECE = 500
 
 // Every role's reviewer also audits these, whatever the cartridge's own items say
 export const ROOT_CAUSE_STANDARDS = Object.freeze([
@@ -52,8 +53,13 @@ const SCHEMA = {
 const validate = new Ajv2020({ strict: false, allErrors: false }).compile(SCHEMA)
 
 const SECRET_ASSIGN = /\b\w*(secret|token|password|passwd|api[_-]?key|private[_-]?key|access[_-]?key)\w*["']?\s*[:=]\s*["']?([^"'\s]{12,})["']?/i
-const ENV_FILE = /(^|\/)\.env(\.[\w-]+)?$/
+const ENV_FILE = /(^|\/)(\.env(\.[\w.-]+)?|\.envrc|[\w.-]+\.env)$/
+const KEY_FILE = /\.(pem|key|p12|pfx|keystore|jks)$|(^|\/)id_(rsa|dsa|ecdsa|ed25519)$/i
+// To the end of the text when the end line isn't in the diff: too much hidden beats a key shown
+const KEY_BLOCK = /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)/g
+const URL_PASSWORD = /\b([a-z][a-z0-9+.-]{1,20}:\/\/[^\s:/@]*:)([^\s/@]+)(?=@)/gi
 const hashOf = (value) => createHash("sha256").update(value).digest("hex").slice(0, 10)
+const hidden = (value) => `[redacted sha256:${hashOf(value)}]`
 
 /**
  * One diff line with every secret replaced by `[redacted sha256:…]`: the known key shapes
@@ -62,11 +68,27 @@ const hashOf = (value) => createHash("sha256").update(value).digest("hex").slice
  */
 export function redactLine(line, env = process.env) {
   let out = String(line)
-  for (const [, re] of SECRET_RULES) out = out.replace(new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`), (m) => `[redacted sha256:${hashOf(m)}]`)
-  out = out.replace(new RegExp(SECRET_ASSIGN.source, "gi"), (m, _k, value) => (value.startsWith("[redacted") ? m : m.replace(value, `[redacted sha256:${hashOf(value)}]`)))
-  for (const [name, value] of Object.entries(env)) if (/KEY|TOKEN|SECRET|PASSWORD/i.test(name) && typeof value === "string" && value.length >= 12) out = out.split(value).join(`[redacted sha256:${hashOf(value)}]`)
+  for (const [, re] of SECRET_RULES) out = out.replace(new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`), hidden)
+  out = out.replace(URL_PASSWORD, (_m, head, value) => `${head}${hidden(value)}`)
+  // The last place the value stands: it can be part of the name before it too
+  out = out.replace(new RegExp(SECRET_ASSIGN.source, "gi"), (m, _k, value) => {
+    const at = m.lastIndexOf(value)
+    return value.startsWith("[redacted") ? m : `${m.slice(0, at)}${hidden(value)}${m.slice(at + value.length)}`
+  })
+  for (const [name, value] of Object.entries(env)) if (/KEY|TOKEN|SECRET|PASSWORD/i.test(name) && typeof value === "string" && value.length >= 12) out = out.split(value).join(hidden(value))
   return out
 }
+
+/** Any text of several lines, redacted as a diff is */
+export const redactText = (text, env = process.env) => String(text).replace(KEY_BLOCK, hidden).split("\n").map((l) => redactLine(l, env)).join("\n")
+
+/** A text as a quoted block it can't end itself: the fence is longer than any run of backticks in it */
+export function fenced(text, lang = "") {
+  const fence = "`".repeat(Math.max(3, ...[...text.matchAll(/`{3,}/g)].map((m) => m[0].length + 1)))
+  return [`${fence}${lang}`, text, fence]
+}
+
+export const ANSWER_RULE = `Answer with JSON only, no other text: {"defects":[{"id":"<standard id>","severity":"major"|"minor","where":"<file:line or screen>","fix":"<one sentence>"}]}, at most ${MAX_DEFECTS}. Use major only for what a principal would block the step for, and name the line. No defects: {"defects":[]}.`
 
 /**
  * The change as the critic sees it: each file's unified diff, secrets redacted, an environment
@@ -78,13 +100,16 @@ export function diffExcerpt(files, limit = DIFF_CHARS, env = process.env) {
   let used = 0
   let left = 0
   for (const { path, diff } of files) {
-    const body = ENV_FILE.test(path) && !/\.(example|sample|template)$/.test(path) ? `--- ${path}: an environment file; its contents aren't shown` : String(diff).split("\n").map((l) => redactLine(l, env)).join("\n").trim()
+    const kind = /\.(example|sample|template)$/.test(path) ? null : ENV_FILE.test(path) ? "an environment file" : KEY_FILE.test(path) ? "a key file" : null
+    const body = kind ? `--- ${path}: ${kind}; its contents aren't shown` : redactText(diff, env).trim()
     if (!body) continue
-    const piece = body.length > FILE_DIFF_CHARS ? `${body.slice(0, FILE_DIFF_CHARS)}\n… (${path}: ${body.length - FILE_DIFF_CHARS} more characters not shown)` : body
-    if (used + piece.length > limit) {
+    // Cut to the room left, so one large change is shown in part rather than not at all
+    const room = Math.min(FILE_DIFF_CHARS, limit - used)
+    if (body.length > room && room < MIN_PIECE) {
       left++
       continue
     }
+    const piece = body.length > room ? `${body.slice(0, room)}\n… (${path}: ${body.length - room} more characters not shown)` : body
     parts.push(piece)
     used += piece.length + 1
   }
@@ -103,7 +128,7 @@ export function critiquePrompt({ role, judgement = [], plan, n, changed = [], no
     ...(plan ? [`Goal of the task: ${plan.goal}`] : []),
     ...(step ? [`The step: ${n}. ${step.title}`, `It is done when: ${step.doneWhen}`] : []),
     ...(changed.length ? ["", `Files the work changed: ${changed.slice(0, 40).join(", ")}`] : []),
-    ...(diff ? ["", "The change (unified diff; secrets are replaced by a hash):", "```diff", diff, "```"] : []),
+    ...(diff ? ["", "The change (unified diff; secrets are replaced by a hash):", ...fenced(diff, "diff")] : []),
     ...(notes.length ? ["", "What the checks noted (warnings, not failures):", ...notes.slice(0, 12).map((x) => `- ${x}`)] : []),
     "",
     "Standards for this role:",
@@ -112,23 +137,40 @@ export function critiquePrompt({ role, judgement = [], plan, n, changed = [], no
     "Standards for every step:",
     ...ROOT_CAUSE_STANDARDS.map((x) => `- ${x}`),
     "",
-    `Answer with JSON only, no other text: {"defects":[{"id":"<standard id>","severity":"major"|"minor","where":"<file:line or screen>","fix":"<one sentence>"}]}, at most ${MAX_DEFECTS}. Use major only for what a principal would block the step for, and name the line. No defects: {"defects":[]}.`,
+    ANSWER_RULE,
   ].join("\n")
 }
 
-/** The critic's defects from its answer; anything that isn't exactly the schema counts as none. */
-export function parseDefects(text) {
-  const s = String(text ?? "")
-  const start = s.indexOf("{")
-  const end = s.lastIndexOf("}")
-  if (start === -1 || end <= start) return []
-  try {
-    const value = JSON.parse(s.slice(start, end + 1))
-    return validate(value) ? value.defects : []
-  } catch {
-    return []
-  }
+const MAX_ANSWER = 40_000
+
+/** The critic's defects from its answer, or undefined when no part of it is exactly the schema: that review didn't happen */
+export function readDefects(text) {
+  const s = String(text ?? "").slice(-MAX_ANSWER)
+  for (const from of s.matchAll(/\{\s*"defects"/g))
+    for (const to of s.slice(from.index).matchAll(/\]\s*\}/g))
+      try {
+        const value = JSON.parse(s.slice(from.index, from.index + to.index + to[0].length))
+        if (validate(value)) return value.defects
+        break
+      } catch {
+        // A "]}" inside a sentence: the object ends further on
+      }
+  return undefined
 }
+
+/** The critic's defects from its answer; anything that isn't exactly the schema counts as none. */
+export const parseDefects = (text) => readDefects(text) ?? []
+
+const count = (defects, severity) => (defects ?? []).filter((d) => d.severity === severity).length
+
+/** One review as the progress file keeps it: a reviewer that gave no usable answer is `unavailable`, never a clean review */
+export const reviewEntry = (step, defects, extra = {}) => ({ step, major: count(defects, "major"), minor: count(defects, "minor"), ...(!defects && { unavailable: true }), ...extra })
+
+/** Explore's takes, best first: fewest major defects, then fewest at all; one the reviewer didn't judge comes after those it did */
+export const takesInOrder = (takes) =>
+  [...takes]
+    .sort((a, b) => Number(!a.defects) - Number(!b.defects) || count(a.defects, "major") - count(b.defects, "major") || (a.defects?.length ?? 0) - (b.defects?.length ?? 0) || a.v - b.v)
+    .map((t) => t.v)
 
 /** The lines a polish builder gets about the defects. */
 export function polishSection(defects) {

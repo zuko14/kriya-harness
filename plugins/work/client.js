@@ -1,6 +1,6 @@
 // The mode chip, browser half (Harness 3.0 HX3, UX_SPEC §3): a compact control at the left of the
-// composer showing the session's work mode, opening a picker grouped Do / Make / Check / Ship (then
-// Yours, then Auto). Picking runs the mode's own slash command through DSH's command registry, so the
+// composer showing the session's work mode, opening a picker: Auto first, then Do / Make / Check / Ship
+// and Yours. In a narrow composer the chip keeps only the name, so the row stays one row. Picking runs the mode's own slash command through DSH's command registry, so the
 // chip and typing /review do the same thing. It reads only this plugin's route (index.js), which
 // exists only with modes3 on: without it the chip draws nothing. No DSH file is edited (HD-02).
 window.__ModuleLoader__.load({
@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
     const PLUGIN = "@kriya-ai/harness-work"
     const API = "api/kriya.work"
     const REFRESH_MS = 3000
+    const NARROW = 420
 
     const CSS = `
 .kh-wm { position: relative; display: inline-flex; }
@@ -26,15 +27,15 @@ window.__ModuleLoader__.load({
 .kh-wm-chip b { color: var(--dsw-alias-label-primary); font-weight: 600; }
 .kh-wm-chip.on { border-color: var(--dsw-alias-link); }
 .kh-wm-pop { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 1000; box-sizing: border-box; width: min(360px, calc(100vw - 24px)); max-height: min(50vh, 560px); overflow: auto; padding: 6px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-l1, var(--dsw-alias-bg-primary, Canvas)); color: var(--dsw-alias-label-primary); box-shadow: 0 8px 28px rgba(0,0,0,.18); }
-.kh-wm-group { margin: 8px 8px 2px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--dsw-alias-label-tertiary); }
+.kh-wm-group { margin: 10px 10px 2px; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
 .kh-wm-row { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; min-height: 44px; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .kh-wm-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .kh-wm-row[aria-checked="true"] { background: var(--dsw-alias-interactive-bg-hover); }
 .kh-wm-row[aria-checked="true"] .kh-wm-name::after { content: " ✓"; color: var(--dsw-alias-link); }
 .kh-wm-name { font-size: 13px; font-weight: 600; }
 .kh-wm-what { font-size: 12px; line-height: 1.4; color: var(--dsw-alias-label-secondary); }
-.kh-wm-guar { font-size: 11px; line-height: 1.4; color: var(--dsw-alias-label-tertiary); }
-.kh-wm-err { margin: 6px 10px; font-size: 12px; color: var(--dsw-alias-state-error-primary); }
+.kh-wm-guar { font-size: 12px; line-height: 1.4; color: var(--dsw-alias-link); }
+.kh-wm-err { position: sticky; top: -6px; z-index: 1; margin: -6px -6px 4px; padding: 10px 16px; border-radius: 12px 12px 0 0; background: inherit; font-size: 13px; line-height: 1.4; color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 `
 
     function installStyles() {
@@ -63,6 +64,10 @@ window.__ModuleLoader__.load({
       const pop = useRef(null)
       const [pos, setPos] = useState(null)
       const mounted = useRef(true)
+      // The session on screen now: an answer for one the person already left is dropped
+      const current = useRef(sessionId)
+      current.current = sessionId
+      const [narrow, setNarrow] = useState(false)
       const timerRef = useRef(null)
       const stopPolling = useCallback(() => {
         if (timerRef.current !== null) {
@@ -85,9 +90,10 @@ window.__ModuleLoader__.load({
             if (mounted.current) setState(null)
             return
           }
-          if (mounted.current) setState(response.ok ? await response.json() : null)
+          const next = response.ok ? await response.json() : null
+          if (mounted.current && current.current === sessionId) setState(next)
         } catch {
-          if (mounted.current) setState(null)
+          if (mounted.current && current.current === sessionId) setState(null)
         }
       }, [sessionId, stopPolling])
       useEffect(() => {
@@ -99,12 +105,22 @@ window.__ModuleLoader__.load({
           }
         }
         load()
-        timerRef.current = setInterval(load, REFRESH_MS)
+        timerRef.current = setInterval(() => document.hidden || load(), REFRESH_MS)
         return () => {
           mounted.current = false
           stopPolling()
         }
       }, [sessionId, load, stopPolling])
+      // The composer's row, not the window: with the right sidebar open it is as narrow as on a phone
+      const drawn = Boolean(state?.groups)
+      useEffect(() => {
+        let row = box.current
+        if (!row || typeof ResizeObserver === "undefined") return
+        while (row.parentElement && getComputedStyle(row).flexWrap !== "wrap") row = row.parentElement
+        const watch = new ResizeObserver(() => setNarrow(row.clientWidth < NARROW))
+        watch.observe(row)
+        return () => watch.disconnect()
+      }, [drawn])
       // Above the chip, inside the viewport: fixed, from the chip's own box (the menu lives in <body>)
       const place = useCallback(() => {
         const chip = box.current?.getBoundingClientRect?.()
@@ -145,13 +161,30 @@ window.__ModuleLoader__.load({
       const modes = state.groups.flatMap((g) => g.modes)
       const label = (id) => modes.find((m) => m.id === id)?.label ?? id
       const shown = state.chosen !== "auto" ? label(state.chosen) : state.mode ? `Auto · ${label(state.mode)}` : "Auto"
+      const close = () => {
+        setOpen(false)
+        setError(null)
+        box.current?.querySelector?.("button")?.focus?.()
+      }
       const choose = async (id) => {
         setError(null)
+        // Shown at once; the route's next answer puts the real one back if the command is refused
+        setState((s) => s && { ...s, chosen: id })
         // /work takes every mode, a custom one too (it has no command of its own)
         const failure = await pick(`/work ${id}`)
         if (failure) setError(failure)
-        else setOpen(false)
+        else close()
         load()
+      }
+      // The menu pattern: arrows move, Home and End jump, Tab leaves
+      const onKeyDown = (e) => {
+        if (e.key === "Tab") return close()
+        const rows = [...(pop.current?.querySelectorAll("[role=menuitemradio]") ?? [])]
+        const at = rows.indexOf(document.activeElement)
+        const to = { ArrowDown: (at + 1) % rows.length, ArrowUp: (at - 1 + rows.length) % rows.length, Home: 0, End: rows.length - 1 }[e.key]
+        if (to === undefined) return
+        e.preventDefault()
+        rows[to]?.focus()
       }
       const row = (m, checked) =>
         h(
@@ -159,24 +192,24 @@ window.__ModuleLoader__.load({
           { key: m.id, type: "button", role: "menuitemradio", "aria-checked": checked, className: "kh-wm-row", onClick: () => choose(m.id) },
           h("span", { className: "kh-wm-name" }, m.label),
           h("span", { className: "kh-wm-what" }, m.what),
-          m.guarantee ? h("span", { className: "kh-wm-guar" }, m.guarantee) : null,
+          m.guarantee ? h("span", { className: "kh-wm-guar" }, `${m.guarantee[0].toUpperCase()}${m.guarantee.slice(1)}`) : null,
         )
       return h(
         "span",
         { className: "kh-wm", ref: box },
-        h("button", { type: "button", className: `kh-wm-chip${state.chosen !== "auto" ? " on" : ""}`, "aria-haspopup": "menu", "aria-expanded": open, "aria-label": `Work mode: ${shown}. Change mode`, onClick: () => {
+        h("button", { type: "button", className: `kh-wm-chip${state.chosen !== "auto" ? " on" : ""}`, "aria-haspopup": "menu", "aria-expanded": open, "aria-label": `Work mode: ${shown}. Change mode`, title: `Work mode: ${shown}`, onClick: () => {
           // Placed before it opens, so its first frame is already above the chip
           if (!open) place()
+          setError(null)
           setOpen((o) => !o)
-        } }, "Mode ", h("b", null, shown)),
+        } }, narrow ? null : "Mode ", h("b", null, narrow && state.chosen === "auto" ? "Auto" : shown)),
         open &&
           portal(
             "div",
-            { ref: pop, className: "kh-wm-pop", role: "menu", "aria-label": "Work mode", style: pos ?? undefined },
+            { ref: pop, className: "kh-wm-pop", role: "menu", "aria-label": "Work mode", style: pos ?? undefined, onKeyDown },
+            error ? h("div", { key: "e", className: "kh-wm-err", role: "alert" }, `The mode didn't change: ${error}`) : null,
+            row({ id: "auto", label: "Auto", what: `Kriya picks a mode for each message from what you ask.${state.chosen === "auto" && state.mode ? ` The last one ran in ${label(state.mode)}.` : ""}` }, state.chosen === "auto"),
             ...state.groups.flatMap((g) => (g.modes.length ? [h("div", { key: `g-${g.label}`, className: "kh-wm-group", role: "presentation" }, g.label), ...g.modes.map((m) => row(m, state.chosen === m.id))] : [])),
-            h("div", { key: "g-auto", className: "kh-wm-group", role: "presentation" }, "Auto"),
-            row({ id: "auto", label: "Auto", what: "Kriya picks per message, by code." }, state.chosen === "auto"),
-            error ? h("div", { key: "e", className: "kh-wm-err", role: "alert" }, error) : null,
           ),
       )
     }

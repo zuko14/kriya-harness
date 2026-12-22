@@ -1,16 +1,16 @@
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, readdirSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync, readdirSync } from "node:fs"
+import { dirname, join, relative, sep } from "node:path"
 
 import { checkpoint } from "./checkpoints.js"
 import { classify, signature } from "./failure.js"
-import { kriyaHome } from "./paths.js"
+import { gitEnv, kriyaHome } from "./paths.js"
 import { noteFailure } from "./rules.js"
 import { blastRadius, importGraph, targetedTests } from "./recon.js"
 import { hasBoundaryTest, newSurface, reviewDiff, sentinel } from "./sentinel.js"
-import { projectRoot } from "./skill-switches.js"
-import { isSource, ladder, silencers, weakenedTest } from "./strict.js"
+import { canonicalPath, projectRoot } from "./skill-switches.js"
+import { isSource, ladder, saysNothing, silencers, weakenedTest } from "./strict.js"
 
 // The Kriya loop's verify step (H14a, docs/kriya-harness/KRIYA_LOOP.md in
 // the Kriya repository). "Passed" comes only from the exit code of the
@@ -243,10 +243,12 @@ export function clearCheck(cwd) {
 // is none, and a pass stays a pass.
 const git = (cwd, args, input, encoding = "utf8") =>
   new Promise((done) => {
-    const child = execFile("git", args, { cwd, encoding, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }, maxBuffer: 64 * 1024 * 1024 }, (error, stdout) =>
+    const child = execFile("git", args, { cwd, encoding, env: gitEnv({ GIT_OPTIONAL_LOCKS: "0" }), maxBuffer: 64 * 1024 * 1024 }, (error, stdout) =>
       done(error ? null : stdout)
     )
-    if (input !== undefined) child.stdin.end(input)
+    // A git that ends early closes the pipe; its exit code says why
+    child.stdin?.on("error", () => {})
+    if (input !== undefined) child.stdin?.end(input)
   })
 
 /**
@@ -270,8 +272,7 @@ export async function workTree(cwd, base = "HEAD") {
     ]),
   ]
   const present = changed.filter((rel) => existsSync(join(root, rel)))
-  const hashes = present.length ? await git(root, ["hash-object", "--stdin-paths"], present.join("\n") + "\n") : ""
-  const fingerprint = createHash("sha256").update(`${head}\0${status}\0${hashes ?? "unreadable"}`).digest("hex").slice(0, 16)
+  const fingerprint = createHash("sha256").update(`${head}\0${status}\0${await contents(root, present)}`).digest("hex").slice(0, 16)
   return { fingerprint, changed: changed.sort() }
 }
 
@@ -287,6 +288,44 @@ const CHECK_FILE = [
   /(^|\/)\.mocharc[^/]*$/,
 ]
 export const checkFiles = (paths) => paths.filter((p) => CHECK_FILE.some((re) => re.test(p)))
+
+/**
+ * What the changed paths hold now, one line each. git hashes the files; a path it can't hash (a symlinked folder, a
+ * nested repository) makes it refuse the whole list, and one constant for every tree let a stale pass stand, so
+ * those are read here, and the files too should git still refuse.
+ */
+async function contents(root, present) {
+  const files = []
+  const others = []
+  for (const rel of present) {
+    const path = join(root, rel)
+    let isFile = false
+    try {
+      isFile = statSync(path).isFile()
+    } catch {
+      // Gone since git listed it
+    }
+    if (isFile) files.push(rel)
+    else if (existsSync(join(path, ".git")) && !lstatSync(path).isSymbolicLink()) others.push(`${rel}\0${(await workTree(path))?.fingerprint}`)
+    else others.push(`${rel}\0${linkOf(path)}`)
+  }
+  const hashed = files.length ? await git(root, ["hash-object", "--stdin-paths"], files.join("\n") + "\n") : ""
+  return [hashed ?? files.map((rel) => hashOf(join(root, rel))).join("\n"), ...others].join(others.length ? "\n" : "")
+}
+const linkOf = (path) => {
+  try {
+    return readlinkSync(path)
+  } catch {
+    return "not a file"
+  }
+}
+const hashOf = (path) => {
+  try {
+    return createHash("sha256").update(readFileSync(path)).digest("hex")
+  } catch {
+    return "unreadable"
+  }
+}
 
 /**
  * Loop v2: runs `run` with the given test and check files as they are at
@@ -327,7 +366,8 @@ export async function onOriginals(cwd, paths, run, base = "HEAD") {
 /* ───────────────────────────── the strict loop ─────────────────────── */
 
 const gitRoot = async (cwd) => (await git(cwd, ["rev-parse", "--show-toplevel"]))?.trim()
-const fileNow = (file) => (existsSync(file) ? readFileSync(file, "utf8") : null)
+// Null for a folder too: git lists an untracked nested repository as one path
+const fileNow = (file) => (statSync(file, { throwIfNoEntry: false })?.isFile() ? readFileSync(file, "utf8") : null)
 const refusal = (kind, command, output) => ({ exitCode: 1, timedOut: false, output, command, kind, own: true })
 
 // `a/*` and `a/**` match below a folder; anything else is one path
@@ -340,7 +380,7 @@ const matches = (pattern, rel) => (/\*+$/.test(pattern) ? rel.startsWith(pattern
  * HEAD, so outside a repository none of this applies.
  * @returns {Promise<undefined | { exitCode: number | null, timedOut: boolean, output: string, command: string, kind?: string, level?: number }>}
  */
-async function strictBefore(cwd, plan, work, run, defensive, seen = {}) {
+async function strictBefore(cwd, plan, work, run, defensive, seen = {}, check) {
   const root = await gitRoot(cwd)
   if (!root || !work?.changed.length) return undefined
   const base = baseOf(plan)
@@ -368,12 +408,20 @@ async function strictBefore(cwd, plan, work, run, defensive, seen = {}) {
     // The neighbours' suites too: the work isn't done if it passes here and breaks there
     neighbours = blastRadius(graph, diffs).tests.filter((rel) => !tests.includes(rel))
   }
-  for (const rung of ladder(root, work.changed, tests, neighbours)) {
+  // git's paths start at the repository's top; the commands run in the session's folder
+  const [here, top] = [canonicalPath(cwd), canonicalPath(root)]
+  const local = (rel) => (here === top ? rel : relative(here, join(top, rel)).split(sep).join("/"))
+  const targeted = []
+  let unsaid = false
+  for (const rung of ladder(here === top ? root : here, work.changed.map(local), tests.map(local), neighbours.map(local), undefined, { top: here === top ? root : top, check })) {
     const result = await run(rung.command)
     if (result.aborted) throw new VerifyError("The check was stopped.")
     if (result.exitCode === 0 && !result.timedOut) {
-      // Tiered tests: the targeted suites passed (a step may pass on them while others stay open)
-      if (rung.targeted) seen.targeted = rung.command
+      if (rung.targeted) targeted.push(rung.command)
+      continue
+    }
+    if (saysNothing(rung, result)) {
+      if (rung.targeted) unsaid = true
       continue
     }
     // A type error in a file this work never touched is older than it
@@ -381,6 +429,8 @@ async function strictBefore(cwd, plan, work, run, defensive, seen = {}) {
     if (rung.names && !rung.names.some((rel) => result.output.replaceAll("\\", "/").includes(rel))) continue
     return { ...result, command: rung.command, level: rung.level, ...(rung.kind && { kind: rung.kind }) }
   }
+  // Tiered tests: every targeted suite passed (a step may pass on them while others stay open)
+  if (targeted.length && !unsaid) seen.targeted = targeted.join(" && ")
   return undefined
 }
 
@@ -566,7 +616,7 @@ export async function verifyStep({ cwd, sessionId, step, run, now = () => new Da
   const hard = strict && !strict.readOnly && expect !== "red"
   const plan = hard ? readProgress(check.root, sessionId).plan : undefined
   const seen = {}
-  const early = hard ? await strictBefore(cwd, plan, work, run, strict.defensive, seen) : undefined
+  const early = hard ? await strictBefore(cwd, plan, work, run, strict.defensive, seen, check.command) : undefined
   // Tiered tests (--tiered-tests): a step that isn't the plan's last open one passes on its targeted
   // tests; the step that would finish the plan always runs the person's whole confirmed check, so
   // "verified" still means that check exited 0 on the final tree
@@ -637,7 +687,7 @@ export async function verifyStep({ cwd, sessionId, step, run, now = () => new Da
   // Harness 2.0 gates (--gates): after a pass, the step's gates; the first failure fails the run
   let gated
   if (gates && status === "pass") {
-    gated = await gates({ root: check.root, changed: work?.changed ?? [], output: checked.output ?? "", rerun: () => run(check.command), command: (c) => run(c), label, recorded: readProgress(check.root, sessionId).contracts ?? {} })
+    gated = await gates({ root: check.root, changed: work?.changed ?? [], output: checked.output ?? "", rerun: () => run(check.command), command: (...args) => run(...args), label, ...(expect === "red" && { red: true }), recorded: readProgress(check.root, sessionId).contracts ?? {} })
     if (gated.failure) [status, checked, touched] = ["fail", refusal(gated.failure.kind, `gate ${gated.failure.id}`, gated.failure.excerpt), []]
   }
   // A refusal's words are its whole output; a rung's error is cut like any other

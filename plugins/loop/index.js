@@ -3,14 +3,16 @@ import { defineTool } from "@deepseek-ai/dsh-tools"
 
 import { execFile } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
-import { dirname, extname, join, resolve } from "node:path"
+import { basename, dirname, extname, join, resolve } from "node:path"
 
+import { personWords, wordsEnv } from "../../src/auto-safety.js"
+import { blindReviewer } from "../../src/blind-review.js"
 import { cartridgeSource, ROLES, selectCartridge } from "../../src/cartridges.js"
 import { pinFor } from "../../src/crew.js"
 import { checkpoint, restoreTree, trackedRoot, treeChanges, treeFileDiff } from "../../src/checkpoints.js"
 import { autoEffort, noteRequest } from "../../src/effort.js"
-import { MAX_PARTS, MIN_PARTS, runSwarm, swarmReport, SwarmError } from "../../src/swarm.js"
-import { ALL_MODE_TOOLS, leanKeepsForModes, leanModeDeny, modes3On, workAllows, workDeny, workForMessage, workGuidance, workModesOn, workOf, workPolicy } from "../../src/work.js"
+import { MAX_PARTS, MIN_PARTS, runSwarm, swarmReport, SwarmError, trackSwarm } from "../../src/swarm.js"
+import { ALL_MODE_TOOLS, chosenWork, leanKeepsForModes, leanModeDeny, modes3On, workAllows, workDeny, workForMessage, workGuidance, workModesOn, workOf, workPolicy } from "../../src/work.js"
 import { checkFindings, inScope, missingSections, NO_FINDINGS, parseFindings, parseReferences, PLAN_SECTIONS } from "../../src/mode-catalog.js"
 import { exportedFunctions, isTest } from "../../src/sentinel.js"
 import { readState as releaseState } from "../../src/release.js"
@@ -22,11 +24,12 @@ import { architectStep,
 import { linkChild, noteCall, noteInlined } from "../../src/usage.js"
 import { record, recordedPath, redact } from "../../src/runrecord.js"
 import { cacheTracker, collectSections } from "../../src/cache-tracker.js"
+import { changeNotes, decide, learnBuilders, learnRuns, NoteError, notesFile, notesText, readNotes, sessionMarks, symbolsAt, touch } from "../../src/decisions.js"
 import { compactionDigest, constraintsOf } from "../../src/digest.js"
 import { diagnosticsHook } from "../../src/diagnostics.js"
 import { readDedup } from "../../src/read-cache.js"
 import { mapWanted, repoMaps } from "../../src/repo-map.js"
-import { chooseLevel, readStats, recordOutcome as recordRouteOutcome, staticLevel, writeStats } from "../../src/route-policy.js"
+import { chooseLevel, readStats, recordOutcome as recordRouteOutcome, staticLevel, statsKey, writeStats } from "../../src/route-policy.js"
 import { shapeTestOutput } from "../../src/test-shape.js"
 import { repairHook, visionHook } from "../../src/tool-repair.js"
 import { bestOfNReport, candidateCount, HAND_OFF_AT, runBestOfN } from "../../src/best-of-n.js"
@@ -46,7 +49,7 @@ import { recordOutcome } from "../../src/outcomes.js"
 import { bindPlan, checkPlanAllowed, MAX_MILESTONES, milestonesText, saveMilestones, syncMilestones } from "../../src/milestones.js"
 import { runGates } from "../../src/gates/index.js"
 import { scopedResources } from "../../src/gates/tenant.js"
-import { CRITIC_MS, critiquePrompt, DIFF_CHARS, diffExcerpt, parseDefects } from "../../src/critic.js"
+import { CRITIC_MS, critiquePrompt, DIFF_CHARS, diffExcerpt, readDefects, reviewEntry, takesInOrder } from "../../src/critic.js"
 import { rankSkills } from "../../src/intent.js"
 import {
   budgetStops,
@@ -80,10 +83,11 @@ import {
 import { fingerprint, takeQuestion, waitForReload } from "../../src/explore.js"
 import { readStack } from "../../src/stack.js"
 import { builderLimits, loopStateText, MAX_STEPS, nextStep, planStatus, readPlan, runStep, savePlan, seededPlan, stepLabel, writeSnapshot } from "../../src/loop.js"
-import { blastRadius, importers, importGraph, insideFolder, MAX_READ_LINES, outline, ReconError, readPage } from "../../src/recon.js"
+import { blastRadius, importers, importGraph, insideFolder, MAX_READ_LINES, outline, projectPath, ReconError, readPage } from "../../src/recon.js"
 import { confirmedRules } from "../../src/rules.js"
 import { projectRoot } from "../../src/skill-switches.js"
-import { TASK_KINDS } from "../../src/strict.js"
+import { parseable, powershell5, python, TASK_KINDS } from "../../src/strict.js"
+import { lateText } from "../../src/late-text.js"
 import { checkFiles, confirmedCheck, currentVerdict, normalStep, readProgress, trimOutput, VerifyError, verifyStep, workTree, writeProgress } from "../../src/verify.js"
 
 // The Kriya loop, node half (H14a; KRIYA_LOOP.md in the Kriya repository):
@@ -130,6 +134,31 @@ const TIMEOUT_MS = 10 * 60_000
 
 // DSH's tools that can change files: fs write and edit, the shells, and
 // code runs (PTC, workflows)
+/** Runs one command in the session's own sandbox for the plan's checks and gates; `cap`: the longest limit DSH takes itself */
+export const commandRunner = (ctx, sandboxPolicy, cap = TIMEOUT_MS) =>
+  async function run(command, exec, workdir, { timeoutMs = cap } = {}) {
+    // DSH caps a command's own limit, so a longer one (a gate's --timeout-min) is ours: aborting stops the same process tree
+    const own = timeoutMs > cap ? AbortSignal.timeout(timeoutMs) : undefined
+    const policy = sandboxPolicy?.resolve({ session: exec.agent.session })
+    const spec = ctx.shell.resolve({
+      command: process.platform === "win32" ? powershell5(command, ctx.shell.pwshPath) : command,
+      workdir,
+      timeoutMs: Math.min(timeoutMs, cap),
+      ...(own && { onExpiry: "none" }),
+      dshEnv: ctx.shellEnv.collect(exec),
+      ...(policy !== undefined && { sandboxPolicy: policy }),
+      signal: own ? AbortSignal.any([exec.signal, own]) : exec.signal,
+    })
+    const result = await (await ctx.shell.execute(spec)).result()
+    const expired = Boolean(own?.aborted) && !exec.signal.aborted
+    return {
+      exitCode: result.exitCode,
+      timedOut: result.timedOut || expired,
+      aborted: result.aborted && !expired,
+      output: [result.stdout.text, result.stderr.text].filter(Boolean).join("\n"),
+    }
+  }
+
 export const FILE_TOOLS = new Set(["write", "edit", "bash", "pwsh", "run_code", "workflow"])
 
 /** What a checkpoint is called: the tool and what it was about to do */
@@ -143,7 +172,7 @@ export function checkpointLabel(exec) {
  * The pre-execute hook: a checkpoint before a file-changing call, one at a
  * time per folder (they share Kriya's index), then the call. A checkpoint
  * that fails is logged and the call goes ahead: it's a safety net, not a gate.
- * @param {{ cwd: (exec: any) => Promise<string>, readOnly: (exec: any) => boolean, save?: typeof checkpoint, warn: (text: string) => void }} host
+ * @param {{ cwd: (exec: any) => Promise<string>, readOnly: (exec: any) => boolean, save?: typeof checkpoint, saved?: (exec: any, taken: any) => void, warn: (text: string) => void }} host
  */
 export function checkpointHook(host) {
   const save = host.save ?? checkpoint
@@ -155,7 +184,8 @@ export function checkpointHook(host) {
         const previous = queues.get(cwd) ?? Promise.resolve()
         const mine = previous.then(() => save(cwd, String(exec.agent.id), checkpointLabel(exec)))
         queues.set(cwd, mine.catch(() => {}))
-        await mine
+        const taken = await mine
+        host.saved?.(exec, taken)
       } catch (error) {
         host.warn(`no checkpoint before ${exec.name}: ${error?.message ?? error}`)
       }
@@ -237,7 +267,7 @@ export function verifyTool(host) {
     async execute(args, exec) {
       if (!exec.agent) throw new VerifyError("kriya_verify needs a session.")
       const cwd = await host.cwd(exec)
-      const result = await verifyStep({ cwd, sessionId: String(exec.agent.id), step: args.step, run: (command) => host.run(command, exec, cwd), ...(host.v2 && { v2: host.v2(exec) }), ...(host.guard && { guard: true }), ...(host.strict && { strict: host.strict(exec) }), ...(host.gates && { gates: host.gates(exec, cwd) }), ...(host.expect?.(exec, cwd, args.step) && { expect: host.expect(exec, cwd, args.step) }) })
+      const result = await verifyStep({ cwd, sessionId: String(exec.agent.id), step: args.step, run: (command, limits) => host.run(command, exec, cwd, limits), ...(host.v2 && { v2: host.v2(exec) }), ...(host.guard && { guard: true }), ...(host.strict && { strict: host.strict(exec) }), ...(host.gates && { gates: host.gates(exec, cwd) }), ...(host.expect?.(exec, cwd, args.step) && { expect: host.expect(exec, cwd, args.step) }) })
       const rules = host.v2 && result.status === "fail" ? confirmedRules(cwd) : []
       return rules.length ? { ...result, rules } : result
     },
@@ -497,7 +527,7 @@ function presentStep(value) {
  * judges what was applied. Never in Read only, outside git or on untracked files (the normal builder
  * runs, and the run record says why). Off: kriya_step's host is the loop's, unwrapped.
  */
-export function withBestOfN(loopHost, { cwd: cwdOf, readOnly = () => false, run, home, env = process.env, parallel = false, critic = null } = {}) {
+export function withBestOfN(loopHost, { cwd: cwdOf, readOnly = () => false, words = () => undefined, run, home, env = process.env, parallel = false, critic = null } = {}) {
   const consumed = new Map()
   return {
     ...loopHost,
@@ -517,7 +547,7 @@ export function withBestOfN(loopHost, { cwd: cwdOf, readOnly = () => false, run,
       const failures = readProgress(root, id).runs.filter((r) => r.step === stepName && r.status !== "pass").map((r) => `${r.kind ?? "check failed"}: ${String(r.excerpt ?? "").split("\n").find(Boolean) ?? ""}`)
       const note = (kind, fields) => env.KRIYA_RUN_RECORD === "on" && exec.agent.session?.id && record(cwd, exec.agent.session.id, kind, { engine: "best-of-n", ...fields })
       const n = candidateCount(live.attempt)
-      const result = await runBestOfN({ root, session: id, step: live.n, prompt, n, declared: Array.isArray(step?.files) ? step.files : [], failures, signal: exec.signal, env, parallel, ...(run && { run }), ...(home && { home }), ...(critic && { critic: (tied) => critic(exec, cwd, step, live.n, tied) }) })
+      const result = await runBestOfN({ root, session: id, step: live.n, prompt, n, declared: Array.isArray(step?.files) ? step.files : [], failures, signal: exec.signal, env: wordsEnv(words(exec), env), parallel, ...(run && { run }), ...(home && { home }), ...(critic && { critic: (tied) => critic(exec, cwd, step, live.n, tied) }) })
       if (result.skipped) {
         note("skip", { reason: result.skipped })
         return loopHost.spawn(exec, prompt, label, live)
@@ -999,13 +1029,22 @@ export function todoHook(host) {
   }
 }
 
-const PARSERS = { ".js": ["node", ["--check"]], ".mjs": ["node", ["--check"]], ".cjs": ["node", ["--check"]], ".py": ["python3", ["-c", "import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])"]] }
+// This process's own Node: always there, and 24 reads ESM in a `.js` too
+const NODE_CHECK = [process.execPath, "--check"]
+const PARSERS = {
+  ".js": () => NODE_CHECK,
+  ".mjs": () => NODE_CHECK,
+  ".cjs": () => NODE_CHECK,
+  ".py": () => [...python().split(" "), "-c", "import ast,sys; ast.parse(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1])"],
+}
 
 /** The parse error of one file, or undefined: reads it, never runs it */
 export function parseError(file) {
-  const parser = PARSERS[extname(file)]
+  const parser = PARSERS[extname(file)]?.()
   if (!parser) return Promise.resolve(undefined)
-  return new Promise((done) => execFile(parser[0], [...parser[1], file], { timeout: 10_000 }, (error, _out, stderr) => done(error && !error.killed && error.code !== "ENOENT" ? String(stderr).trim().slice(0, 1200) : undefined)))
+  const [bin, ...args] = parser
+  // Only a parser that ran and said SyntaxError: a missing Python (or Windows' Store stub) isn't the file's fault
+  return new Promise((done) => execFile(bin, [...args, file], { timeout: 10_000, windowsHide: true }, (error, _out, stderr) => done(error && !error.killed && /SyntaxError|IndentationError|TabError/.test(stderr) ? String(stderr).trim().slice(0, 1200) : undefined)))
 }
 
 /** tools/post-execute (strict): level 1 of the ladder, on the edit itself, so a broken file costs no check run */
@@ -1015,7 +1054,8 @@ export function syntaxHook(host) {
     const decision = await next()
     const path = exec.arguments?.file_path
     if (decision.kind !== "accept" || result.isError || !["write", "edit"].includes(exec.name) || typeof path !== "string" || !exec.agent || Object.hasOwn(decision, "content") || Object.hasOwn(decision, "value")) return decision
-    const error = await check(resolve(await host.cwd(exec), path))
+    const file = resolve(await host.cwd(exec), path)
+    const error = parseable(dirname(file), basename(file)) && (await check(file))
     if (!error) return decision
     return { ...decision, content: [...(result.content ?? []), { type: "text", text: `This file no longer parses; fix it before going on:\n${error}` }] }
   }
@@ -1090,6 +1130,31 @@ export function adviseTool(host) {
   })
 }
 
+/** The lead's own words for a decision, kept across compactions (src/decisions.js, switch decisions) */
+export function noteTool(host) {
+  return defineTool({
+    name: "kriya_note",
+    description:
+      "Record a decision later work depends on: a choice between approaches, a constraint you found, or an approach you tried and dropped. It's kept word for word when the conversation is condensed. Only what you couldn't tell from the code: no progress, no plans, no secrets.",
+    parameters: {
+      what: { type: "string", required: true, description: "The decision, in one sentence." },
+      why: { type: "string", required: true, description: "The reason, in one sentence." },
+      rejected: { type: "array", items: { type: "string" }, description: "Up to 3 approaches not taken, each with why not." },
+      files: { type: "array", items: { type: "string" }, description: "The files it's about." },
+      replaces: { type: "string", description: "The id of an earlier decision this one replaces (D3)." },
+    },
+    output: {
+      schema: { type: "object", additionalProperties: true, properties: { id: { type: "string", required: true } } },
+      render: (_args, value) => [{ type: "text", text: `Noted as ${value.id}.` }],
+    },
+    execute: async (args, exec) => {
+      if (!exec.agent || !host.lead(exec)) throw new NoteError("Only the lead keeps notes.")
+      return host.note(exec, args)
+    },
+    presentCall: (args) => ({ card: "generic", title: "Note a decision", kind: "think", rawInput: typeof args.what === "string" ? args.what.slice(0, 120) : "" }),
+  })
+}
+
 // Cascade (src/scout.js): the head asks the cheapest level a read-only question instead of reading itself
 export function scoutTool(host) {
   return defineTool({
@@ -1136,8 +1201,9 @@ const SWARM_PART_2 = {
   ...SWARM_PART,
   properties: {
     ...SWARM_PART.properties,
+    paths: { ...SWARM_PART.properties.paths, description: "The files or folders, relative to the project, it may change. Parts that run at the same time may not share one; a part may change what a part it runs after changed." },
     id: { type: "string", description: "A short id for the part (default p1, p2, …), for other parts' after." },
-    after: { type: "array", items: { type: "string" }, description: "Ids of parts this one needs first; it starts from the project as they left it. No cycles." },
+    after: { type: "array", items: { type: "string" }, description: "Ids of parts this one needs first; it starts from the project as they left it, new files included. No cycles." },
     inputs: { type: "array", items: { type: "string" }, description: "Untracked files of the project this part needs to read; copied in read-only." },
   },
 }
@@ -1147,7 +1213,7 @@ export function swarmTool(host, v2 = process.env.KRIYA_SWARM2 === "on") {
   return defineTool({
     name: "kriya_swarm",
     description: v2
-      ? `Run ${MIN_PARTS} to ${MAX_PARTS} parts of the job, each built and checked by its own run in its own copy of the project, then apply the parts that passed and changed only their own paths. Parts touch disjoint paths; independent parts run at the same time, and a part may run after others it needs (after). A failed part is retried once. Afterwards, run kriya_verify on the whole project.`
+      ? `Run ${MIN_PARTS} to ${MAX_PARTS} parts of the job, each built and checked by its own run in its own copy of the project, then apply the parts that passed and changed only their own paths. Independent parts run at the same time and must touch disjoint paths; a part that needs another's result names it in after and starts once that one is applied. A failed part is retried once. Afterwards, run kriya_verify on the whole project.`
       : `Run ${MIN_PARTS} to ${MAX_PARTS} independent parts of the job at the same time, each built and checked by its own run in its own copy of the project, then apply the parts that passed and changed only their own paths. Parts must touch disjoint paths and not need each other's results. Afterwards, run kriya_verify on the whole project.`,
     parameters: {
       parts: { type: "array", required: true, items: v2 ? SWARM_PART_2 : SWARM_PART, description: `${MIN_PARTS} to ${MAX_PARTS} parts.` },
@@ -1289,12 +1355,100 @@ export function recordVerdict(exec, result, write = record) {
 }
 
 /**
+ * Decision notes (Session 1A, switch decisions; src/decisions.js), part of the context engine: the kriya_note
+ * tool, what the records show about checks, undone attempts and changed files, and the late text that brings
+ * it back after a compaction.
+ */
+function decisionNotes(ctx, { host, folders, builders, kept, startOnce, note, home, out }) {
+  const marks = sessionMarks(ctx)
+  const leads = new Map()
+  const isLead = (agent) => !builders.has(String(agent?.id)) && agent?.session?.header?.origin !== "subagent"
+  const cwdOf = (agent) => folders.get(agent) ?? agent.session?.header?.cwd
+  /** Code's own notes never stop a tool; a file that can't be written is told once in the run record */
+  const learn = (agent, change) => {
+    const cwd = cwdOf(agent)
+    if (!cwd) return
+    try {
+      changeNotes(notesFile(cwd, agent.session.id, home), (n) => change(n, { seq: agent.session.seq ?? 0 }))
+    } catch (error) {
+      startOnce(agent, "decisions-unsaved", { reason: String(error?.code ?? error?.message ?? error).slice(0, 120) }, "skip")
+    }
+  }
+  const { builder } = out
+  out.builder = (id, lead, live) => {
+    leads.set(id, lead)
+    if (leads.size > 200) leads.delete(leads.keys().next().value)
+    return builder?.(id, lead, live)
+  }
+  ctx.on("agent/created", ({ agent }) => {
+    if (!isLead(agent)) return
+    startOnce(agent, "decisions")
+    // A resumed session: its constraints are quoted from the log, not from the messages this process saw arrive
+    const said = (agent.session?.snapshotEvents?.() ?? []).filter((e) => e.type === "user/message" && e.data?.source?.kind === "user").map((e) => (e.data.content ?? []).filter((b) => b?.type === "text").map((b) => b.text).join("\n"))
+    if (said.length && !kept.has(agent)) kept.set(agent, said)
+  })
+  ctx.on("tools/result", (exec, result) => {
+    if (!["kriya_verify", "kriya_step"].includes(exec?.name) || !exec.agent || !isLead(exec.agent)) return
+    const cwd = cwdOf(exec.agent)
+    learn(exec.agent, (n, at) => {
+      learnRuns(n, readProgress(projectRoot(cwd), String(exec.agent.id)).runs, at)
+      if (exec.name === "kriya_step") learnBuilders(n, result?.value, at)
+    })
+  })
+  ctx.on("tools/post-execute", async (exec, result, next) => {
+    const decision = await next()
+    const path = exec.arguments?.file_path
+    const lead = exec.agent && (leads.get(String(exec.agent.id)) ?? (isLead(exec.agent) ? exec.agent : undefined))
+    if (!lead || decision.kind !== "accept" || result?.isError || !["write", "edit"].includes(exec.name) || typeof path !== "string") return decision
+    const cwd = await host.cwd(exec)
+    const full = resolve(cwd, path)
+    let symbols = []
+    try {
+      symbols = symbolsAt(readFileSync(full, "utf8"), extname(full), exec.name === "edit" ? exec.arguments.new_string : undefined)
+    } catch {
+      // Gone or not text: the file's name is still worth keeping
+    }
+    learn(lead, (n, at) => touch(n, projectPath(projectRoot(cwd), full), symbols, at))
+    return decision
+  })
+  ctx.tools.register(
+    noteTool({
+      lead: (exec) => isLead(exec.agent),
+      note: async (exec, args) => {
+        const id = changeNotes(notesFile(await host.cwd(exec), exec.agent.session.id, home), (n) => decide(n, args, { seq: exec.agent.session.seq ?? 0 }))
+        note(exec.agent, "context", { event: "decision", id })
+        return { id }
+      },
+    }),
+  )
+  const shown = new WeakMap()
+  lateText(
+    ctx,
+    {
+      name: "kriya:decisions",
+      // After the digest (10258), before the kept request (10300)
+      order: 10261,
+      text: ({ scope }) => {
+        if (!scope?.session || !isLead(scope)) return ""
+        const { condensed, since, key } = marks(scope.session)
+        // Until something is condensed, the conversation has it all; then one text until the next compaction
+        if (!condensed) return ""
+        const cwd = cwdOf(scope)
+        if (shown.get(scope)?.key !== key) shown.set(scope, { key, text: cwd ? notesText(readNotes(notesFile(cwd, scope.session.id, home)), { since }) : "" })
+        return shown.get(scope).text
+      },
+    },
+    { KRIYA_CONTEXT_ENGINE: "on" },
+  )
+}
+
+/**
  * Harness 3.0 wave D (HX11, HX12; Kriya-Tavi docs/kriya-harness/upgrade_3.0/PERFORMANCE_ENGINE.md):
  * the context engine (digest at compaction, read de-dup, test-output shaping, repo map), tool repair,
  * routing per step and diagnostics after edits. Each part registers listeners only when its switch is
  * on; with all off this returns an empty object and nothing is registered (HXT-REG-02).
  */
-export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, env = process.env }) {
+export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, env = process.env, home = undefined }) {
   const out = {}
   const recordOn = env.KRIYA_RUN_RECORD === "on"
   const note = (agent, kind, fields) => {
@@ -1430,26 +1584,34 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, e
         return false
       }
     }
-    ctx.systemPrompt.section({
+    // The records as they stood when this compaction happened: files touched since are in the conversation
+    const standing = new WeakMap()
+    lateText(ctx, {
       name: "kriya:digest",
       // After the plan's state (10250), before the kept request (10300): late, so the shared prefix is unchanged
       order: 10258,
-      interpolate: false,
       text: ({ scope }) => {
         if (!scope) return ""
         const session = sessionOf(scope)
-        const isCompacted = compacted.has(session)
-        const cwd = folders.get(scope) ?? scope.session?.header?.cwd
-        let steps = []
-        if (isCompacted && cwd)
+        const mark = compacted.get(session)
+        if (mark && standing.get(scope)?.mark !== mark) {
+          const cwd = folders.get(scope) ?? scope.session?.header?.cwd
+          let steps = []
           try {
-            steps = planStatus(cwd, String(scope.id)) ?? []
+            steps = (cwd && planStatus(cwd, String(scope.id))) || []
           } catch {
             steps = []
           }
-        return compactionDigest({ constraints: constraintsOf(kept.get(scope) ?? []), compacted: isCompacted, steps, files: touched.get(session) ?? [], failing: failing.get(session) ?? null })
+          standing.set(scope, { mark, steps, files: touched.get(session) ?? [], failing: failing.get(session) ?? null })
+        }
+        const { mark: _mark, ...then } = (mark && standing.get(scope)) || {}
+        return compactionDigest({ constraints: constraintsOf(kept.get(scope) ?? []), compacted: Boolean(mark), ...then })
       },
     })
+    if (env.KRIYA_DECISIONS === "on") decisionNotes(ctx, { host, folders, builders, kept, startOnce, note, home, out })
+    // One map per agent until a compaction: a new one for every edited file, or none once planned, would cost the
+    // cached conversation each time
+    const shownMaps = new WeakMap()
     ctx.systemPrompt.section({
       name: "kriya:repo-map",
       order: 10256,
@@ -1457,11 +1619,15 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, e
       text: ({ scope }) => {
         const cwd = scope && (folders.get(scope) ?? scope.session?.header?.cwd)
         if (!cwd) return ""
+        const mark = compacted.get(sessionOf(scope)) ?? ""
+        const shown = shownMaps.get(scope)
+        if (shown?.mark === mark) return shown.text
         const builder = builders.has(String(scope.id))
         if (!mapWanted({ builder, attempt: firstBuilds.has(String(scope.id)) ? 1 : 2, planned: !builder && planned(cwd, scope) })) return ""
         try {
           const { text, rebuilt } = maps.get(projectRoot(cwd), (kept.get(scope) ?? []).join("\n"))
           if (rebuilt) note(scope, "context", { event: "repo-map", chars: text.length })
+          shownMaps.set(scope, { mark, text })
           return text
         } catch {
           return ""
@@ -1505,6 +1671,7 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, e
       diagnosticsHook({
         cwd: host.cwd,
         readOnly,
+        sandboxed: (exec) => sandboxPolicy !== undefined && sandboxPolicy.resolve({ session: exec.agent.session })?.mode !== "danger-full-access",
         note: (exec, kind, fields) => note(exec.agent, kind, fields),
         // Exactly as kriya_verify runs a confirmed check: ctx.shell, the session's folder and sandbox policy
         run: async (command, exec, workdir, { timeoutMs, signal }) => {
@@ -1529,14 +1696,22 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, e
         note(agent, "route", { cls, attempt, level: tier === original ? "default" : level, reason })
         return { tier, reason, adapted: reason === "adapted" && tier !== original }
       }
+      const outcome = (c, pass) => {
+        const { stats, movedBack } = recordRouteOutcome(readStats(), { cls: statsKey("build", c.attempt), level: c.level, pass, adapted: c.adapted })
+        writeStats(stats)
+        return movedBack
+      }
       // `scope`: the calling session, so two sessions' steps with the same title never share a decision
       out.tier = (base, scope = "") => (input) => {
         const original = base(input)
         const attempt = input.attempt ?? 1
+        const key = `${scope}\0${input.step?.title}`
+        // The step came back for another attempt: the level that ran the last one failed it
+        const last = chosen.get(key)
+        if (last && last.attempt < attempt) outcome(last, false)
         // The step tool's input names no agent: the decision is recorded with its outcome (tools/result below)
         const { tier, reason, adapted } = decide(undefined, "build", attempt, original)
         if (input.step?.title) {
-          const key = `${scope}\0${input.step.title}`
           chosen.delete(key)
           chosen.set(key, { level: tier === levels.head ? "head" : tier === levels.coder ? "coder" : "worker", adapted, reason, attempt })
           if (chosen.size > 500) chosen.delete(chosen.keys().next().value)
@@ -1551,8 +1726,7 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, e
         const c = chosen.get(key)
         if (!c) return
         chosen.delete(key)
-        const { stats, movedBack } = recordRouteOutcome(readStats(), { cls: "build", level: c.level, pass: v.status === "pass", adapted: c.adapted })
-        writeStats(stats)
+        const movedBack = outcome(c, v.status === "pass")
         note(exec.agent, "route", { cls: "build", attempt: c.attempt, level: c.level, reason: c.reason, outcome: v.status })
         if (movedBack) note(exec.agent, "route", { cls: "build", event: "moved back" })
       })
@@ -1560,6 +1734,12 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, e
   }
   return out
 }
+
+/**
+ * Engines of their own that start a child with fewer tools: without the listener that applies the mask, a
+ * "read-only" reviewer has every tool (Best of N's tie-break had, with jit-tools, orchestra and critic off).
+ */
+export const masksChildren = (env) => ["KRIYA_BEST_OF_N", "KRIYA_BLIND_REVIEW", "KRIYA_DECISIONS"].some((name) => env[name] === "on")
 
 /**
  * Subagent masks waiting for their child, per parent: a queue taken in order by the parent's children (created in
@@ -1621,24 +1801,7 @@ export function apply(ctx) {
       if (exec.agent) folders.set(exec.agent, cwd)
       return cwd
     },
-    async run(command, exec, workdir) {
-      const policy = sandboxPolicy?.resolve({ session: exec.agent.session })
-      const spec = ctx.shell.resolve({
-        command,
-        workdir,
-        timeoutMs: TIMEOUT_MS,
-        dshEnv: ctx.shellEnv.collect(exec),
-        ...(policy !== undefined && { sandboxPolicy: policy }),
-        signal: exec.signal,
-      })
-      const result = await (await ctx.shell.execute(spec)).result()
-      return {
-        exitCode: result.exitCode,
-        timedOut: result.timedOut,
-        aborted: result.aborted,
-        output: [result.stdout.text, result.stderr.text].filter(Boolean).join("\n"),
-      }
-    },
+    run: commandRunner(ctx, sandboxPolicy),
   }
   ctx.tools.register(verifyTool(host))
 
@@ -1692,6 +1855,7 @@ export function apply(ctx) {
   // Harness 2.0 orchestra (--orchestra, Kriya's offer): builders on the worker level, the head after
   const levels = orchestraFromEnv()
   // Harness 3.0 wave D (HX11, HX12): context engine, tool repair, routing and diagnostics, each behind its switch
+  const wordsOf = (exec) => (process.env.KRIYA_AUTO_SAFETY === "on" ? personWords(exec.agent, ctx.get("agents")) : undefined)
   const waveD = waveDEngines(ctx, { host, folders, builders, readOnly, levels })
   // With the picker's Orchestration choice (KRIYA_ORCHESTRA_PICK), the split is for the sessions that chose it;
   // a session on a single model runs its steps on that model. Without the choice, every session, as before
@@ -1740,11 +1904,11 @@ export function apply(ctx) {
   const advising = new Map()
   // Harness 2.0 critic (--critic, WD-13): a read-only reviewer after a pass; one polish attempt
   const criticOn = process.env.KRIYA_CRITIC === "on"
-  // The step's change from the tree it started from to the passing one, redacted and bounded (src/critic.js)
-  const stepDiff = async (cwd, from, to) => {
-    if (!from || !to || from === to) return ""
+  /** Each changed text file's own diff between two trees, enough of them to fill a reviewer's prompt */
+  const treeDiffs = async (cwd, from, to) => {
+    if (!from || !to || from === to) return []
     const root = (await trackedRoot(cwd).catch(() => undefined))?.root
-    if (!root) return ""
+    if (!root) return []
     const files = []
     let size = 0
     for (const f of (await treeChanges(root, from, to).catch(() => [])).filter((x) => !x.binary).slice(0, 40)) {
@@ -1753,11 +1917,43 @@ export function apply(ctx) {
       size += diff.length
       files.push({ path: f.path, diff })
     }
-    return diffExcerpt(files)
+    return files
   }
-  const critique = async (exec, cwd, step, n, { from, to, advisory = false } = {}) => {
+  // The step's change from the tree it started from to the passing one, redacted and bounded (src/critic.js)
+  const stepDiff = async (cwd, from, to) => diffExcerpt(await treeDiffs(cwd, from, to))
+  /** One fresh, read-only reviewer: its defects, or undefined when it gave no usable answer */
+  const askReviewer = async (exec, label, prompt, agentOptions) => {
     const subagents = ctx.get("subagents")
-    if (!subagents) return []
+    if (!subagents) return undefined
+    const mask = pushMask(exec.agent, ctx.tools.schemas().map((s) => s.name).filter((name) => !ADVISOR_TOOLS.has(name)))
+    let activation
+    try {
+      activation = await subagents.startActivation({
+        provider: "spawn",
+        label,
+        request: { prompt: [{ type: "text", text: prompt }], parent: exec.agent, signal: exec.signal, maxDepth: 1, ...(agentOptions && { agentOptions }) },
+        signal: exec.signal,
+        delivery: "caller",
+      })
+    } catch {
+      return undefined
+    } finally {
+      dropMask(exec.agent, mask)
+    }
+    helpers.add(String(activation.childId))
+    const timer = setTimeout(() => activation.dispose().catch(() => {}), CRITIC_MS)
+    timer.unref?.()
+    try {
+      return readDefects(blocksText((await activation.result)?.output))
+    } catch {
+      return undefined
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  /** The step's defects; undefined when the reviewer gave no usable answer (kept as such, never as a clean review) */
+  const critique = async (exec, cwd, step, n, { from, to, advisory = false } = {}) => {
+    if (!ctx.get("subagents")) return []
     const id = String(exec.agent.id)
     const plan = readPlan(cwd, id)
     const label = stepLabel(plan, n)
@@ -1773,36 +1969,51 @@ export function apply(ctx) {
       !(DESIGN_ROLES.includes(step?.role) || architectStep(step) || last)
     )
       return []
-    const mask = pushMask(exec.agent, ctx.tools.schemas().map((s) => s.name).filter((name) => !ADVISOR_TOOLS.has(name)))
-    let activation
-    try {
-      activation = await subagents.startActivation({
-        provider: "spawn",
-        label: `Review step ${n}`,
-        request: { prompt: [{ type: "text", text: critiquePrompt({ role: chosen?.cartridge.role, judgement: chosen?.cartridge.judgement, plan, n, changed, notes, diff, advisory }) }], parent: exec.agent, signal: exec.signal, maxDepth: 1, ...(orchestrated(exec) && { agentOptions: { model: cascaded(exec.agent)
-                ? criticTier(levels, step, last)
-                : (waveD.critic?.(exec) ?? levels.head),
-            },
-          }) },
-        signal: exec.signal,
-        delivery: "caller",
-      })
-    } finally {
-      dropMask(exec.agent, mask)
-    }
-    helpers.add(String(activation.childId))
-    const timer = setTimeout(() => activation.dispose().catch(() => {}), CRITIC_MS)
-    timer.unref?.()
-    try {
-      const defects = parseDefects(blocksText((await activation.result)?.output))
+    const keep = (defects) => {
       const progress = readProgress(projectRoot(cwd), id)
-      writeProgress(projectRoot(cwd), id, { ...progress, critiques: [...(progress.critiques ?? []), { step: label, major: defects.filter((d) => d.severity === "major").length, minor: defects.filter((d) => d.severity === "minor").length, ...(advisory && { advisory: true }), ...(diff && { diffChars: diff.length }) }] })
+      writeProgress(projectRoot(cwd), id, { ...progress, critiques: [...(progress.critiques ?? []), reviewEntry(label, defects, { ...(advisory && { advisory: true }), ...(diff && { diffChars: diff.length }) })] })
       return defects
-    } catch {
-      return []
-    } finally {
-      clearTimeout(timer)
     }
+    return keep(
+      await askReviewer(
+        exec,
+        `Review step ${n}`,
+        critiquePrompt({ role: chosen?.cartridge.role, judgement: chosen?.cartridge.judgement, plan, n, changed, notes, diff, advisory }),
+        orchestrated(exec) ? { model: cascaded(exec.agent) ? criticTier(levels, step, last) : (waveD.critic?.(exec) ?? levels.head) } : undefined,
+      ),
+    )
+  }
+  // Blind review (switch blind-review, src/blind-review.js): a turn's direct edits, judged by a reader that saw none of it
+  const blind = process.env.KRIYA_BLIND_REVIEW === "on" ? blindReview() : undefined
+  function blindReview() {
+    const own = (agent) => agent?.session?.header?.origin !== "subagent" && !builders.has(String(agent?.id)) && !helpers.has(String(agent?.id))
+    const reviewer = blindReviewer({
+      // Not where the person chose the fastest way (Quick, Lean), nor on a small local model, which can't judge this
+      wanted: (agent) => own(agent) && !readOnly({ agent }) && !["quick", "lean"].includes(chosenWork(agent) ?? process.env.KRIYA_WORK) && (orchestrated({ agent }) || !isLocalModel(modelOf(agent))),
+      cwd: host.cwd,
+      snapshot: async (cwd, agent) => (await checkpoint(cwd, String(agent.id), "before the review of this turn"))?.tree,
+      changes: async (cwd, ranges) => (await Promise.all(ranges.map((r) => treeDiffs(cwd, r.from, r.to)))).flat(),
+      verdict: currentVerdict,
+      words: (agent) => personWords(agent, ctx.get("agents")),
+      ask: (agent, prompt, signal) => askReviewer({ agent, signal }, "Independent review", prompt, orchestrated({ agent }) ? { model: waveD.critic?.({ agent }) ?? levels.head } : undefined),
+      keep: (agent, cwd, entry) => {
+        const root = projectRoot(cwd)
+        const progress = readProgress(root, String(agent.id))
+        writeProgress(root, String(agent.id), { ...progress, critiques: [...(progress.critiques ?? []), entry] })
+        if (process.env.KRIYA_RUN_RECORD === "on" && agent.session?.id) record(cwd, agent.session.id, entry.unavailable ? "skip" : "engine", { engine: "blind-review", files: entry.files, major: entry.major, minor: entry.minor, ...(entry.unavailable && { reason: "the reviewer gave no usable answer" }) })
+      },
+      steer: (agent, text) => agent.steer(createUserMessage({ content: [{ type: "text", text }], source: { kind: "kriya-loop", form: "notice", summary: "independent review" } })),
+    })
+    ctx.on("agent/pre-step", (args, next) => {
+      if (args?.step === 1 && own(args.agent)) reviewer.begin(args.agent)
+      return next()
+    })
+    ctx.on("tools/pre-execute", async (exec, next) => {
+      if (["kriya_step", "kriya_swarm"].includes(exec.name) && exec.agent) await reviewer.planned(exec.agent, exec).catch(() => {})
+      return next()
+    })
+    ctx.on("tools/result", reviewer.saw)
+    return reviewer
   }
   const loopHost = {
     ...(criticOn && {
@@ -1890,10 +2101,9 @@ export function apply(ctx) {
                 const scored = []
                 for (const t of survivors) {
                   await restoreTree(cwd, t.tree, `explore: the critic reviews take ${t.v}`)
-                  const defects = await critique(exec, cwd, step, n)
-                  scored.push({ v: t.v, major: defects.filter((d) => d.severity === "major").length, all: defects.length })
+                  scored.push({ v: t.v, defects: await critique(exec, cwd, step, n) })
                 }
-                return scored.sort((a, b) => a.major - b.major || a.all - b.all || a.v - b.v).map((x) => x.v)
+                return takesInOrder(scored)
               },
             }),
             ...(app && { served: () => fingerprint(app).catch(() => undefined), reloaded: (before) => waitForReload(app, before) }),
@@ -2075,6 +2285,8 @@ export function apply(ctx) {
       }
       // Work modes: a builder never splits work further (no swarm, no milestones of its own)
       if (workModesOn()) hidden.push(...ctx.tools.schemas().map((s) => s.name).filter((n) => ALL_MODE_TOOLS.includes(n)))
+      // Decision notes are the lead's (src/decisions.js)
+      if (process.env.KRIYA_DECISIONS === "on") hidden.push(...ctx.tools.schemas().map((s) => s.name).filter((n) => n === "kriya_note"))
       const mask = hidden.length ? pushMask(exec.agent, [...new Set(hidden)]) : null
       let activation
       try {
@@ -2117,7 +2329,7 @@ export function apply(ctx) {
         exec.signal.removeEventListener("abort", stop)
       }
     },
-    verify: (exec, cwd, label) => verifyStep({ cwd, sessionId: String(exec.agent.id), step: label, run: (command) => host.run(command, exec, cwd), ...(v2 && { v2: v2(exec) }), ...(guarded && { guard: true }), ...(strict && { strict: strict(exec) }), ...(host.gates && { gates: host.gates(exec, cwd) }), ...(host.expect?.(exec, cwd, label) && { expect: host.expect(exec, cwd, label) }) }),
+    verify: (exec, cwd, label) => verifyStep({ cwd, sessionId: String(exec.agent.id), step: label, run: (command, limits) => host.run(command, exec, cwd, limits), ...(v2 && { v2: v2(exec) }), ...(guarded && { guard: true }), ...(strict && { strict: strict(exec) }), ...(host.gates && { gates: host.gates(exec, cwd) }), ...(host.expect?.(exec, cwd, label) && { expect: host.expect(exec, cwd, label) }) }),
     // Loop guard: what a builder left, to tell an attempt that changed nothing; never in Read only
     ...((guarded || reconOn || jitOn) && {
       guardSteps: (exec, cwd) => ({
@@ -2235,10 +2447,9 @@ export function apply(ctx) {
   // Swarm leads that have run kriya_swarm in this turn (their full belt is back)
   const swarmed = new WeakSet()
   if (workModesOn()) {
-    ctx.systemPrompt.section({
+    lateText(ctx, {
       name: "kriya:work",
       order: 10257,
-      interpolate: false,
       text: ({ scope }) => (scope ? workGuidance(scope) : ""),
     })
     // Swarm's parts are child runs; one level deep
@@ -2254,7 +2465,9 @@ export function apply(ctx) {
             swarmed.add(exec.agent)
             maskLead(exec.agent, latest.get(exec.agent)?.text)
             try {
-              const result = await runSwarm({ root, parts, signal: exec.signal, local: isLocalModel(exec.agent?.options?.model ?? process.env.KRIYA_START_TIER) })
+              const onPart = Array.isArray(parts) && exec.agent?.session?.id ? trackSwarm(String(exec.agent.session.id), parts) : undefined
+              // Each part's task is the lead's text: Auto's safety check there needs the person's own words too
+              const result = await runSwarm({ root, parts, onPart, env: wordsEnv(wordsOf(exec)), signal: exec.signal, local: isLocalModel(exec.agent?.options?.model ?? process.env.KRIYA_START_TIER) })
               // Harness 3.0 Swarm v2 (swarm2): what it did, in the run record
               if (result.v2 && process.env.KRIYA_RUN_RECORD === "on" && exec.agent?.session?.id)
                 record(root, exec.agent.session.id, "engine", { engine: "swarm2", parts: result.parts.length, applied: result.parts.filter((p) => p.status === "applied").length, retried: result.parts.filter((p) => p.retried).length, waves: result.waves?.length ?? 1 })
@@ -2267,7 +2480,7 @@ export function apply(ctx) {
         }),
       )
   }
-  if (jitOn || levels || criticOn)
+  if (jitOn || levels || criticOn || masksChildren(process.env))
     ctx.on("agent/created", ({ agent }) => {
       const deny = masks.take((parent) => ctx.get("agents")?.isOwnedBy(agent.id, parent))
       if (deny) agent.ctx.tools.restrict({ deny })
@@ -2329,7 +2542,7 @@ export function apply(ctx) {
       clearTimeout(timer)
     }
   }
-  ctx.tools.register(stepTool(process.env.KRIYA_BEST_OF_N === "on" && process.env.KRIYA_SWARM_CHILD !== "1" ? withBestOfN(loopHost, { cwd: host.cwd, readOnly, critic: tieBreak }) : loopHost))
+  ctx.tools.register(stepTool(process.env.KRIYA_BEST_OF_N === "on" && process.env.KRIYA_SWARM_CHILD !== "1" ? withBestOfN(loopHost, { cwd: host.cwd, readOnly, critic: tieBreak, words: wordsOf }) : loopHost))
   if (levels) ctx.tools.register(adviseTool(loopHost))
   if (cascadePick) {
     ctx.tools.register(scoutTool(loopHost))
@@ -2338,10 +2551,9 @@ export function apply(ctx) {
   if (milestonesOn) {
     ctx.tools.register(milestonesTool(loopHost))
     // Where the long work stands, for a new or resumed session: before the plan's own state
-    ctx.systemPrompt.section({
+    lateText(ctx, {
       name: "kriya:milestones",
       order: 10240,
-      interpolate: false,
       text: ({ scope }) => {
         const cwd = scope && (folders.get(scope) ?? scope.session?.header?.cwd)
         if (!cwd) return ""
@@ -2358,6 +2570,7 @@ export function apply(ctx) {
     checkpointHook({
       cwd: host.cwd,
       readOnly,
+      saved: (exec, taken) => blind?.saved(exec.agent, taken?.tree),
       warn: (text) => ctx.logger("kriya-loop").warn(text),
     })
   )
@@ -2516,6 +2729,8 @@ export function apply(ctx) {
   }
   ctx.on("agent/turn-stopping", recheckHook({ cwd: host.cwd }))
   if (guarded) ctx.on("agent/turn-stopping", finishHook({ cwd: host.cwd, readOnly }))
+  // After the re-check: a stale pass is run again first
+  if (blind) ctx.on("agent/turn-stopping", (args) => blind.stopping(args).catch((error) => ctx.logger("kriya-loop").warn(`the independent review didn't run: ${error?.message ?? error}`)))
   // Harness 2.0 orchestra: the lead's discipline, only for the session that runs split, never its builders
   // or helpers; constant text, so the cached prefix holds
   if (levels) {
@@ -2533,10 +2748,9 @@ export function apply(ctx) {
   const isLead = (agent) =>
     agent && !builders.has(String(agent.id)) && !helpers.has(String(agent.id))
   if (cascadePick)
-    ctx.systemPrompt.section({
+    lateText(ctx, {
       name: "kriya:scout",
       order: 10235,
-      interpolate: false,
       text: ({ scope }) => {
         const seen = scope && latest.get(scope)
         if (!seen || !isLead(scope) || !cascaded(scope)) return ""
@@ -2611,10 +2825,9 @@ export function apply(ctx) {
   // 2026-11-04; on with the loop since (owner: a real run lost its plan after
   // compaction and goal rounds, and the Progress tab never moved)
   {
-    ctx.systemPrompt.section({
+    lateText(ctx, {
       name: "kriya:loop-state",
       order: 10250,
-      interpolate: false,
       text: ({ scope }) => {
         // The folder a loop tool last resolved, else the session's own (a resumed session before any loop tool)
         const cwd = scope && (folders.get(scope) ?? scope.session?.header?.cwd)

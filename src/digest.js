@@ -54,10 +54,11 @@ export function constraintsOf(texts) {
     for (const line of String(text ?? "").split(/\n+/))
       for (const sentence of line.split(/(?<=[.!?])\s+/)) {
         const s = sentence.trim()
-        if (s && CONSTRAINT.test(s) && !out.includes(s)) out.push(s.slice(0, MAX_CONSTRAINT_CHARS))
-        if (out.length >= MAX_CONSTRAINTS) return out
+        const kept = s.slice(0, MAX_CONSTRAINT_CHARS)
+        if (s && CONSTRAINT.test(s) && !out.includes(kept)) out.push(kept)
       }
-  return out
+  // Over the cap, the middle goes: the first ones frame the task, the newest refine it
+  return out.length > MAX_CONSTRAINTS ? [...out.slice(0, 5), ...out.slice(5 - MAX_CONSTRAINTS)] : out
 }
 
 /**

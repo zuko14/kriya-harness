@@ -148,7 +148,8 @@ export async function startFakeKriya(script = {}) {
         userCode: "ABCD-2345",
         verificationUrl: `http://127.0.0.1:${server.address().port}/connect/device`,
         expiresIn: 600,
-        interval: 5,
+        // The real server says 5 (contract.json). Tests that aren't about the wait don't sleep it on every sign-in
+        interval: script.interval ?? 0.05,
       })
     }
     if (req.method === "POST" && path === "/device/token") {

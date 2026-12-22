@@ -220,26 +220,23 @@ export const bundledCartridges = (() => {
  * before, builders then got no role at all).
  */
 export function cartridgeSource({ device = deviceFromEnv, request = call, env = process.env, bundled = bundledCartridges } = {}) {
-  let listed
+  let listed // the answer's promise, so two callers at once share one request
   const bodies = new Map()
   const candidate = benchCandidate(env)
-  return {
-    async list() {
-      if (listed) return listed
+  const load = async () => {
+    try {
       const d = device()
-      let served = []
-      if (d) {
-        try {
-          const { skills } = await request(d.url, "GET", "/skills", { token: d.token })
-          served = (skills ?? []).filter((s) => s.cartridge && ROLES.includes(s.cartridge.role))
-        } catch {
-          served = []
-        }
-      }
-      // One source for the whole process, so a session's builders never mix the two
-      listed = served.length ? served : bundled()
-      return listed
-    },
+      const { skills } = d ? await request(d.url, "GET", "/skills", { token: d.token }) : {}
+      const served = (skills ?? []).filter((s) => typeof s?.id === "string" && ROLES.includes(s.cartridge?.role) && Array.isArray(s.cartridge.globs) && Array.isArray(s.cartridge.gates))
+      if (served.length) return served
+    } catch {
+      // Unreachable: the shipped ones
+    }
+    return bundled()
+  }
+  return {
+    // One source for the whole process, so a session's builders never mix the two
+    list: () => (listed ??= load()),
     async body(c) {
       if (candidate && c.id === candidate.cartridgeId) return candidate.body
       if (c.bundled) return c.body

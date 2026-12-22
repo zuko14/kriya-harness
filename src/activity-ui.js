@@ -81,6 +81,18 @@ const HOME_PATH_RE = /(?:\/(?:Users|home)\/[^/\s"'`]+|[A-Za-z]:\\Users\\[^\\\s"'
 const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g
 const CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g
 
+/** A model server's error as a sentence: `500: {"message":"busy"}` → `busy (500)`; any other text as it is */
+export function turnError(text) {
+  const [, status, body] = /^(\d{3}):?\s*(\{[\s\S]*\})\s*$/.exec(String(text ?? "")) ?? []
+  try {
+    const { error, message } = JSON.parse(body)
+    const said = error?.message ?? message ?? error
+    return typeof said === "string" && said ? `${said} (${status})` : text
+  } catch {
+    return text
+  }
+}
+
 /** Strip ANSI escapes, control chars, private-key blocks, home paths and secrets, then truncate cleanly. */
 export function safeSummary(text, limit = MAX_DETAIL_CHARS) {
   const cleaned = String(text ?? "")
@@ -232,6 +244,10 @@ export function describeTool(toolName, rawArgs, cwd) {
       doneLabel: n ? `Finished step ${n}` : "Finished step",
       detail: n ? `Step ${n}` : "",
     }
+  }
+  if (name === "kriya_swarm") {
+    const n = Array.isArray(args.parts) ? args.parts.length : 0
+    return { category: "Agent", activeLabel: n ? `Building ${n} parts` : "Building parts", doneLabel: n ? `Built ${n} parts` : "Built parts", detail: n ? safeSummary(args.parts.map((p) => p?.title).filter(Boolean).join(", "), MAX_DETAIL_CHARS) : "" }
   }
   if (AGENT_TOOLS.has(name)) {
     const who = safeSummary(args.name ?? args.agent ?? args.role ?? "", 32)
@@ -394,18 +410,23 @@ export function telemetrySummary(state) {
   const input = Number.isFinite(state?.tokensIn) ? Math.max(0, state.tokensIn) : 0
   const output = Number.isFinite(state?.tokensOut) ? Math.max(0, state.tokensOut) : 0
   const total = input + output
+  const failed = (state?.activities ?? []).filter((a) => a.status === "error" && a.turn === state.turn).length
   const cacheReported = Boolean(state?.cacheReported) && state?.cacheInput > 0
   const cacheHitPct = cacheReported ? Math.round((state.cacheRead / state.cacheInput) * 1000) / 10 : null
   return {
     tools: toolCount,
+    ...(failed && { failed }),
     totalTokens: total,
     tokensLabel: formatTokens(total),
     cacheHitPct,
   }
 }
 
+// A swarm part's state (src/swarm.js) as the Activity bar shows it
+const PART_STATUS = { running: "running", retrying: "running", ready: "running", waiting: "queued", applied: "done", "no change": "done" }
+
 /** Build the UI snapshot for one session. */
-export function buildActivitySnapshot(sessionId, state, { planRows, plan, progressRuns = [], verdict, todoFallback, pendingInteraction, summarize, labelForStep, now = Date.now() } = {}) {
+export function buildActivitySnapshot(sessionId, state, { planRows, plan, progressRuns = [], verdict, todoFallback, pendingInteraction, summarize, labelForStep, swarm, now = Date.now() } = {}) {
   const s = state ?? emptyState(now)
   const running = Boolean(s.running)
   const todos = Array.isArray(todoFallback) && todoFallback.length ? sanitizeTodos(todoFallback) : s.todos ?? []
@@ -431,6 +452,21 @@ export function buildActivitySnapshot(sessionId, state, { planRows, plan, progre
     elapsedMs: Math.max(0, (sub.endedAt ?? now) - sub.startedAt),
     ...(sub.last && { last: sub.last }),
   }))
+  // This turn's swarm parts, beside its subagents
+  const parts = swarm && swarm.at >= (s.turnStartedAt ?? 0) ? swarm.parts : []
+  parts.forEach((p, i) =>
+    subagents.push({
+      id: `part-${i + 1}`,
+      part: true,
+      label: safeSummary(p.title, 40) || `Part ${i + 1}`,
+      status: PART_STATUS[p.status] ?? "error",
+      word: p.status === "ready" ? "checked" : p.status,
+      elapsedMs: p.startedAt ? Math.max(0, (p.endedAt ?? now) - p.startedAt) : 0,
+    }),
+  )
+
+  // How the turn ended decides, not its last tool call: agents often recover from one that failed
+  const stoppedByError = !running && (s.endReason ? s.endReason === "error" : latestAny?.status === "error")
 
   let attention = null
   if (pendingInteraction?.kind) {
@@ -442,20 +478,21 @@ export function buildActivitySnapshot(sessionId, state, { planRows, plan, progre
   } else if (stepCounts.failed > 0) {
     const f = steps.find((x) => x.status === "fail")
     attention = { kind: "failed", text: "Failed", detail: f?.failureSummary || `Step ${f?.n ?? ""} failed` }
-  } else if (latestAny?.status === "error" && !running) {
-    attention = { kind: "failed", text: "Failed", detail: latestAny.errorSummary || latestAny.label }
+  } else if (stoppedByError) {
+    attention = { kind: "failed", text: "Failed", detail: s.endError || latestAny?.errorSummary || latestAny?.label || "The turn stopped with an error." }
   }
 
   let status = "idle"
   if (attention?.kind === "approval" || attention?.kind === "question") status = "needs_you"
   else if (running) status = "running"
   else if (stepCounts.blocked > 0) status = "blocked"
-  else if (stepCounts.failed > 0 || (latestAny?.status === "error" && !running)) status = "failed"
+  else if (stepCounts.failed > 0 || stoppedByError) status = "failed"
   else if (activities.length > 0 || steps.length > 0) status = "done"
 
   const startedAt = s.turnStartedAt ?? s.startedAt ?? null
   const endedAt = running ? null : (s.turnEndedAt ?? null)
-  const elapsedMs = startedAt ? Math.max(0, (endedAt ?? now) - startedAt) : 0
+  // Opened again after a restart, a session at rest has no turn to time: no clock, never one that keeps running
+  const elapsedMs = startedAt && (running || endedAt) ? Math.max(0, (endedAt ?? now) - startedAt) : 0
 
   let label = ""
   if (status === "needs_you") {
@@ -472,8 +509,13 @@ export function buildActivitySnapshot(sessionId, state, { planRows, plan, progre
     const f = steps.find((x) => x.status === "fail")
     label = f ? `Failed · step ${f.n}` : "Stopped with error"
   } else if (status === "done") {
-    if (stepCounts.total > 0) label = `Done · ${stepCounts.done} of ${stepCounts.total} ${steps[0].source === "plan" ? "steps" : "to-dos"}`
-    else label = "Done"
+    const noun = steps[0]?.source === "plan" ? "steps" : "to-dos"
+    const stopped = s.endReason === "aborted"
+    const landed = parts.filter((p) => p.status === "applied").length
+    if (!stepCounts.total) label = stopped ? "Stopped" : landed < parts.length ? `Finished · ${landed} of ${parts.length} parts applied` : "Done"
+    else if (stepCounts.done === stepCounts.total) label = `Done · ${stepCounts.done} of ${stepCounts.total} ${noun}`
+    else if (stepCounts.done === 0) label = `${stopped ? "Stopped" : "Planned"} · ${stepCounts.total} ${noun} to do`
+    else label = `${stopped ? "Stopped" : "Paused"} · ${stepCounts.done} of ${stepCounts.total} ${noun} done`
   }
 
   const hasContent = steps.length > 0 || activities.length > 0 || running || Boolean(attention) || subagents.length > 0
@@ -508,6 +550,8 @@ function emptyState(now) {
     startedAt: now,
     turnStartedAt: null,
     turnEndedAt: null,
+    endReason: null,
+    endError: "",
     toolCount: 0,
     tokensIn: 0,
     tokensOut: 0,
@@ -544,6 +588,7 @@ export function createActivityStore({
   planOf = () => undefined,
   progressOf = () => ({ runs: [] }),
   verdictOf = async () => undefined,
+  swarmOf = () => undefined,
   summarize = fallbackSummarizeFailure,
   labelForStep,
   recordEngine = () => {},
@@ -769,7 +814,7 @@ export function createActivityStore({
       entry.status = failed ? "error" : "done"
       entry.endedAt = t
       entry.durationMs = Math.max(0, t - entry.startedAt)
-      entry.label = entry.doneLabel || entry.label
+      entry.label = failed ? `${entry.label} failed` : entry.doneLabel || entry.label
       if (failed) {
         const rawErr = result?.error?.message || value.output || value.failure || value.status || "Failed"
         entry.errorSummary = safeSummary(summarize(rawErr, MAX_FAILURE_CHARS) || rawErr, MAX_FAILURE_CHARS)
@@ -804,12 +849,16 @@ export function createActivityStore({
         s.turn = Number.isInteger(event.data?.turn) ? event.data.turn : s.turn + 1
         s.turnStartedAt = typeof event.time === "number" ? event.time : now()
         s.turnEndedAt = null
+        s.endReason = null
+        s.endError = ""
         s.running = true
       } else if (event.type === "turn/end") {
         s.turnEndedAt = typeof event.time === "number" ? event.time : now()
         s.running = false
         s.thinking = false
         s.activeThinkId = null
+        s.endReason = event.data?.reason?.kind ?? null
+        s.endError = s.endReason === "error" ? safeSummary(turnError(event.data.reason.error?.message), MAX_FAILURE_CHARS) : ""
       }
     },
     disposed(session) {
@@ -834,6 +883,7 @@ export function createActivityStore({
         pendingInteraction,
         summarize,
         labelForStep,
+        swarm: swarmOf(sessionId),
         now: now(),
       })
     },

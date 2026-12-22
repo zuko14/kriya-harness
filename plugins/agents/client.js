@@ -24,23 +24,24 @@ window.__ModuleLoader__.load({
 .kh-ag-in { flex: 1; min-width: 0; min-height: 44px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; font: inherit; }
 .kh-ag-btn { min-height: 44px; min-width: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
 .kh-ag-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.kh-ag-btn:disabled { opacity: .5; cursor: default; }
 .kh-ag-btn.primary { color: var(--dsw-alias-link); border-color: currentColor; }
 .kh-ag-btn:focus-visible, .kh-ag-in:focus-visible, .kh-ag-sum:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 1px; }
 .kh-ag-row { display: flex; align-items: center; gap: 8px; min-height: 32px; }
 .kh-ag-row.child { padding-left: 18px; }
 .kh-ag-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); }
-.kh-ag-dot.running { background: #3b82f6; }
-.kh-ag-dot.done { background: #16a34a; }
+.kh-ag-dot.running { background: var(--dsw-alias-link); }
+.kh-ag-dot.done { background: var(--dsw-alias-state-success-primary); }
 .kh-ag-dot.failed { background: var(--dsw-alias-state-error-primary); }
 .kh-ag-lab { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kh-ag-dim { color: var(--dsw-alias-label-tertiary); font-size: 12px; }
+.kh-ag-dim { color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .kh-ag-run { margin: 6px 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; }
 .kh-ag-sum { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 10px; cursor: pointer; list-style: none; }
 .kh-ag-sum::-webkit-details-marker { display: none; }
 .kh-ag-body { padding: 0 10px 10px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
 .kh-ag-acts { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
-.kh-ag-err { color: var(--dsw-alias-state-error-primary); font-size: 12px; margin-top: 6px; }
-.kh-ag-note { padding: 14px 12px; color: var(--dsw-alias-label-tertiary); line-height: 1.5; }
+.kh-ag-err { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); font-size: 12px; margin-top: 6px; }
+.kh-ag-note { padding: 14px 12px; color: var(--dsw-alias-label-secondary); line-height: 1.5; }
 `
     function installStyles() {
       const tag = document.createElement("style")
@@ -67,27 +68,31 @@ window.__ModuleLoader__.load({
       const { tab } = useTabInfo()
       const visible = tab?.visible !== false
       const [data, setData] = useState(null)
-      const [error, setError] = useState(null)
+      const [error, setError] = useState(null) // what the last action said
+      const [lost, setLost] = useState("") // what reading the state said
+      const [asking, setAsking] = useState(false)
       const [text, setText] = useState("")
       const [sent, setSent] = useState({})
       const load = useCallback(async () => {
         if (!sessionId) return
         try {
           setData(await call(sessionId))
+          setLost("")
         } catch (e) {
-          setError(e.message)
+          setLost(e.message)
         }
       }, [sessionId])
       useEffect(() => {
         if (!visible) return
         load()
-        const timer = setInterval(load, REFRESH_MS)
+        const timer = setInterval(() => document.hidden || load(), REFRESH_MS)
         return () => clearInterval(timer)
       }, [visible, load])
       if (!sessionId) return h("div", { className: "kh-ag-note" }, "Open a session to see its agents.")
       const ask = async (e) => {
         e.preventDefault()
         setError(null)
+        setAsking(true)
         try {
           await call(sessionId, { text })
           setText("")
@@ -95,6 +100,7 @@ window.__ModuleLoader__.load({
         } catch (err) {
           setError(err.message)
         }
+        setAsking(false)
       }
       const send = async (r) => {
         const result = await HOST.remote.session.prompt({ requestId: crypto.randomUUID(), sessionId, mode: "queue", content: [{ type: "text", text: `From @${r.name}:\n${r.full}` }] })
@@ -114,8 +120,8 @@ window.__ModuleLoader__.load({
         h(
           "section",
           { className: "kh-ag-sec", "aria-label": "Ask an agent" },
-          h("form", { className: "kh-ag-form", onSubmit: ask }, h("input", { className: "kh-ag-in", value: text, onChange: (e) => setText(e.target.value), placeholder: "@explore where is billing tested?", "aria-label": "Ask a named agent" }), h("button", { type: "submit", className: "kh-ag-btn primary" }, "Run")),
-          error && h("div", { className: "kh-ag-err", role: "alert" }, error),
+          h("form", { className: "kh-ag-form", onSubmit: ask }, h("input", { className: "kh-ag-in", value: text, onChange: (e) => setText(e.target.value), placeholder: "@explore where is billing tested?", "aria-label": "Ask a named agent" }), h("button", { type: "submit", className: "kh-ag-btn primary", disabled: asking || !text.trim() }, asking ? "Starting…" : "Run")),
+          (error || lost) && h("div", { className: "kh-ag-err", role: "alert" }, error || lost),
           h("div", { className: "kh-ag-dim", style: { marginTop: 6 } }, "explore · planner · reviewer · tester · docs, or your own in .kriya/agents. The main agent doesn't see it until you send it."),
         ),
         h(
@@ -151,6 +157,9 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // Another session is another page: nothing of the last one's stays, and a late answer for it lands nowhere
+    const perSession = (Body) => (props) => h(Body, { ...props, key: props.sessionId ?? "" })
+
     const definition = { id: PLUGIN, kind: KIND, priority: "extension", title: () => "Agents", guide: [{ id: "agents", order: 9, title: () => "Agents", description: () => "The agents working in this session, and named agents you can ask", icon: () => icon(TREE, 20) }] }
     const inject = ["slots", "sidebarRightTabs", "remote", "remote.session"]
 
@@ -158,7 +167,7 @@ window.__ModuleLoader__.load({
       HOST = ctx
       if (typeof document !== "undefined") ctx.effect(installStyles, "kriya-agents: styles")
       ctx.effect(() => ctx.sidebarRightTabs.register(definition), "kriya-agents: type")
-      ctx.effect(() => ctx.slots.inject("sidebar.right.pane.tab", () => ctx.slots.register({ name: "sidebar.right.pane.tab", key: PLUGIN }, AgentsBody)), "kriya-agents: body")
+      ctx.effect(() => ctx.slots.inject("sidebar.right.pane.tab", () => ctx.slots.register({ name: "sidebar.right.pane.tab", key: PLUGIN }, perSession(AgentsBody))), "kriya-agents: body")
     }
     return { apply, inject, AgentsBody, definition, API }
   },

@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process"
+import { execFile, spawnSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { dirname, join } from "node:path"
 
@@ -30,7 +30,26 @@ export const ALWAYS = ["G-SECRETS", "G-CONTRACT"]
  * here. A required gate counts only once the person set up what it needs
  * (a gate's `optional` not_checked, e.g. no app confirmed, stays a note).
  */
-export const REQUIRED = Object.freeze({ frontend: Object.freeze(["G-UI"]), database: Object.freeze(["G-STACK"]), security: Object.freeze(["G-TENANT"]) })
+export const REQUIRED = Object.freeze(
+  Object.fromEntries(
+    Object.entries({
+      frontend: ["G-UI"],
+      database: ["G-STACK"],
+      security: ["G-TENANT"],
+      // Session 1B: each needs a command, an app or nothing at all from the person, and answers yes or no once it has it.
+      // Left as notes: ml (G-EVAL rightly refuses to judge a change to the evaluation), qa (G-TRACE depends on the
+      // runner's reporter), backend and fullstack (G-API needs examples in the contract), designer (the critic judges it)
+      data: ["G-DATA"],
+      systems: ["G-SAN"],
+      cloud: ["G-IAC"],
+      devops: ["G-IAC"],
+      game: ["G-SIM-HEADLESS"],
+      mobile: ["G-SIM"],
+      sdet: ["G-FLAKE"],
+      graphics: ["G-3D"],
+    }).map(([role, gates]) => [role, Object.freeze(gates)])
+  )
+)
 
 const LIMIT = 300 * 1024
 const git = (cwd, args) =>
@@ -81,7 +100,9 @@ export function detect(files, detectors, context = {}) {
     if (!d) continue
     for (const f of files) {
       if (!d.files(f.path)) continue
-      for (const hit of d.find({ ...f, others: files, tenantTables: context.tenantTables ?? (() => false), assetLicensed: context.assetLicensed ?? (() => false) })) findings.push({ id, severity, path: f.path, ...hit })
+      // A line this long is generated or minified; nobody wrote it
+      const added = f.added.filter(({ text }) => text.length <= 2000)
+      for (const hit of d.find({ ...f, added, others: files, tenantTables: context.tenantTables ?? (() => false), assetLicensed: context.assetLicensed ?? (() => false), inProject: context.inProject ?? (() => false) })) findings.push({ id, severity, path: f.path, ...hit })
     }
   }
   return findings
@@ -89,6 +110,15 @@ export function detect(files, detectors, context = {}) {
 
 const where = (f) => `${f.path}:${f.line}`
 const listed = (findings, n = 12) => findings.slice(0, n).map((f) => `- ${where(f)} ${f.id ? `${f.id}: ` : ""}${f.why}`).join("\n") + (findings.length > n ? `\n- … and ${findings.length - n} more` : "")
+
+/** Whether a fixed text is anywhere in the project's files (git's own search, new files included), for rules one global file can satisfy. */
+export function inProject(root) {
+  const seen = new Map()
+  return (text) => {
+    if (!seen.has(text)) seen.set(text, spawnSync("git", ["grep", "-qF", "--untracked", "-e", text], { cwd: root, timeout: 5000, stdio: "ignore" }).status === 0)
+    return seen.get(text)
+  }
+}
 
 /** FE-ASSET-LICENCE: the asset paths scene_direction.json lists with a licence and a source. */
 export function assetLicences(root) {
@@ -123,6 +153,8 @@ export function tenantTables(root) {
 const ACCEPTANCE = /\bAC-\d{1,3}\b/g
 const ONE_ACCEPTANCE = /\bAC-\d{1,3}\b/
 const PASSED = /(✔|✓|√|\bPASS(ED)?\b|\bok\b|\bpassed\b)/
+// Skipped and todo tests, as node, TAP, vitest, jest and pytest print them
+const SKIPPED = /#\s*(SKIP|TODO)\b|\bSKIP(PED)?\b|^\s*[↓○﹣]/
 const FAILED = /(✖|✗|✕|×|\bFAIL(ED)?\b|\bnot ok\b|\bfailed\b)/
 
 /** G-TRACE: every AC-n named in the step's done-when has a passing test with that id in this run's output. */
@@ -131,7 +163,7 @@ export function trace(step, output) {
   if (!ids.length) return result("G-TRACE", "not_checked", { reason: "the step's done-when names no acceptance criteria (AC-1, AC-2, …)" })
   const lines = String(output ?? "").split("\n")
   if (!lines.some((l) => ONE_ACCEPTANCE.test(l) && PASSED.test(l))) return result("G-TRACE", "not_checked", { reason: "the check's output doesn't list passing tests by name (use the runner's verbose or spec reporter)" })
-  const missing = ids.filter((id) => !lines.some((l) => new RegExp(`\\b${id}\\b`).test(l) && PASSED.test(l) && !FAILED.test(l)))
+  const missing = ids.filter((id) => !lines.some((l) => new RegExp(`\\b${id}\\b`).test(l) && PASSED.test(l) && !FAILED.test(l) && !SKIPPED.test(l)))
   return missing.length ? result("G-TRACE", "fail", { kind: "gate", excerpt: `G-TRACE: no passing test is named for ${missing.join(", ")}. Name one test per criterion with its id, e.g. "${missing[0]}: …".` }) : result("G-TRACE", "pass")
 }
 
@@ -140,9 +172,10 @@ export function trace(step, output) {
  * @param {{ root: string, step?: { title: string, doneWhen: string }, cartridge?: { role: string, gates: string[], detectors: Array<{ id: string, severity: string }>, owns: string[] }, changed: string[], output: string, rerun: () => Promise<{ exitCode: number|null, timedOut: boolean, output: string }>, recorded?: Record<string, { sha: string }>, label: string }} input
  * @returns {Promise<{ results: Array<{ id: string, status: string, reason?: string, kind?: string, excerpt?: string }>, failure?: { id: string, kind: string, excerpt: string }, contracts: Record<string, { sha: string, step: string }> }>}
  */
-export async function runGates({ root, step, cartridge, changed, output, rerun, command, recorded = {}, label, launch, psql, request, exec }) {
+export async function runGates({ root, step, cartridge, changed, output, rerun, command, recorded = {}, label, launch, psql, request, exec, red }) {
   // A cartridge that names detectors gets G-DETECT even if its gates forget it, so they never go silent
-  const wanted = [...new Set([...ALWAYS, ...(cartridge?.detectors?.length ? ["G-DETECT"] : []), ...(cartridge?.gates ?? [])])]
+  // and a role's required gates run even if a proposal dropped them
+  const wanted = [...new Set([...ALWAYS, ...(cartridge?.detectors?.length ? ["G-DETECT"] : []), ...(REQUIRED[cartridge?.role] ?? []), ...(cartridge?.gates ?? [])])]
   const order = [...BUILT, ...wanted.filter((g) => !BUILT.includes(g))].filter((g) => wanted.includes(g))
   const required = new Set(cartridge ? (REQUIRED[cartridge.role] ?? []) : [])
   const results = []
@@ -164,15 +197,16 @@ export async function runGates({ root, step, cartridge, changed, output, rerun, 
       else if (problems.length) r = result(id, "fail", { kind: "gate", excerpt: `G-CONTRACT:\n${problems.map((p) => `- ${p}`).join("\n")}` })
       else r = result(id, "pass")
     } else if (id === "G-DETECT") {
-      const found = detect(await load(), cartridge?.detectors ?? [], { tenantTables: tenantTables(root), assetLicensed: assetLicences(root) })
+      const found = detect(await load(), cartridge?.detectors ?? [], { tenantTables: tenantTables(root), assetLicensed: assetLicences(root), inProject: inProject(root) })
       const errors = found.filter((f) => f.severity === "error")
       const warnings = found.filter((f) => f.severity !== "error")
       r = errors.length ? result(id, "fail", { kind: "gate", excerpt: `G-DETECT:\n${listed(errors)}${warnings.length ? `\nAlso worth fixing:\n${listed(warnings, 6)}` : ""}` }) : result(id, "pass", warnings.length ? { warnings: warnings.length, note: listed(warnings, 6) } : {})
     } else if (id === "G-FLAKE") {
       const runs = []
       for (let i = 0; i < 2; i++) runs.push(await rerun())
-      const bad = runs.findIndex((x) => x.exitCode !== 0 || x.timedOut)
-      r = bad === -1 ? result(id, "pass") : result(id, "fail", { kind: "flaky", excerpt: `G-FLAKE: the check passed, then ${runs[bad].timedOut ? "timed out" : `exited ${runs[bad].exitCode}`} on run ${bad + 2} of 3 with no change. A flaky test is a bug: find the shared state, clock or race.\n${String(runs[bad].output ?? "").slice(-1500)}` })
+      // A spec-test step must fail until the code exists: steady means red every time
+      const bad = runs.findIndex((x) => (red ? x.exitCode === 0 : x.exitCode !== 0) || x.timedOut)
+      r = bad === -1 ? result(id, "pass") : result(id, "fail", { kind: "flaky", excerpt: `G-FLAKE: the check ${red ? "failed as it should" : "passed"}, then ${runs[bad].timedOut ? "timed out" : `exited ${runs[bad].exitCode}`} on run ${bad + 2} of 3 with no change. A flaky test is a bug: find the shared state, clock or race.\n${String(runs[bad].output ?? "").slice(-1500)}` })
     } else if (id === "G-TRACE") r = trace(step, output)
     else if (id === "G-UI") r = judgeUi(await pages())
     else if (id === "G-A11Y") r = judgeA11y(await pages())
@@ -181,7 +215,7 @@ export async function runGates({ root, step, cartridge, changed, output, rerun, 
     else if (id === "G-API") r = await apiGate({ root, ...(request && { request }) })
     else if (id === "G-TENANT") r = await tenantGate({ root, ...(request && { request }) })
     else if (id === "G-SAST") r = await sastGate({ root, changed, ...(exec && { run: exec }) })
-    else if (["G-DATA", "G-EVAL", "G-SAN", "G-IAC", "G-SIM", "G-SIM-HEADLESS"].includes(id) && !command) r = result(id, "not_checked", { reason: "this check runs no command here" })
+    else if (["G-DATA", "G-EVAL", "G-SAN", "G-IAC", "G-SIM", "G-SIM-HEADLESS"].includes(id) && !command) r = result(id, "not_checked", { optional: true, reason: "this check runs no command here" })
     else if (id === "G-DATA") r = await dataGate({ root, command })
     else if (id === "G-EVAL") r = await evalGate({ root, command, changed })
     else if (id === "G-SAN") r = await commandGate({ root, command, gate: "san", id })

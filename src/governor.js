@@ -136,7 +136,7 @@ export function createGovernor({ rpm = START_RPM, remote = REMOTE_SLOTS, local =
      * Waits for a slot; resolves with release(). Refuses background/sub work past the spend window, only for a
      * request billed to the person's own paid keys (`ownPaid`): a local model or Kriya's own tiers cost them nothing here
      */
-    acquire({ role = "main", local: server = null, ownPaid = true } = {}) {
+    acquire({ role = "main", local: server = null, ownPaid = true, signal } = {}) {
       const r = roleOf(role)
       const s = ownPaid ? spend?.() : null
       if (s && s.cap > 0 && STOP_AT[r] !== undefined && s.used >= s.cap * STOP_AT[r]) {
@@ -147,8 +147,18 @@ export function createGovernor({ rpm = START_RPM, remote = REMOTE_SLOTS, local =
         counts.refused += 1
         return Promise.reject(new GovernorRefusal("Kriya has too many requests waiting; try again in a minute."))
       }
-      return new Promise((go) => {
-        queue.push({ role: r, local: server, go, at: now(), seq: seq++ })
+      return new Promise((go, refuse) => {
+        // The caller left while waiting: its place goes, and no start is spent on an answer nobody reads
+        const gone = () => {
+          const i = queue.indexOf(item)
+          if (i >= 0) queue.splice(i, 1)
+          refuse(signal.reason)
+          pump()
+        }
+        const item = { role: r, local: server, at: now(), seq: seq++, go: (release) => (signal?.removeEventListener("abort", gone), go(release)) }
+        if (signal?.aborted) return refuse(signal.reason)
+        signal?.addEventListener("abort", gone, { once: true })
+        queue.push(item)
         pump()
       })
     },

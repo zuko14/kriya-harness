@@ -25,7 +25,7 @@ window.__ModuleLoader__.load({
 .kh-cx-h > span { flex: 1; min-width: 0; }
 .kh-cx-big { display: flex; align-items: baseline; gap: 8px; }
 .kh-cx-big b { font-size: 15px; }
-.kh-cx-dim { color: var(--dsw-alias-label-tertiary); }
+.kh-cx-dim { color: var(--dsw-alias-label-secondary); }
 .kh-cx-small { font-size: 12px; line-height: 1.45; }
 .kh-cx-bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; margin: 8px 0 10px; background: var(--dsw-alias-border-l2); }
 .kh-cx-bar > span { display: block; height: 100%; }
@@ -35,7 +35,7 @@ window.__ModuleLoader__.load({
 .kh-cx-num { flex: none; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-secondary); min-width: 4.2em; text-align: right; }
 .kh-cx-pill { flex: none; font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-secondary); }
 .kh-cx-pill.yes { color: var(--dsw-alias-link); border-color: currentColor; }
-.kh-cx-pill.bad { color: var(--dsw-alias-state-error-primary); border-color: currentColor; }
+.kh-cx-pill.bad { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); border-color: currentColor; }
 .kh-cx-skill .kh-cx-lab { white-space: normal; }
 .kh-cx-skill.no { color: var(--dsw-alias-label-tertiary); }
 .kh-cx-btn { min-width: 44px; min-height: 44px; margin: -12px -10px -12px 0; border: 0; border-radius: 10px; background: transparent; color: inherit; cursor: pointer; display: grid; place-items: center; }
@@ -43,15 +43,21 @@ window.__ModuleLoader__.load({
 .kh-cx-btn:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: -2px; }
 .kh-cx-more { min-height: 44px; width: 100%; border: 0; background: transparent; color: var(--dsw-alias-link); font: inherit; cursor: pointer; text-align: left; padding: 0; }
 .kh-cx-note { padding: 14px; color: var(--dsw-alias-label-tertiary); line-height: 1.5; }
-.kh-cx-error { padding: 12px 14px; color: var(--dsw-alias-state-error-primary); }
+.kh-cx-error { padding: 12px 14px; color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 .kh-cx-list { margin: 4px 0 0; padding: 0; list-style: none; }
 .kh-cx-list li { min-height: 22px; display: flex; gap: 8px; align-items: baseline; }
-.kh-cx-act { min-height: 44px; min-width: 44px; margin-top: 8px; padding: 0 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; background: transparent; color: var(--dsw-alias-link); font: inherit; cursor: pointer; }
+.kh-cx-act { min-height: 44px; min-width: 44px; padding: 0 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; background: transparent; color: var(--dsw-alias-link); font: inherit; cursor: pointer; }
 .kh-cx-act:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .kh-cx-act:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
 .kh-cx-act[disabled] { opacity: 0.6; cursor: default; }
-.kh-cc-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
+.kh-cc { display: flex; flex-direction: column; gap: 8px; line-height: 1.45; }
+.kh-cc p { margin: 0; }
+.kh-cc-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .kh-cc-line > .kh-cx-lab { flex: 1 1 120px; white-space: normal; }
+.kh-cc-field { display: flex; flex-direction: column; gap: 4px; }
+.kh-cc-more > summary { min-height: 44px; display: flex; align-items: center; color: var(--dsw-alias-link); cursor: pointer; border-radius: 8px; }
+.kh-cc-more > summary:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 1px; }
+.kh-cc-more > :not(summary) { margin-bottom: 10px; }
 .kh-cc-sw { min-width: 44px; min-height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; }
 .kh-cc-sw[aria-checked="true"] { border-color: var(--dsw-alias-link); color: var(--dsw-alias-link); }
 .kh-cc-seg { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -60,8 +66,6 @@ window.__ModuleLoader__.load({
 .kh-cc-sw:focus-visible, .kh-cc-seg button:focus-visible, .kh-cc-in:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
 .kh-cc-in { width: 100%; box-sizing: border-box; min-height: 64px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; font: inherit; resize: vertical; }
 select.kh-cc-in { min-height: 44px; width: auto; max-width: 100%; }
-.kh-cc-badge { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid currentColor; color: var(--dsw-alias-label-secondary); }
-.kh-cc-ok { color: var(--dsw-alias-label-secondary); }
 `
 
     function installStyles() {
@@ -79,8 +83,8 @@ select.kh-cc-in { min-height: 44px; width: auto; max-width: 100%; }
     const fmt = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n ?? 0))
     const Section = (title, children, action) => h("section", { className: "kh-cx-sec", "aria-label": title }, h("h3", { className: "kh-cx-h" }, h("span", null, title), action), children)
 
-    function Context({ c, live }) {
-      if (!c) return Section("Context", h("div", { className: "kh-cx-dim kh-cx-small" }, live ? "Measured from the first request: send a message and it appears here." : "Open this session to measure its context."))
+    function Context({ c, live, action }) {
+      if (!c) return Section("Context", h("div", { className: "kh-cx-dim kh-cx-small" }, live ? "Measured from the first request: send a message and it appears here." : "Open this session to measure its context."), action)
       const label = c.reported ? "reported by the provider" : "estimated, 4 characters a token"
       return Section("Context", [
         h("div", { key: "b", className: "kh-cx-big" }, h("b", null, c.percent !== undefined ? `${c.percent}% used` : `${fmt(c.used)} tokens`), h("span", { className: "kh-cx-dim" }, c.window ? `${fmt(c.used)} / ${fmt(c.window)}` : "")),
@@ -92,7 +96,7 @@ select.kh-cc-in { min-height: 44px; width: auto; max-width: 100%; }
         ...c.rows.map((r) => h("div", { key: r.id, className: "kh-cx-row" }, h("span", { className: "kh-cx-dot", style: { background: COLORS[r.id] } }), h("span", { className: "kh-cx-lab" }, r.label), h("span", { className: "kh-cx-num" }, fmt(r.tokens)), h("span", { className: "kh-cx-num" }, `${r.percent}%`))),
         c.free !== undefined && h("div", { key: "f", className: "kh-cx-row kh-cx-dim" }, h("span", { className: "kh-cx-dot", style: { background: "var(--dsw-alias-border-l2)" } }), h("span", { className: "kh-cx-lab" }, "Free space"), h("span", { className: "kh-cx-num" }, fmt(c.free)), h("span", { className: "kh-cx-num" }, `${Math.round((c.free / c.window) * 1000) / 10}%`)),
         h("div", { key: "n", className: "kh-cx-dim kh-cx-small", style: { marginTop: 6 } }, `Latest request${c.model ? ` to ${c.model}` : ""}: ${c.tools} tools${c.deferredTools ? ` (${c.deferredTools} loaded on demand)` : ""}; ${label}.`),
-      ])
+      ], action)
     }
 
     function Skills({ skills }) {
@@ -169,7 +173,7 @@ select.kh-cc-in { min-height: 44px; width: auto; max-width: 100%; }
             row("ch", "Subagents and builders", `${fmt(e.spend?.children ?? 0)} tokens`),
             e.skillsOff?.off ? row("sk", `Skills off here (${e.skillsOff.off})`, `~${fmt(e.skillsOff.tokens)} tokens saved a request`) : null,
             e.toolSearch?.deferring ? row("ts", "Tool search", `${e.toolSearch.deferred} of ${e.toolSearch.tools} MCP tools loaded on demand`) : null,
-            h("div", { key: "fn", className: "kh-cx-dim kh-cx-small", style: { marginTop: 4 } }, `Forecast for ${f.mode ?? "default"} mode on a ${f.cls ?? "C3"} model: ${f.basis === "rough" ? "rough until 10 of your runs exist" : `from your last ${f.runs} runs`}.`)
+            h("div", { key: "fn", className: "kh-cx-dim kh-cx-small", style: { marginTop: 4 } }, f.basis === "rough" ? "The forecast is rough until you have 10 runs of your own in this mode." : `Forecast from your last ${f.runs} runs in ${f.mode ? `${f.mode} mode` : "this mode"}.`)
           )
         ),
         Section(
@@ -187,7 +191,7 @@ select.kh-cc-in { min-height: 44px; width: auto; max-width: 100%; }
                 d.detected.length
                   ? h("ul", { className: "kh-cx-list" }, ...d.detected.map((x) => h("li", { key: x.id }, h("span", { className: "kh-cx-lab" }, x.label), h("span", { className: `kh-cx-pill${d.confirmed.includes(x.id) ? " yes" : ""}` }, d.confirmed.includes(x.id) ? "runs after edits" : "not confirmed"))))
                   : h("div", { className: "kh-cx-dim" }, "No checker installed in this project. Kriya never installs one."),
-                d.detected.length ? h("button", { type: "button", className: "kh-cx-act", disabled: busy, onClick: () => useCheckers(!d.confirmed.length) }, d.confirmed.length ? "Stop using these checkers" : "Use these checkers") : null,
+                d.detected.length ? h("button", { type: "button", className: "kh-cx-act", style: { marginTop: 8 }, disabled: busy, onClick: () => useCheckers(!d.confirmed.length) }, d.confirmed.length ? "Stop using these checkers" : "Use these checkers") : null,
                 d.detected.length ? h("div", { className: "kh-cx-dim", style: { marginTop: 6 } }, "They run your project's own code (configs, build scripts), so only after you confirm; never in Read only.") : null,
                 failed && h("div", { className: "kh-cx-error", role: "alert", style: { padding: "6px 0 0" } }, failed)
               )
@@ -245,7 +249,7 @@ select.kh-cc-in { min-height: 44px; width: auto; max-width: 100%; }
         const out = await post({ action: "save", scope, settings: { autoCompact: draft.autoCompact, thresholdRatio: draft.thresholdRatio, retainRatio: draft.retainRatio, defaultFocus: draft.defaultFocus || null } })
         if (out) {
           setData({ ...data, settings: out.settings })
-          setStatus(scope === "project" ? "Saved for this project. Applies on next start (see the note)." : "Saved for you. Applies on next start (see the note).")
+          setStatus(scope === "project" ? "Saved for this project. It applies the next time Kriya starts." : "Saved for you. It applies the next time Kriya starts.")
         }
       }
       const compactNow = async () => {
@@ -253,24 +257,32 @@ select.kh-cc-in { min-height: 44px; width: auto; max-width: 100%; }
         if (out) setStatus(out.text)
       }
       const maxRetain = draft.thresholdRatio / 2
-      const from = (key) => data.settings[key].from
+      const now = data.settings
+      const from = (key) => now[key].from
+      const changed = ["autoCompact", "thresholdRatio", "retainRatio"].some((key) => draft[key] !== now[key].value)
+      const defaults = (v, key) => (v === data.defaults[key] ? " (default)" : "")
       return Section(
         "Compaction",
         h(
           "div",
-          { className: "kh-cx-small" },
-          h("div", { className: "kh-cc-line" }, h("span", { className: "kh-cx-lab", id: "kh-cc-auto" }, "Auto-compact ", h("span", { className: "kh-cx-dim" }, `· ${from("autoCompact")}`)), h("button", { type: "button", role: "switch", className: "kh-cc-sw", "aria-checked": String(draft.autoCompact), "aria-labelledby": "kh-cc-auto", onClick: () => setDraft({ ...draft, autoCompact: !draft.autoCompact }) }, draft.autoCompact ? "On" : "Off")),
-          h("div", { className: "kh-cc-line" }, h("span", { className: "kh-cx-lab", id: "kh-cc-th" }, "Compact at ", h("span", { className: "kh-cx-dim" }, `· ${from("thresholdRatio")}`))),
-          h("div", { className: "kh-cc-seg", role: "group", "aria-labelledby": "kh-cc-th" }, ...[...data.presets, data.defaults.thresholdRatio].sort().filter((v, i, a) => a.indexOf(v) === i).map((v) => h("button", { key: v, type: "button", "aria-pressed": String(draft.thresholdRatio === v), onClick: () => setDraft({ ...draft, thresholdRatio: v, retainRatio: draft.retainRatio < v / 2 ? draft.retainRatio : Math.max(...RETAINS.filter((r) => r < v / 2)) }) }, `${pctOf(v)}${v === data.defaults.thresholdRatio ? " (DSH)" : ""}`))),
-          h("div", { className: "kh-cc-line" }, h("label", { className: "kh-cx-lab", htmlFor: "kh-cc-keep" }, "Keep the newest ", h("span", { className: "kh-cx-dim" }, `· ${from("retainRatio")}`)), h("select", { id: "kh-cc-keep", className: "kh-cc-in", value: String(draft.retainRatio), onChange: (e) => setDraft({ ...draft, retainRatio: Number(e.target.value) }) }, ...RETAINS.filter((r) => r < maxRetain).map((r) => h("option", { key: r, value: String(r) }, `${pctOf(r)} verbatim${r === data.defaults.retainRatio ? " (DSH)" : ""}`)))),
-          h("div", { className: "kh-cc-line" }, h("span", { className: "kh-cc-badge" }, "Applies on next start"), h("span", { className: "kh-cx-lab kh-cx-dim" }, data.scope)),
-          h("div", { className: "kh-cc-line" }, h("button", { type: "button", className: "kh-cx-act", disabled: busy, onClick: () => save("personal") }, "Save for me"), data.project ? h("button", { type: "button", className: "kh-cx-act", disabled: busy, onClick: () => save("project") }, "Save for this project") : null),
-          h("label", { htmlFor: "kh-cc-focus", style: { display: "block", margin: "10px 0 4px", fontWeight: 600 } }, "Compact now with focus"),
-          h("textarea", { id: "kh-cc-focus", className: "kh-cc-in", maxLength: data.limits.focus, placeholder: data.settings.defaultFocus.value || "What should stay in view after compaction? (optional)", value: focus, onChange: (e) => setFocus(e.target.value) }),
-          h("div", { className: "kh-cc-line" }, h("button", { type: "button", className: "kh-cx-act", disabled: busy, onClick: compactNow }, busy ? "Working…" : "Compact now"), h("span", { className: "kh-cx-dim" }, `${focus.length}/${data.limits.focus} · or type /compact-focus <focus> in the chat`)),
-          status && h("div", { className: "kh-cc-ok", role: "status" }, status),
-          failed && h("div", { className: "kh-cx-error", role: "alert", style: { padding: "6px 0 0" } }, failed)
-        )
+          { className: "kh-cc" },
+          h("p", null, now.autoCompact.value ? `Automatic at ${pctOf(now.thresholdRatio.value)} full; the newest ${pctOf(now.retainRatio.value)} stays word for word.` : "Manual only: nothing is compacted until you ask."),
+          h("label", { className: "kh-cc-field" }, "What should stay in view? (optional)", h("textarea", { className: "kh-cc-in", maxLength: data.limits.focus, placeholder: now.defaultFocus.value || "e.g. the failing test and the API contract", value: focus, onChange: (e) => setFocus(e.target.value) })),
+          h("div", { className: "kh-cc-line" }, h("button", { type: "button", className: "kh-cx-act", disabled: busy, onClick: compactNow }, busy ? "Working…" : "Compact now"), focus.length > data.limits.focus * 0.8 ? h("span", { className: "kh-cx-dim" }, `${data.limits.focus - focus.length} characters left`) : null),
+          status && h("p", { role: "status" }, status),
+          failed && h("div", { className: "kh-cx-error", role: "alert", style: { padding: 0 } }, failed),
+          h(
+            "details",
+            { className: "kh-cc-more" },
+            h("summary", null, "Change the settings"),
+            h("div", { className: "kh-cc-line" }, h("span", { className: "kh-cx-lab", id: "kh-cc-auto" }, "Compact automatically ", h("span", { className: "kh-cx-dim" }, `· ${from("autoCompact")}`)), h("button", { type: "button", role: "switch", className: "kh-cc-sw", "aria-checked": String(draft.autoCompact), "aria-labelledby": "kh-cc-auto", onClick: () => setDraft({ ...draft, autoCompact: !draft.autoCompact }) }, draft.autoCompact ? "On" : "Off")),
+            h("div", { className: "kh-cc-field", id: "kh-cc-th" }, h("span", null, "When the context is this full ", h("span", { className: "kh-cx-dim" }, `· ${from("thresholdRatio")}`))),
+            h("div", { className: "kh-cc-seg", role: "group", "aria-labelledby": "kh-cc-th" }, ...[...new Set([...data.presets, data.defaults.thresholdRatio])].sort((a, b) => a - b).map((v) => h("button", { key: v, type: "button", "aria-pressed": String(draft.thresholdRatio === v), onClick: () => setDraft({ ...draft, thresholdRatio: v, retainRatio: draft.retainRatio < v / 2 ? draft.retainRatio : Math.max(...RETAINS.filter((r) => r < v / 2)) }) }, `${pctOf(v)}${defaults(v, "thresholdRatio")}`))),
+            h("label", { className: "kh-cc-field" }, h("span", null, "Keep the newest, word for word ", h("span", { className: "kh-cx-dim" }, `· ${from("retainRatio")}`)), h("select", { className: "kh-cc-in", value: String(draft.retainRatio), onChange: (e) => setDraft({ ...draft, retainRatio: Number(e.target.value) }) }, ...RETAINS.filter((r) => r < maxRetain).map((r) => h("option", { key: r, value: String(r) }, `${pctOf(r)}${defaults(r, "retainRatio")}`)))),
+            h("div", { className: "kh-cc-line" }, h("button", { type: "button", className: "kh-cx-act", disabled: busy || !changed, onClick: () => save("personal") }, "Save for me"), data.project ? h("button", { type: "button", className: "kh-cx-act", disabled: busy || !changed, onClick: () => save("project") }, "Save for this project") : null),
+            h("p", { className: "kh-cx-dim" }, `Applies on next start. ${data.scope}`),
+          ),
+        ),
       )
     }
 
@@ -316,8 +328,7 @@ select.kh-cc-in { min-height: 44px; width: auto; max-width: 100%; }
         "div",
         { className: "kh-cx" },
         error && h("div", { className: "kh-cx-error", role: "alert" }, error),
-        h(React.Fragment, { key: "c" }, Section("This session", h("div", { className: "kh-cx-dim kh-cx-small" }, "What the model was sent, what it used, from the requests and tool runs themselves."), refresh)),
-        h(Context, { key: "x", c: data.context, live: data.live }),
+        h(Context, { key: "x", c: data.context, live: data.live, action: refresh }),
         data.compactControls ? h(Compaction, { key: `cc-${sessionId}`, sessionId }) : null,
         data.engine ? h(Engine, { key: "e", e: data.engine, sessionId, reload: load }) : null,
         h(Skills, { key: "s", skills: data.skills }),

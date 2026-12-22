@@ -252,8 +252,8 @@ export function planStatus(cwd, sessionId) {
     const found = steps.find((s) => s.step === label)
     // Built by kriya_step with no check confirmed: done for ordering, never a pass
     const built = !found && progress.built?.some((b) => b.step === label)
-    // v2: a step that needs a blocked or skipped step is skipped; one pass in plan order suffices, since deps point back
-    const stuck = !found && step.after?.some((d) => ["blocked", "skipped"].includes(rows[d - 1].status))
+    // v2: a step that needs a blocked or skipped step is skipped; one pass in plan order suffices, since deps point back (one that points nowhere can't be met either)
+    const stuck = !found && step.after?.some((d) => ["blocked", "skipped"].includes(rows[d - 1]?.status ?? "skipped"))
     rows.push({
       n: i + 1,
       title: step.title,
@@ -273,7 +273,7 @@ export function planStatus(cwd, sessionId) {
  */
 export function nextStep(rows) {
   if (!rows || rows.some((r) => r.building)) return undefined
-  const ready = (r) => (r.after ? r.after.every((d) => ["pass", "built"].includes(rows[d - 1].status)) : !rows.some((o) => o.n < r.n && o.status === "blocked"))
+  const ready = (r) => (r.after ? r.after.every((d) => ["pass", "built"].includes(rows[d - 1]?.status)) : !rows.some((o) => o.n < r.n && o.status === "blocked"))
   return rows.find((r) => ["not started", "fail"].includes(r.status) && ready(r))
 }
 
@@ -425,6 +425,8 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
   const status = planStatus(cwd, sessionId)
   const deps = plan.steps[n - 1].after
   if (deps) {
+    const missing = deps.find((d) => !status[d - 1])
+    if (missing !== undefined) return { status: "skipped", step: n, title: plan.steps[n - 1].title, builders: [], note: `It needs step ${missing}, which this plan doesn't have, so nothing was built.` }
     const stuck = deps.map((d) => status[d - 1]).find((s) => s.status === "blocked" || s.status === "skipped")
     if (stuck) return { status: "skipped", step: n, title: plan.steps[n - 1].title, builders: [], note: `It needs step ${stuck.n} (${stuck.title}), which is ${stuck.status}, so nothing was built.` }
     const open = deps.map((d) => status[d - 1]).find((s) => s.status !== "pass" && s.status !== "built")

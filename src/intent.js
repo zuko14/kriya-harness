@@ -273,6 +273,8 @@ export function brief(request, skills, toolNames, loaded = [], mode) {
   if (!picked.length && !tools.length && !setup) return ""
   const lines = ["Routing for this request, chosen by Kriya Harness from its words (a hint, not a rule):"]
   if (setup) lines.push(SETUP_BRIEF)
+  // A long install path never cuts the setup text: its last sentence is the rule about keys
+  const max = Math.max(MAX_BRIEF, setup ? lines.join("\n").length + 1 : 0)
   if (intents.length) lines.push(`Intent: ${intents.map((i) => i.label).join("; ")}.`)
   if (intents[0]?.loop) lines.push(`Way of working: ${intents[0].loop}.`)
   if (have.has("kriya_plan") && intents.length && request.length <= SMALL && !request.includes("\n")) lines.push("This reads as one small change: do it directly; kriya_plan is for several parts.")
@@ -284,5 +286,5 @@ export function brief(request, skills, toolNames, loaded = [], mode) {
   if (tools.length) lines.push(`Start with: ${tools.map(([name, why]) => `${name} (${why})`).join(", ")}.`)
   if (have.has("kriya_verify") && intents.some((i) => ["fix", "build", "test", "refactor"].includes(i.id))) lines.push("Finish with kriya_verify: only its result says the work passes.")
   const text = lines.join("\n")
-  return text.length > MAX_BRIEF ? `${text.slice(0, MAX_BRIEF - 1)}…` : text
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text
 }

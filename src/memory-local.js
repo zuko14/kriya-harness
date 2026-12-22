@@ -135,16 +135,22 @@ function append(file, event) {
 
 const fileOf = (scope, cwd, home) => (scope === "personal" ? personalFile(home) : memoryFile(cwd, home))
 
-/**
- * Saves one note, unconfirmed. Any `confirmed` the caller passes is ignored: confirmation is the person's.
- * @returns {{ id: string, confirmed: false, untrusted: boolean }}
- */
-export function saveMemory({ cwd, content, session = null, scope = "project", home = kriyaHome(), untrusted: marked = false }) {
+/** A note's text as it is kept, or a MemoryError that says why it can't be */
+function checked(content) {
   const text = String(content ?? "").replace(/\s+/g, " ").trim()
   if (!text) throw new MemoryError("A note can't be empty.")
   if (text.length > CONTENT_CHARS) throw new MemoryError(`A note is at most ${CONTENT_CHARS} characters; save one fact per note.`)
   const why = refusal(text)
   if (why) throw new MemoryError(`Not saved: ${why}. Memory never keeps cards, Aadhaar, one-time codes, passwords, bank details or keys.`)
+  return text
+}
+
+/**
+ * Saves one note, unconfirmed. Any `confirmed` the caller passes is ignored: confirmation is the person's.
+ * @returns {{ id: string, confirmed: false, untrusted: boolean }}
+ */
+export function saveMemory({ cwd, content, session = null, scope = "project", home = kriyaHome(), untrusted: marked = false }) {
+  const text = checked(content)
   if (scope !== "project" && scope !== "personal") throw new MemoryError("scope is project or personal.")
   const file = fileOf(scope, cwd, home)
   const live = fold(readEvents(file))
@@ -180,10 +186,24 @@ export function confirmMemory(cwd, n, { home = kriyaHome(), untrusted: allowUntr
   return entry
 }
 
-/** Confirms every trusted unconfirmed note; untrusted ones are left for one-by-one review */
-export function confirmAll(cwd, home = kriyaHome()) {
+/**
+ * The person's own edit of one note: the same rules as a save, the same place in the list, and its trust and
+ * confirmation as they were. In the log it is a save with the note's id, which every version folds the same way.
+ */
+export function editMemory(cwd, n, content, home = kriyaHome()) {
+  const entry = pick(cwd, n, home)
+  const text = checked(content)
+  const file = fileOf(entry.scope, cwd, home)
+  const at = new Date().toISOString()
+  append(file, { op: "save", id: entry.id, content: text, scope: entry.scope, session: entry.session, untrusted: entry.untrusted, at })
+  if (entry.confirmed) append(file, { op: "confirm", id: entry.id, at })
+  return { ...entry, content: text }
+}
+
+/** Confirms every trusted unconfirmed note, or only those of `ids` (what the page showed); untrusted ones are left for one-by-one review */
+export function confirmAll(cwd, home = kriyaHome(), ids = null) {
   const done = []
-  for (const e of listMemory(cwd, home)) if (!e.confirmed && !e.untrusted) (append(fileOf(e.scope, cwd, home), { op: "confirm", id: e.id, at: new Date().toISOString() }), done.push(e))
+  for (const e of listMemory(cwd, home)) if (!e.confirmed && !e.untrusted && (!ids || ids.includes(e.id))) (append(fileOf(e.scope, cwd, home), { op: "confirm", id: e.id, at: new Date().toISOString() }), done.push(e))
   return done
 }
 
@@ -193,17 +213,24 @@ export function forgetMemory(cwd, n, home = kriyaHome()) {
   return entry
 }
 
-/** The Memory section of the prompt: confirmed notes only, project first, newest first, ≤ 2,000 characters */
-export function memorySection(cwd, home = kriyaHome()) {
-  const lines = []
+/** The confirmed notes a new session reads: project first, newest first, as many as fit 2,000 characters */
+export function promptNotes(cwd, home = kriyaHome()) {
+  const notes = []
   let size = 0
-  for (const e of listMemory(cwd, home).filter((x) => x.confirmed)) {
-    const line = `- ${e.content}`
-    if (size + line.length + 1 > PROMPT_CHARS) break
-    lines.push(line)
-    size += line.length + 1
+  for (const e of listMemory(cwd, home)) {
+    const chars = e.content.length + 3 // "- " and the line break
+    // One that doesn't fit is passed over; a shorter one after it still may
+    if (!e.confirmed || size + chars > PROMPT_CHARS) continue
+    notes.push(e)
+    size += chars
   }
-  return lines.length ? `## Memory\n\nNotes the person confirmed (${lines.length}):\n${lines.join("\n")}` : ""
+  return notes
+}
+
+/** The Memory section of the prompt */
+export function memorySection(cwd, home = kriyaHome()) {
+  const notes = promptNotes(cwd, home)
+  return notes.length ? `## Memory\n\nNotes the person confirmed (${notes.length}):\n${notes.map((e) => `- ${e.content}`).join("\n")}` : ""
 }
 
 /** Confirmed notes and this session's own unconfirmed ones (marked), matching any word of the query */

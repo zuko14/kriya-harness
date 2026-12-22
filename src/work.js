@@ -288,9 +288,15 @@ export function workEffort(agent, env = process.env) {
   return LEVELS.includes(effort) ? effort : undefined
 }
 
+// Swarm v2 (HX8) can order its parts, so the lead no longer has to leave out work that needs another part's result
+const SWARM2_GUIDANCE = WORK_MODES.swarm.guidance
+  .replace(/^1\..*$/m, "1. Read only enough to split the work into 2 to 4 parts. Parts that run at once touch disjoint files; put shared pieces (a type, a schema, a helper) in a first part.")
+  .replace(/^3\..*$/m, "3. A part that needs another's result names it in after and starts from the project as that part left it. A failed part is retried once; what still failed goes to a later kriya_swarm or kriya_plan.")
+
 /** The guidance section for the agent's current mode; "" with none */
 export function workGuidance(agent, env = process.env) {
   const mode = workModesOn(env) ? workOf(agent) : undefined
+  if (mode === "swarm" && env.KRIYA_SWARM2 === "on") return SWARM2_GUIDANCE
   return mode ? (modeOf(mode, env, agent)?.guidance ?? "") : ""
 }
 

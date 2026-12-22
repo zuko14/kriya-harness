@@ -32,17 +32,16 @@ const firstBin = (root, names, platform = process.platform) => {
 const rel = (root, file) => relative(root, canonicalPath(resolve(root, file))).split(sep).join("/")
 
 /** The checkers this project already has, from its own files only; nothing is installed */
-export function detectCheckers(cwd, { path = onPath, platform = process.platform } = {}) {
+export function detectCheckers(cwd, { path = onPath, platform = process.platform, sandboxed = true } = {}) {
   const root = projectRoot(cwd)
   const out = []
   const tsc = firstBin(root, ["node_modules/.bin/tsc"], platform)
   if (tsc && has(root, "tsconfig.json")) {
     // Incremental, with the build info in the OS temp folder (allowed by the folder sandbox; HXR-10).
-    // Not on Linux: bwrap's workspace-write mounts a fresh /tmp per command, so the build info never
-    // survives, and the repository is no place for it. shortcut: also skipped when Linux runs unsandboxed;
-    // pass the session's sandbox mode in if a plain `tsc --noEmit` proves too slow there.
+    // Not in Linux's sandbox: bwrap's workspace-write mounts a fresh /tmp per command, so the build info
+    // never survives, and the repository is no place for it.
     const info = join(tmpdir(), `kriya-tsc-${createHash("sha256").update(root).digest("hex").slice(0, 12)}.tsbuildinfo`)
-    const incremental = platform === "linux" ? "" : ` --incremental --tsBuildInfoFile ${q(info, platform)}`
+    const incremental = platform === "linux" && sandboxed ? "" : ` --incremental --tsBuildInfoFile ${q(info, platform)}`
     out.push({ id: "tsc", label: "TypeScript (tsc --noEmit)", files: /\.[cm]?tsx?$/, scope: "file", command: () => callBin(tsc, `--noEmit${incremental} -p tsconfig.json --pretty false`, platform) })
   }
   const eslint = firstBin(root, ["node_modules/.bin/eslint"], platform)
@@ -106,7 +105,7 @@ export function filterOutput(output, file, scope = "file") {
 
 /**
  * tools/post-execute (diagnostics): the confirmed checkers for the changed file, through `host.run`.
- * @param {{ cwd: (exec: any) => Promise<string>, run: (command: string, exec: any, workdir: string, options: { timeoutMs: number, signal: AbortSignal }) => Promise<{ exitCode?: number, timedOut?: boolean, aborted?: boolean, output: string }>, readOnly: (exec: any) => boolean, note?: (exec: any, kind: "engine" | "skip", fields: any) => void, home?: string, detect?: typeof detectCheckers, now?: () => number }} host
+ * @param {{ cwd: (exec: any) => Promise<string>, run: (command: string, exec: any, workdir: string, options: { timeoutMs: number, signal: AbortSignal }) => Promise<{ exitCode?: number, timedOut?: boolean, aborted?: boolean, output: string }>, readOnly: (exec: any) => boolean, sandboxed?: (exec: any) => boolean, note?: (exec: any, kind: "engine" | "skip", fields: any) => void, home?: string, detect?: typeof detectCheckers, now?: () => number }} host
  */
 export function diagnosticsHook(host) {
   const inFlight = new Map()
@@ -131,7 +130,7 @@ export function diagnosticsHook(host) {
     const root = projectRoot(cwd)
     const file = rel(root, path)
     if (file.startsWith("..")) return decision
-    const matching = detect(cwd).filter((c) => c.files.test(file))
+    const matching = detect(cwd, { sandboxed: host.sandboxed?.(exec) ?? true }).filter((c) => c.files.test(file))
     if (!matching.length) return decision
     const confirmed = confirmedCheckers(cwd, host.home)
     const chosen = matching.filter((c) => confirmed.includes(c.id))

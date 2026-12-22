@@ -23,7 +23,7 @@ const OUTLINE_SYMBOLS = 12
 const GRAPH_FILES = 1500
 
 // Never read, never named: secrets and key material
-const SECRET = /(^|\/)\.env(\.|$)|\.(pem|key|p12|pfx|keystore|jks)$|(^|\/)(id_rsa|id_ed25519)|secret|credential/i
+export const SECRET = /(^|\/)\.env(\.|$)|\.(pem|key|p12|pfx|keystore|jks)$|(^|\/)(id_rsa|id_ed25519)|secret|credential/i
 const STOP = new Set([
   "the",
   "and",

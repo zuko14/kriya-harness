@@ -78,16 +78,17 @@ window.__ModuleLoader__.load({
 .kh-sk-tag { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l3); color: var(--dsw-alias-label-secondary); }
 .kh-sk-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .kh-sk-btn { min-height: 36px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l3); background: var(--dsw-alias-bg-layer-1); color: inherit; font: inherit; cursor: pointer; }
+.kh-sk-back { display: none; }
 .kh-sk-btn:disabled { opacity: 0.5; cursor: default; }
 .kh-sk-btn.primary { background: var(--dsw-alias-button-info-fill, var(--dsw-alias-link)); border-color: transparent; color: var(--dsw-alias-label-primary-foreground, #fff); }
-.kh-sk-btn.danger { color: var(--dsw-alias-state-error-primary); }
+.kh-sk-btn.danger { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 @media (max-width: 767px), (pointer: coarse) { .kh-sk-seg button, .kh-sk-btn { min-height: 44px; min-width: 44px; } }
 .kh-sk-path { font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12px; color: var(--dsw-alias-label-tertiary); word-break: break-all; }
 .kh-sk-pre, .kh-sk-editor { margin: 0; flex: 1; min-height: 320px; box-sizing: border-box; width: 100%; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); color: inherit; font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; overflow: auto; }
 .kh-sk-editor { resize: vertical; }
 .kh-sk-input { width: 100%; box-sizing: border-box; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l3); background: var(--dsw-alias-bg-layer-1); color: inherit; font: inherit; }
 .kh-sk-label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--dsw-alias-label-secondary); }
-.kh-sk-error { color: var(--dsw-alias-state-error-primary); font-size: 13px; }
+.kh-sk-error { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); font-size: 13px; }
 .kh-sk-note { color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 1.5; }
 .kh-sk-problem { color: var(--dsw-alias-state-warn-primary); font-size: 12.5px; padding: 4px 10px; line-height: 1.45; }
 .kh-sk-dup { color: var(--dsw-alias-label-tertiary); font-size: 12.5px; padding: 4px 10px; line-height: 1.45; }
@@ -95,9 +96,14 @@ window.__ModuleLoader__.load({
 .kh-sk-empty { color: var(--dsw-alias-label-tertiary); padding: 24px 10px; line-height: 1.5; }
 @media (max-width: 760px) {
   .kh-sk-head { padding: 20px 16px 12px; }
-  .kh-sk-body { grid-template-columns: 1fr; grid-template-rows: minmax(200px, 40%) 1fr; }
-  .kh-sk-list { border-right: 0; border-bottom: 1px solid var(--dsw-alias-border-l2); }
-  .kh-sk-detail { padding: 16px; }
+  /* One thing at a time: the list, or the skill you opened; the page itself scrolls */
+  .kh-sk { overflow: auto; }
+  .kh-sk-body { flex: 1 0 auto; display: block; }
+  .kh-sk-list { border-right: 0; overflow: visible; }
+  .kh-sk-detail { padding: 12px 16px 24px; overflow: visible; }
+  .kh-sk-body.open .kh-sk-list, .kh-sk-hint, .kh-sk:has(> .kh-sk-body.open) > .kh-sk-head { display: none; }
+  .kh-sk-body:not(.open) .kh-sk-detail { padding-block: 0; }
+  .kh-sk .kh-sk-back { display: inline-flex; align-items: center; align-self: flex-start; }
 }
 `
 
@@ -426,7 +432,7 @@ window.__ModuleLoader__.load({
         detail = h(
           "section",
           { className: "kh-sk-detail" },
-          h("p", { className: "kh-sk-note" }, "Choose a skill to read it. Turn off the skills this project doesn't need: each one on costs tokens on every request, and a skill that's off is out of the agent's list until you turn it on. Skills you own can be edited here; a linked one (from a plugin or a repository) can become your own copy first, so its source stays untouched."),
+          h("p", { className: "kh-sk-note kh-sk-hint" }, "Choose a skill to read it. Turn off the skills this project doesn't need: each one on costs tokens on every request, and a skill that's off is out of the agent's list until you turn it on. Skills you own can be edited here; a linked one (from a plugin or a repository) can become your own copy first, so its source stays untouched."),
           notice && h("div", { className: "kh-sk-note", role: "status" }, notice),
           error && h("div", { className: "kh-sk-error", role: "alert" }, error)
         )
@@ -435,6 +441,7 @@ window.__ModuleLoader__.load({
         detail = h(
           "section",
           { className: "kh-sk-detail", "aria-label": selected },
+          mode !== "edit" && h("button", { type: "button", className: "kh-sk-btn kh-sk-back", onClick: () => { setSelected(null); setFile(null); setError(null); setNotice(null) } }, "← All skills"),
           h("h2", { className: "kh-sk-title kh-sk-name" }, selected),
           info && h("div", { className: "kh-sk-tags" }, ...tags(info).map((t) => h("span", { key: t, className: "kh-sk-tag" }, t)), h("span", { className: "kh-sk-tag" }, info.where)),
           info && h("div", { className: "kh-sk-path" }, info.linked ? `${info.path} → ${info.linkTarget ?? "missing"}` : info.path),
@@ -497,7 +504,7 @@ window.__ModuleLoader__.load({
         )
       }
 
-      return h("div", { className: "kh-sk" }, header, h("div", { className: "kh-sk-body" }, list, detail))
+      return h("div", { className: "kh-sk" }, header, h("div", { className: `kh-sk-body${selected || mode === "new" ? " open" : ""}` }, list, detail))
     }
 
     /* ─────────────────────────────── apply ─────────────────────────────── */

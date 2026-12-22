@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 
@@ -10,7 +10,7 @@ import { MAX_ATTEMPTS } from "./verify.js"
 // Best-of-N (Harness 3.0 HX8, HXD-08; Kriya-Tavi docs/kriya-harness/upgrade_3.0/
 // AGENTS_AND_PARALLELISM.md §4): for one plan step whose first attempts failed, N candidates built
 // apart (each a `kriya run --work quick --auto-check` in its own worktree under
-// ~/.kriya/bon/<session>/<step>/<k>, from the person's tracked state) and **chosen by code**.
+// ~/.kriya/bon/<session>/<step>-<run>/<k>, from the person's tracked state) and **chosen by code**.
 // Candidates count inside MAX_ATTEMPTS = 4: Best-of-N never adds an attempt. Sequential by default,
 // stopping at the first candidate that passes; parallel only when asked. The winner's patch is
 // applied with `git apply --check` first; every worktree is removed in `finally`, crash or not.
@@ -110,7 +110,7 @@ const keyOf = (value) => createHash("sha256").update(String(value)).digest("hex"
 /**
  * Builds up to `n` candidates for one step and applies the winner to `root`.
  * @param {{ root: string, session: string, step: number, prompt: string, n: number, declared?: string[], failures?: string[], run?: typeof runChild, requireVerify?: boolean, home?: string, env?: NodeJS.ProcessEnv, parallel?: boolean, signal?: AbortSignal, gatesOf?: ((output: string, child: any) => number) | null, critic?: ((tied: any[]) => Promise<number | { winner?: number, reason?: string } | null> | number | { winner?: number, reason?: string } | null) | null }} input
- * @returns {Promise<{ skipped?: string, winner?: number, applied?: boolean, criticUsed?: boolean, criticSkip?: string, candidates: any[] }>}
+ * @returns {Promise<{ skipped?: string, stopped?: boolean, winner?: number, applied?: boolean, criticUsed?: boolean, criticSkip?: string, candidates: any[] }>}
  */
 export async function runBestOfN({ root, session, step, prompt, n, declared = [], failures = [], run = runChild, requireVerify = run === runChild, home = kriyaHome(), env = process.env, parallel = false, signal, gatesOf = null, critic = null }) {
   if (n < 2) return { skipped: `only ${n} attempt left inside the limit of ${MAX_ATTEMPTS}`, candidates: [] }
@@ -124,13 +124,15 @@ export async function runBestOfN({ root, session, step, prompt, n, declared = []
   // Worktrees copy tracked files only (HXF-18): a step on untracked files stays with the normal builder
   const onUntracked = declared.filter((f) => untracked.includes(f))
   if (onUntracked.length) return { skipped: `the step touches untracked files (${onUntracked.slice(0, 3).join(", ")}), which candidates' copies wouldn't have`, candidates: [] }
-  const dir = join(home, "bon", keyOf(session), String(step))
+  // A folder of its own per run: the progress records are kept by path, so in a reused one an earlier
+  // run's pass would vouch for a candidate that never ran its check
+  const dir = join(home, "bon", keyOf(session), `${step}-${randomUUID().slice(0, 8)}`)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   claimRunDir(dir)
   const trees = []
   const candidates = []
   try {
-    const build = async (k) => {
+    const tryBuild = async (k) => {
       const tree = join(dir, String(k))
       await addWorktree(root, tree, base)
       trees.push(tree)
@@ -161,11 +163,24 @@ export async function runBestOfN({ root, session, step, prompt, n, declared = []
       candidates.push(c)
       return c
     }
+    const strip = ({ error, ...c }) => ({ ...c, patch: undefined })
+    // One that can't run loses alone: the others' work isn't thrown away with it
+    const build = (k) =>
+      tryBuild(k).catch((error) => {
+        const c = { k, passed: false, gates: 0, changed: [], outside: [], lines: 0, patch: "", why: `couldn't run: ${String(error?.message ?? error).slice(0, 200)}`, error, output: "" }
+        candidates.push(c)
+        return c
+      })
     if (parallel) await Promise.all(Array.from({ length: n }, (_, i) => build(i + 1)))
-    else for (let k = 1; k <= n; k++) if ((await build(k)).passed) break
+    else for (let k = 1; k <= n && !signal?.aborted; k++) if ((await build(k)).passed) break
+    if (signal?.aborted) return { stopped: true, candidates: candidates.sort((a, b) => a.k - b.k).map(strip) }
+    const crashed = candidates.filter((c) => c.error)
+    if (crashed.length === candidates.length) return { skipped: `no candidate could run: ${crashed[0].why.replace("couldn't run: ", "")}`, candidates: [] }
+    if (crashed.length && !candidates.some((c) => c.passed)) throw crashed[0].error
     const { best, criticUsed, criticSkip } = await pickWinner(candidates, critic)
     const meta = { ...(criticUsed && { criticUsed: true }), ...(criticSkip && { criticSkip }) }
-    const strip = (c) => ({ ...c, patch: undefined })
+    // The critic takes a while: a stop during it counts too
+    if (signal?.aborted) return { ...meta, stopped: true, candidates: candidates.sort((a, b) => a.k - b.k).map(strip) }
     if (!best?.passed) return { ...meta, candidates: candidates.sort((a, b) => a.k - b.k).map(strip) }
     try {
       await applyPatch(root, join(dir, `winner-${best.k}.patch`), best.patch)
@@ -182,6 +197,7 @@ export async function runBestOfN({ root, session, step, prompt, n, declared = []
 /** The ledger line for the step: what was kept and why the others lost (UX §5) */
 export function bestOfNReport(result) {
   if (result.skipped) return `Best-of-N skipped: ${result.skipped}.`
+  if (result.stopped) return "Best-of-N was stopped; nothing was changed."
   const lines = result.candidates.map((c) => `Candidate ${c.k}: ${c.why}; ${c.gates ? `${c.gates} gate(s) passed, ` : ""}${c.changed.length} file(s), ${c.lines} line(s)${c.outside.length ? `, ${c.outside.length} outside the step's files` : ""}.`)
   const tie = result.criticUsed ? "; critic broke an exact tie" : result.criticSkip ? `; tie broken by order (${result.criticSkip})` : ""
   const head = result.applied ? `Best-of-N kept candidate ${result.winner} (passed the check, ${result.candidates.find((c) => c.k === result.winner).lines} lines${tie}); the harness now checks it in the project.` : result.winner ? `Best-of-N: candidate ${result.winner} passed but didn't apply; nothing was changed.` : `Best-of-N: no candidate passed; nothing was changed.`

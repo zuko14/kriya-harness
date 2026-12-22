@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process"
 import { accessSync, constants, mkdirSync } from "node:fs"
 
-import { HARNESS3_SWITCHES, HARNESS31_SWITCHES, SWITCHES } from "./modes.js"
+import { HARNESS3_SWITCHES, HARNESS31_SWITCHES, HARNESS32_SWITCHES, HARNESS33_SWITCHES, SWITCHES } from "./modes.js"
 import { browserTarget } from "./browser.js"
 import { kriyaHome } from "./paths.js"
 import { runsDir } from "./runrecord.js"
+import { offlineProblem } from "./shell-offline.js"
 
 // The Harness 3.0 feature self-check (HX2; Kriya-Tavi
 // docs/kriya-harness/upgrade_3.0/CHANGE_IMPACT_AND_SAFETY.md §5 "Silent-failure
@@ -68,6 +69,14 @@ const CHECKS = {
   // HXR-80: a Web UI surface and a command, no other needs
   "sidebar-more": () => undefined,
   "clear-command": () => undefined,
+  // Session 1A
+  decisions: ({ env }) => needs(env, ["KRIYA_LOOP", "loop"], ["KRIYA_CONTEXT_ENGINE", "context-engine"]),
+  "auto-safety": () => undefined,
+  "blind-review": ({ env }) => needs(env, ["KRIYA_LOOP", "loop"]),
+  "shell-offline": () => offlineProblem(),
+  // Session 1B
+  toolchain: () => undefined,
+  "long-jobs": () => undefined,
   "github-write": ({ env }) => needs(env, ["KRIYA_REPO_TOOLS", "repo-tools"]) ?? (hasGh() ? undefined : "needs the GitHub CLI (gh) on this computer"),
 }
 
@@ -103,5 +112,8 @@ export function doctorFeatures({ say = (line) => process.stdout.write(`${line}\n
   const next = featureMatrix({ ...options, list: HARNESS31_SWITCHES })
   say("Kriya Harness 3.1 features (off in signed-in mode; on in Standalone):")
   for (const row of next) say(`  ${row.state.padEnd(11)} ${row.switch.padEnd(16)} ${row.reason}`)
-  return [...rows, ...next].every((row) => row.state !== "unavailable")
+  const last = featureMatrix({ ...options, list: [...HARNESS32_SWITCHES, ...HARNESS33_SWITCHES] })
+  say("Newer features (off in signed-in mode; in Standalone all but auto-safety and shell-offline are on):")
+  for (const row of last) say(`  ${row.state.padEnd(11)} ${row.switch.padEnd(16)} ${row.reason}`)
+  return [...rows, ...next, ...last].every((row) => row.state !== "unavailable")
 }

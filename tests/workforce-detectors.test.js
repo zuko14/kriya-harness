@@ -5,6 +5,11 @@ import { test } from "node:test"
 
 import { DETECTORS, findSecrets } from "../src/gates/detectors.js"
 import { BUILT, REQUIRED } from "../src/gates/index.js"
+import { DATA_ML_3D } from "./fixtures/detectors/data-ml-3d.js"
+import { OPS_DB_BACKEND } from "./fixtures/detectors/ops-db-backend.js"
+import { PIPE_TO_SHELL } from "./fixtures/detectors/pipe-to-shell.js"
+import { SECRETS_INFRA } from "./fixtures/detectors/secrets-infra.js"
+import { SYSTEMS_MOBILE_UI_QA } from "./fixtures/detectors/systems-mobile-ui-qa.js"
 import { ROOT } from "./helpers.js"
 
 // Harness 2.0 W3: every detector id Kriya's contract names exists here, and
@@ -16,7 +21,8 @@ const contract = JSON.parse(readFileSync(join(ROOT, "contract", "contract.json")
 test("WT-GATE-00: the catalogue matches Kriya's ids; required gates are code and frozen; built gates are real ids", () => {
   assert.deepEqual(Object.keys(DETECTORS).sort(), [...contract.detectors].sort())
   // W4: G-UI for frontend, G-STACK for database (each only once the person set up its app or database)
-  assert.deepEqual(REQUIRED, { frontend: ["G-UI"], database: ["G-STACK"], security: ["G-TENANT"] })
+  // Session 1B: one per role whose gate answers yes or no once it is set up; ml, qa, backend, fullstack and designer stay notes
+  assert.deepEqual(REQUIRED, { frontend: ["G-UI"], database: ["G-STACK"], security: ["G-TENANT"], data: ["G-DATA"], systems: ["G-SAN"], cloud: ["G-IAC"], devops: ["G-IAC"], game: ["G-SIM-HEADLESS"], mobile: ["G-SIM"], sdet: ["G-FLAKE"], graphics: ["G-3D"] })
   assert.ok(Object.isFrozen(REQUIRED) && Object.values(REQUIRED).every(Object.isFrozen))
   for (const g of BUILT) assert.ok(contract.gates.includes(g), g)
 })
@@ -83,6 +89,8 @@ const CASES = [
   ["GX-NO-DISPOSE", file("src/Mesh.jsx", "const g = new THREE.BoxGeometry(1, 1, 1)"), file("src/Mesh.jsx", "const g = new THREE.BoxGeometry(1, 1, 1)\nreturn () => g.dispose()")],
   ["GX-DPR", file("src/scene.js", "renderer.setPixelRatio(window.devicePixelRatio)"), file("src/scene.js", "renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5))")],
   ["FE-ASSET-LICENCE", file("public/models/chair.glb", ""), file("public/models/chair.glb", "", { licensed: true })],
+  // Session 1B: the first pair of each; tests/hx-1b-detectors.test.js runs them all
+  ...[...DATA_ML_3D, ...SYSTEMS_MOBILE_UI_QA, ...OPS_DB_BACKEND, ...SECRETS_INFRA.filter(([id]) => !["BE-LOG-SECRET", "CL-IAM-STAR", "CL-PUBLIC"].includes(id)), ...PIPE_TO_SHELL].map(([id, bad, good]) => [id, bad[0], good[0]]),
 ]
 
 test("WT-DET-01: every detector has a case, fires on its defect and stays quiet on the fix", () => {

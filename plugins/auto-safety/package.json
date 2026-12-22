@@ -1,0 +1,13 @@
+{
+  "name": "@kriya-ai/harness-auto-safety",
+  "description": "Auto's safety check for Kriya Harness: a risky call is judged on the person's words and the raw call alone",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "license": "UNLICENSED"
+}

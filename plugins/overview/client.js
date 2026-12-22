@@ -30,11 +30,11 @@ window.__ModuleLoader__.load({
 .kh-ov-bar { height: 6px; border-radius: 3px; background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-border-l2)); overflow: hidden; margin-top: 6px; }
 .kh-ov-bar > span { display: block; height: 100%; background: var(--dsw-alias-link); }
 .kh-ov-bar.warn > span { background: var(--dsw-alias-state-warn-label); }
-.kh-ov-plus { color: var(--dsw-alias-state-success-primary); }
-.kh-ov-minus { color: var(--dsw-alias-state-error-primary); }
+.kh-ov-plus { color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 72%, var(--dsw-alias-label-primary)); }
+.kh-ov-minus { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 .kh-ov-pill { flex: none; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--dsw-alias-bg-layer-1, transparent); border: 1px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-secondary); }
 .kh-ov-pill.running { color: var(--dsw-alias-link); border-color: currentColor; }
-.kh-ov-pill.failed, .kh-ov-pill.killed { color: var(--dsw-alias-state-error-primary); border-color: currentColor; }
+.kh-ov-pill.failed, .kh-ov-pill.killed { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); border-color: currentColor; }
 .kh-ov-btn { min-width: 44px; min-height: 44px; margin: -12px -10px -12px 0; border: 0; border-radius: 10px; background: transparent; color: inherit; cursor: pointer; display: grid; place-items: center; }
 .kh-ov-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .kh-ov-btn:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: -2px; }
@@ -46,8 +46,8 @@ window.__ModuleLoader__.load({
 .kh-ov-switch:disabled { opacity: .5; cursor: default; }
 .kh-ov-switch:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
 .kh-ov-note2 { font-size: 12px; line-height: 1.45; color: var(--dsw-alias-label-tertiary); padding-bottom: 4px; }
-.kh-ov-err { color: var(--dsw-alias-state-error-primary); }
-.kh-ov-error { padding: 12px 14px; color: var(--dsw-alias-state-error-primary); }
+.kh-ov-err { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
+.kh-ov-error { padding: 12px 14px; color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 .kh-ov-note { padding: 14px; color: var(--dsw-alias-label-tertiary); line-height: 1.5; }
 `
 
@@ -90,6 +90,7 @@ window.__ModuleLoader__.load({
     function Remote({ sessionId }) {
       const [state, setState] = useState(null)
       const [error, setError] = useState(null)
+      const [failed, setFailed] = useState("") // why the last change didn't take; polling never clears it
       const [busy, setBusy] = useState(false)
       const call = useCallback(async (body) => {
         const query = new URLSearchParams({ session: sessionId })
@@ -102,12 +103,13 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         const read = () => call().catch((e) => setError(e.message))
         read()
-        const timer = setInterval(read, REFRESH_MS)
+        const timer = setInterval(() => document.hidden || read(), REFRESH_MS)
         return () => clearInterval(timer)
       }, [call])
       const change = async (body) => {
         setBusy(true)
-        await call(body).catch((e) => setError(e.message))
+        setFailed("")
+        await call(body).catch((e) => setFailed(e.message))
         setBusy(false)
       }
       if (!state) return null
@@ -125,7 +127,7 @@ window.__ModuleLoader__.load({
       return Section("Remote Control", [
         h("div", { key: "t", className: "kh-ov-row" }, h("span", { className: "kh-ov-val" }, "Remote Control"), h(Toggle, { label: "Remote Control", checked: state.on, disabled: busy || !state.signedIn, onChange: (on) => change({ on }) })),
         h("div", { key: "n", className: `kh-ov-note2${state.unavailable ? " kh-ov-err" : ""}` }, line),
-        error && h("div", { key: "e", className: "kh-ov-note2 kh-ov-err", role: "alert" }, error),
+        (failed || error) && h("div", { key: "x", className: "kh-ov-note2 kh-ov-err", role: "alert" }, failed || error),
         state.on && h("div", { key: "s", className: "kh-ov-row" }, h("span", { className: "kh-ov-val" }, "Allow serving"), h(Toggle, { label: "Allow serving from Kriya", checked: state.serve, disabled: busy, onChange: (serve) => change({ serve }) })),
         state.on && typeof state.edit === "boolean" && h("div", { key: "e", className: "kh-ov-row" }, h("span", { className: "kh-ov-val" }, "Allow editing"), h(Toggle, { label: "Allow editing from Kriya", checked: state.edit, disabled: busy, onChange: (edit) => change({ edit }) })),
         state.on && h("div", { key: "f", className: "kh-ov-row" }, h("span", { className: "kh-ov-val" }, "Allow Full access"), h(Toggle, { label: "Allow Full access from Kriya", checked: state.fullAccess, disabled: busy, onChange: (fullAccess) => change({ fullAccess }) })),
@@ -233,7 +235,7 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!visible) return
         load()
-        const timer = setInterval(load, REFRESH_MS)
+        const timer = setInterval(() => document.hidden || load(), REFRESH_MS)
         return () => clearInterval(timer)
       }, [visible, load])
 
@@ -246,14 +248,17 @@ window.__ModuleLoader__.load({
         { className: "kh-ov" },
         error && h("div", { className: "kh-ov-error", role: "alert" }, error),
         h(Environment, { key: "e", env: data.environment, action: refresh }),
-        tracks() && h(tracks().Project, { key: "p", sessionId }),
-        h(Remote, { key: "r", sessionId }),
         h(Context, { key: "c", data }),
         h(Changes, { key: "ch", changes: data.changes }),
         h(Jobs, { key: "j", jobs: data.jobs }),
+        h(Remote, { key: "r", sessionId }),
+        tracks() && h(tracks().Project, { key: "p", sessionId }),
         h(Connectors, { key: "co", connectors: data.connectors })
       )
     }
+
+    // Another session is another page: nothing of the last one's stays, and a late answer for it lands nowhere
+    const perSession = (Body) => (props) => h(Body, { ...props, key: props.sessionId ?? "" })
 
     const definition = {
       id: PLUGIN,
@@ -269,7 +274,7 @@ window.__ModuleLoader__.load({
       if (typeof document !== "undefined") ctx.effect(installStyles, "kriya-overview: styles")
       ctx.effect(() => ctx.sidebarRightTabs.register(definition), "kriya-overview: type")
       ctx.effect(
-        () => ctx.slots.inject("sidebar.right.pane.tab", () => ctx.slots.register({ name: "sidebar.right.pane.tab", key: PLUGIN }, OverviewBody)),
+        () => ctx.slots.inject("sidebar.right.pane.tab", () => ctx.slots.register({ name: "sidebar.right.pane.tab", key: PLUGIN }, perSession(OverviewBody))),
         "kriya-overview: body"
       )
     }

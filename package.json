@@ -35,6 +35,7 @@
   },
   "scripts": {
     "test": "node --test \"tests/*.test.js\"",
+    "test:fast": "node scripts/test-fast.js",
     "test:media": "node --test --test-concurrency=1 --test-timeout=280000 \"tests/edit/media/*.test.js\"",
     "bench:m": "node tests/edit/bench-m/run.js",
     "build:studio": "node studio/build.js",

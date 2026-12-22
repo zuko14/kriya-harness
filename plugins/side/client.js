@@ -15,31 +15,41 @@ window.__ModuleLoader__.load({
     const KIND = "kriya-side"
     const API = "api/kriya.side"
     const REFRESH_MS = 3000
+    const WAITING_MS = 1000
+    // The longest a side answer can take (src/side.js ZERO_MS, and a little): an older question got none
+    const ANSWER_MS = 130_000
+    const START_MS = 15_000
     const SEEN = (id) => `kriya.side.seen.${id}`
 
     const CSS = `
 .kh-sd { height: 100%; display: flex; flex-direction: column; color: var(--dsw-alias-label-primary); font-size: 13px; }
-.kh-sd-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--dsw-alias-border-l2); }
-.kh-sd-top .kh-sd-dim { flex: 1; min-width: 140px; }
+.kh-sd-top { flex: none; display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-bottom: 1px solid var(--dsw-alias-border-l2); }
+.kh-sd-top .kh-sd-row { justify-content: space-between; gap: 2px 8px; }
+.kh-sd-model { flex: 1 1 200px; min-width: 0; display: flex; align-items: center; gap: 8px; color: var(--dsw-alias-label-secondary); }
 .kh-sd-list { flex: 1; overflow: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; }
 .kh-sd-q { align-self: flex-end; max-width: 88%; padding: 8px 10px; border-radius: 10px; background: var(--dsw-alias-interactive-bg-hover); white-space: pre-wrap; overflow-wrap: anywhere; }
 .kh-sd-a { max-width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
-.kh-sd-a.err { color: var(--dsw-alias-state-error-primary); }
-.kh-sd-r { font-size: 12px; color: var(--dsw-alias-label-tertiary); white-space: pre-wrap; border-left: 2px solid var(--dsw-alias-border-l2); padding-left: 8px; }
-.kh-sd-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--dsw-alias-label-tertiary); }
-.kh-sd-dim { color: var(--dsw-alias-label-tertiary); font-size: 12px; }
+.kh-sd-a.err { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
+.kh-sd-r { font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.kh-sd-r > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; border-radius: 8px; }
+.kh-sd-r > summary:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 1px; }
+.kh-sd-r > div { white-space: pre-wrap; overflow-wrap: anywhere; border-left: 2px solid var(--dsw-alias-border-l2); padding-left: 8px; }
+.kh-sd-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.kh-sd-dim { color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .kh-sd-btn { min-height: 44px; min-width: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
 .kh-sd-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .kh-sd-btn:focus-visible, .kh-sd-in:focus-visible, .kh-sd-sel:focus-visible, .kh-sd-tog input:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 1px; }
 .kh-sd-btn.primary { color: var(--dsw-alias-link); border-color: currentColor; }
+.kh-sd-btn.quiet { border-color: transparent; color: var(--dsw-alias-label-secondary); padding: 0 8px; }
+.kh-sd-btn:disabled { opacity: .5; cursor: default; }
 .kh-sd-form { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px 12px; border-top: 1px solid var(--dsw-alias-border-l2); }
 .kh-sd-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.kh-sd-in { flex: 1; min-width: 0; min-height: 44px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; font: inherit; resize: vertical; }
+.kh-sd-in { box-sizing: border-box; width: 100%; min-height: 60px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; font: inherit; resize: vertical; }
 .kh-sd-tog { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; font-size: 12px; color: var(--dsw-alias-label-secondary); cursor: pointer; }
 .kh-sd-tog input { width: 18px; height: 18px; }
 .kh-sd-sel { min-height: 44px; min-width: 0; max-width: 100%; flex: 1 1 auto; text-overflow: ellipsis; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; font: inherit; font-size: 12px; padding: 0 8px; }
-.kh-sd-empty { padding: 16px 4px; color: var(--dsw-alias-label-tertiary); line-height: 1.5; }
-.kh-sd-err { color: var(--dsw-alias-state-error-primary); font-size: 12px; }
+.kh-sd-empty { padding: 16px 4px; color: var(--dsw-alias-label-secondary); line-height: 1.5; }
+.kh-sd-err { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); font-size: 12px; line-height: 1.45; }
 .kh-sd-ov { position: relative; display: inline-flex; }
 .kh-sd-card { box-sizing: border-box; position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 49; width: min(420px, calc(100vw - 24px)); max-height: min(45vh, 420px); overflow: auto; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-l1, var(--dsw-alias-bg-primary, Canvas)); color: var(--dsw-alias-label-primary); box-shadow: 0 8px 28px rgba(0,0,0,.18); font-size: 13px; }
 .kh-sd-card h3 { display: flex; align-items: center; justify-content: space-between; margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
@@ -65,8 +75,8 @@ window.__ModuleLoader__.load({
       return value
     }
 
-    /** One side thread's state, polled while visible */
-    function useThread(sessionId, visible = true) {
+    /** One side thread's state, polled while it can be seen, faster while an answer is on its way */
+    function useThread(sessionId, visible = true, waiting = false) {
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
       const load = useCallback(async (body) => {
@@ -81,10 +91,10 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!visible) return
         load()
-        const timer = setInterval(() => load(), REFRESH_MS)
+        const timer = setInterval(() => document.hidden || load(), waiting ? WAITING_MS : REFRESH_MS)
         return () => clearInterval(timer)
-      }, [visible, load])
-      return { data, error, load, setError }
+      }, [visible, waiting, load])
+      return { data, error, load }
     }
 
     const fmt = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n ?? 0))
@@ -114,78 +124,124 @@ window.__ModuleLoader__.load({
     function SideBody({ useTabInfo, sessionId }) {
       const host = HOST
       const { tab } = useTabInfo()
-      const { data, error, load, setError } = useThread(sessionId, tab?.visible !== false)
+      const [asking, setAsking] = useState("") // sent, and not in the thread yet
+      const [waiting, setWaiting] = useState(false)
+      const { data, error, load } = useThread(sessionId, tab?.visible !== false, waiting)
+      const [failed, setFailed] = useState("") // what the last action said; polling never clears it
       const [text, setText] = useState("")
       const [read, setRead] = useState(false)
-      const [busy, setBusy] = useState(false)
-      const [sent, setSent] = useState(null)
+      const [sent, setSent] = useState({})
+      const list = useRef(null)
+      const entries = data?.entries ?? []
+      const last = entries.at(-1)
+      const pending = asking && !entries.some((e) => e.kind === "question" && e.t > asking.t) ? asking.text : ""
+      const unanswered = last?.kind === "question"
+      const answering = Boolean(pending) || (unanswered && Date.now() - Date.parse(last.t) < ANSWER_MS)
+      useEffect(() => setWaiting(answering), [answering])
+      // In the thread now: the thread's own copy is shown. Never there: said, not waited for
+      useEffect(() => {
+        if (!asking) return
+        if (!pending) return setAsking("")
+        const timer = setTimeout(() => (setAsking(""), setText((now) => now || pending), setFailed("The question didn't start. Try it again.")), START_MS)
+        return () => clearTimeout(timer)
+      }, [asking, pending])
+      // The newest line in view, as in the main chat
+      useEffect(() => {
+        if (list.current) list.current.scrollTop = list.current.scrollHeight
+      }, [entries.length, pending])
       if (!sessionId) return h("div", { className: "kh-sd-empty" }, "Open a session to ask on the side.")
-      if (!data) return h("div", { className: "kh-sd-empty" }, error ?? "Loading…")
+      if (!data) return h("div", { className: "kh-sd-empty", role: error ? "alert" : undefined }, error ?? "Loading…")
+      const act = async (body) => {
+        setFailed("")
+        await load(body)
+      }
       const ask = async (e) => {
         e.preventDefault()
-        if (!text.trim() || busy) return
-        setBusy(true)
-        const failure = await host.ask(sessionId, text.trim(), read)
-        setBusy(false)
-        if (failure) setError(failure)
-        else setText("")
+        const question = text.trim()
+        if (!question || answering) return
+        setFailed("")
+        setText("")
+        // Shown at once; the newest entry's own time tells the thread's copy from an earlier same question
+        setAsking({ text: question, t: last?.t ?? "" })
+        const failure = await host.ask(sessionId, question, read)
+        if (failure) {
+          setAsking("")
+          setText((now) => now || question)
+          setFailed(failure)
+        }
         load()
       }
       const send = async (entry) => {
+        setFailed("")
         const failure = await host.send(sessionId, entry.text, data.send)
-        if (failure) setError(failure)
-        else setSent(entry.t)
+        if (failure) setFailed(failure)
+        else setSent((s) => ({ ...s, [entry.t]: true }))
       }
-      const waiting = data.entries.at(-1)?.kind === "question"
       return h(
         "div",
         { className: "kh-sd" },
         h(
           "div",
           { className: "kh-sd-top" },
-          h("span", { className: "kh-sd-dim" }, `${data.turns} of 20 turns · ${fmt(data.tokens)} tokens${data.refreshed ? ` · refreshed ${when(data.refreshed)}` : ""}`),
-          h("button", { type: "button", className: "kh-sd-btn", onClick: () => load({ action: "refresh" }) }, "Refresh from main"),
-          h("button", { type: "button", className: "kh-sd-btn", onClick: () => load({ action: "new" }) }, "New thread"),
+          h(
+            "div",
+            { className: "kh-sd-row" },
+            data.models?.length > 0
+              ? h(
+                  "label",
+                  { className: "kh-sd-model" },
+                  "Model",
+                  h(
+                    "select",
+                    { className: "kh-sd-sel", "aria-label": "Side model", value: data.settings?.model ?? "", onChange: (e) => act({ action: "model", model: e.target.value || null }) },
+                    h("option", { value: "" }, "Same as this session"),
+                    // The main picker's models and names (the route sends { id, name })
+                    ...data.models.map((m) => h("option", { key: m.id, value: m.id }, m.name)),
+                  ),
+                )
+              : null,
+            entries.length ? h("button", { type: "button", className: "kh-sd-btn quiet", onClick: () => act({ action: "new" }) }, "New thread") : null,
+          ),
+          h(
+            "div",
+            { className: "kh-sd-row" },
+            h("span", { className: "kh-sd-dim" }, entries.length ? `${data.turns} of 20 questions · ${fmt(data.tokens)} tokens` : "The main chat doesn't see this."),
+            entries.length ? h("button", { type: "button", className: "kh-sd-btn quiet", title: "Tell the side thread what has happened in the main chat since", onClick: () => act({ action: "refresh" }) }, "Catch up with main") : null,
+          ),
         ),
         h(
           "div",
-          { className: "kh-sd-list", "aria-live": "polite" },
-          data.entries.length === 0 && h("div", { className: "kh-sd-empty" }, "Ask anything about this session without interrupting it."),
-          ...data.entries.map((e, i) =>
+          { className: "kh-sd-list", ref: list, "aria-live": "polite", tabIndex: 0, role: "group", "aria-label": "Side thread" },
+          entries.length === 0 && !pending && h("div", { className: "kh-sd-empty" }, "Ask anything about this session. The agent keeps working, and you choose which answers to send to it."),
+          ...entries.map((e, i) =>
             e.kind === "question"
-              ? h("div", { key: i, className: "kh-sd-q" }, e.text)
+              ? h("div", { key: i, className: "kh-sd-q", dir: "auto" }, e.text)
               : e.kind === "refresh"
-                ? h("div", { key: i, className: "kh-sd-r" }, e.text)
+                ? h("details", { key: i, className: "kh-sd-r" }, h("summary", null, `Caught up with main${e.t ? ` at ${when(e.t)}` : ""}`), h("div", null, e.text))
                 : h(
                     "div",
-                    { key: i, className: `kh-sd-a${e.kind === "error" ? " err" : ""}` },
+                    { key: i, className: `kh-sd-a${e.kind === "error" ? " err" : ""}`, dir: "auto" },
                     e.text,
                     e.kind === "answer" &&
-                      h("div", { className: "kh-sd-meta" }, h("span", null, `${fmt(e.tokens)} tokens`), sent === e.t ? h("span", null, "Sent to main") : h("button", { type: "button", className: "kh-sd-btn primary", onClick: () => send(e) }, data.send === "steer" ? "Steer main with this" : "Send to main")),
+                      h("div", { className: "kh-sd-meta" }, h("span", null, `${fmt(e.tokens)} tokens`), sent[e.t] ? h("span", { role: "status" }, "Sent to main") : h("button", { type: "button", className: "kh-sd-btn primary", onClick: () => send(e) }, data.send === "steer" ? "Steer main with this" : "Send to main")),
                   ),
           ),
-          waiting && h("div", { className: "kh-sd-dim" }, "Answering on the side…"),
+          pending && h("div", { className: "kh-sd-q", dir: "auto" }, pending),
+          answering ? h("div", { className: "kh-sd-dim" }, "Answering on the side…") : unanswered ? h("div", { className: "kh-sd-dim" }, "No answer came. Ask it again.") : null,
         ),
         h(
           "form",
           { className: "kh-sd-form", onSubmit: ask },
-          error && h("div", { className: "kh-sd-err", role: "alert" }, error),
+          (failed || error) && h("div", { className: "kh-sd-err", role: "alert" }, failed || error),
           data.full
-            ? h("button", { type: "button", className: "kh-sd-btn primary", onClick: () => load({ action: "new" }) }, "Start a new side thread")
-            : h("div", { className: "kh-sd-row" }, h("textarea", { className: "kh-sd-in", rows: 1, value: text, placeholder: "Ask on the side…", "aria-label": "Side question", onChange: (e) => setText(e.target.value), onKeyDown: (e) => e.key === "Enter" && !e.shiftKey && ask(e) }), h("button", { type: "submit", className: "kh-sd-btn primary", disabled: busy }, "Ask")),
-          h(
-            "div",
-            { className: "kh-sd-row" },
-            h("label", { className: "kh-sd-tog" }, h("input", { type: "checkbox", checked: read, onChange: (e) => setRead(e.target.checked) }), "Let it read files"),
-            data.models?.length > 0 &&
-              h(
-                "select",
-                { className: "kh-sd-sel", "aria-label": "Side model", value: data.settings?.model ?? "", onChange: (e) => load({ action: "model", model: e.target.value || null }) },
-                h("option", { value: "" }, "Side model: the session's"),
-                // The main picker's models and names (the route sends { id, name })
-                ...data.models.map((m) => h("option", { key: m.id, value: m.id }, `Side model: ${m.name}`)),
+            ? h("button", { type: "button", className: "kh-sd-btn primary", onClick: () => act({ action: "new" }) }, "Start a new side thread")
+            : h(
+                React.Fragment,
+                null,
+                // isComposing: Enter that only accepts an input method's word (Hindi, Telugu, Japanese) never sends
+                h("textarea", { className: "kh-sd-in", rows: 2, value: text, placeholder: "Ask on the side…", "aria-label": "Side question", dir: "auto", onChange: (e) => setText(e.target.value), onKeyDown: (e) => e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && ask(e) }),
+                h("div", { className: "kh-sd-row", style: { justifyContent: "space-between" } }, h("label", { className: "kh-sd-tog" }, h("input", { type: "checkbox", checked: read, onChange: (e) => setRead(e.target.checked) }), "Let it read files"), h("button", { type: "submit", className: "kh-sd-btn primary", disabled: answering || !text.trim() }, "Ask")),
               ),
-          ),
         ),
       )
     }
@@ -252,6 +308,9 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // Another session is another page: nothing of the last one's stays, and a late answer for it lands nowhere
+    const perSession = (Body) => (props) => h(Body, { ...props, key: props.sessionId ?? "" })
+
     const definition = {
       id: PLUGIN,
       kind: KIND,
@@ -269,8 +328,8 @@ window.__ModuleLoader__.load({
       HOST = makeHost(ctx)
       if (typeof document !== "undefined") ctx.effect(installStyles, "kriya-side: styles")
       ctx.effect(() => ctx.sidebarRightTabs.register(definition), "kriya-side: type")
-      ctx.effect(() => ctx.slots.inject("sidebar.right.pane.tab", () => ctx.slots.register({ name: "sidebar.right.pane.tab", key: PLUGIN }, SideBody)), "kriya-side: body")
-      ctx.slots.inject("conversation.input.left", () => ctx.slots.register({ name: "conversation.input.left", id: "kriya.side-answer", order: 25, inject: (sessionId) => ({ sessionId }) }, SideOverlay))
+      ctx.effect(() => ctx.slots.inject("sidebar.right.pane.tab", () => ctx.slots.register({ name: "sidebar.right.pane.tab", key: PLUGIN }, perSession(SideBody))), "kriya-side: body")
+      ctx.slots.inject("conversation.input.left", () => ctx.slots.register({ name: "conversation.input.left", id: "kriya.side-answer", order: 25, inject: (sessionId) => ({ sessionId }) }, perSession(SideOverlay)))
     }
 
     return { apply, inject, SideBody, SideOverlay, definition, API }

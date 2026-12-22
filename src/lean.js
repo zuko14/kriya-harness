@@ -19,6 +19,8 @@ export const LEAN_TOOLS = Object.freeze([
   "render_widget",
   "web_browse_open", "web_browse_read", "web_browse_screenshot", "web_browse_click", "web_browse_type", "web_browse_submit",
   "gh_pr_write",
+  // The way to the person's own MCP servers once tool search defers them
+  "tool_search",
 ])
 
 // A lean agent's read page; the full page (src/recon.js MAX_READ_LINES) is 400 lines
@@ -75,13 +77,18 @@ export const HEAVY_FAMILIES = Object.freeze([
   [/^gh_pr_write$/, /\b(github|gh|prs?|pull requests?|review\w*|branch\w*|push\w*|merg\w*)\b/i],
 ])
 
+// Three letters or more of a script other than Latin: the families' words are English, so they can't judge it
+const OTHER_SCRIPT = /(?:[^\p{sc=Latin}\P{L}][^\p{L}]*){3}/u
+
 /** The tools a lead whose latest message is `text` doesn't need: heavy families its words don't call for */
-export const smartDeny = (names, text) =>
-  names.filter((name) =>
-    HEAVY_FAMILIES.some(
-      ([tool, words]) => tool.test(name) && !words.test(String(text ?? "")),
-    ),
-  )
+export const smartDeny = (names, text, { tuned = process.env.KRIYA_MODES3 === "on" } = {}) =>
+  tuned && OTHER_SCRIPT.test(String(text ?? ""))
+    ? []
+    : names.filter((name) =>
+        HEAVY_FAMILIES.some(
+          ([tool, words]) => tool.test(name) && !words.test(String(text ?? "")),
+        ),
+      )
 
 // Cascade's lead (src/orchestra.js) designs and delegates: it reads, plans and runs steps; builders
 // write. Nothing that changes a file or runs a command, so its turns stay short and cheap
@@ -108,6 +115,7 @@ export const CASCADE_LEAD_TOOLS = Object.freeze([
   "repo_diff",
   "job_output",
   "job_list",
+  "tool_search",
 ])
 
 /** What a Cascade lead doesn't get: everything outside its planning set (the person's MCP servers stay, minus heavy ones) */

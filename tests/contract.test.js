@@ -13,7 +13,7 @@ import { contract, route, violations } from "./helpers.js"
 
 let fake
 before(async () => {
-  fake = await startFakeKriya({ approveAfter: 0 })
+  fake = await startFakeKriya({ approveAfter: 0, interval: 5 })
 })
 after(() => fake.close())
 

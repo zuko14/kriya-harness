@@ -25,7 +25,7 @@ export function detectRunner(command, output) {
   if (/\bpytest\b|python\d?\s+-m\s+pytest/.test(c) || /^=+ .*(?:failed|passed).* in [\d.]+s/m.test(o)) return "pytest"
   if (/\bvitest\b/.test(c) || /^\s*Test Files\s+\d/m.test(o)) return "vitest"
   if (/\bjest\b/.test(c) || /^Tests:\s+\d/m.test(o)) return "jest"
-  if (/\bnode\s+(?:\S+\s+)*--test\b/.test(c) || /^ℹ fail \d+/m.test(o)) return "node"
+  if (/\bnode\s+(?:\S+\s+)*--test\b/.test(c) || /^ℹ fail \d+|^TAP version 1[34]/m.test(o)) return "node"
   return undefined
 }
 
@@ -62,7 +62,19 @@ export function parseFailures(runner, output) {
       const m = /^\s*✖ (.+?)(?: \([\d.]+m?s\))?$/.exec(l)
       if (i > from && m && !/failing tests:/.test(l)) add(m[1], block(i, (x) => /^\s*✖ /.test(x)))
     })
-    counts = { failed: num(/^ℹ fail (\d+)/m, text), passed: num(/^ℹ pass (\d+)/m, text) }
+    // TAP, what Node 20 and 22 print when their output isn't a terminal
+    if (/^TAP version/m.test(text))
+      lines.forEach((l, i) => {
+        const m = /^(\s*)not ok \d+ - (.+)$/.exec(l)
+        if (!m || / # (?:TODO|SKIP)\b/i.test(l)) return
+        const body = block(i, (x) => x.startsWith(`${m[1]}  ...`))
+        // A parent fails only because a subtest did, and that one is listed itself
+        if (body.some((x) => /failureType: 'subtestsFailed'/.test(x))) return
+        const at = body.findIndex((x) => /^\s*error: /.test(x))
+        const said = at < 0 ? undefined : /error: [|>]-?\s*$/.test(body[at]) ? body.slice(at + 1).find((x) => x.trim()) : body[at].replace(/^\s*error: /, "")
+        if (out.length < MAX_FAILURES) out.push({ name: m[2].trim().slice(0, 160), assertion: said?.trim().replace(/^'|'$/g, "").slice(0, 200), at: firstLoc(body) })
+      })
+    counts = { failed: num(/^(?:ℹ|#) fail (\d+)/m, text), passed: num(/^(?:ℹ|#) pass (\d+)/m, text) }
   } else if (runner === "vitest") {
     lines.forEach((l, i) => {
       const m = /^\s*(?:FAIL|×|✗)\s+(.+?)(?:\s+\d+m?s)?$/.exec(l)

@@ -4,6 +4,7 @@ import { brief,
   MAX_INLINE_BODY,
   pickSkills,
 } from "../../src/intent.js"
+import { lateText } from "../../src/late-text.js"
 import { leanAgent } from "../../src/lean.js"
 import { workOf } from "../../src/work.js"
 import { noteInlined } from "../../src/usage.js"
@@ -134,11 +135,10 @@ export async function apply(ctx) {
   ctx.on("agent/inbox/inserted", (event) => {
     r.onMessage(event)
   })
-  ctx.systemPrompt.section({
+  lateText(ctx, {
     name: "kriya:router",
     // After DSH's suffix and the loop state, before the anchor
     order: 10260,
-    interpolate: false,
     text: ({ scope }) => r.text(scope),
   })
   // The first catalog is read before the plugin is up, so a headless run's

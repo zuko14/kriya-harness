@@ -35,27 +35,45 @@ export function withThinking(body, env = process.env) {
   return Buffer.from(JSON.stringify({ ...value, reasoning_effort: "none" }))
 }
 
-/** Python's True/False/None as JSON, only outside string literals ("d = {'a': True}" inside a string stays) */
-export function pythonLiterals(text) {
-  const words = { True: "true", False: "false", None: "null" }
+const LITERALS = { True: "true", False: "false", None: "null" }
+const CONTROL = { "\n": "\\n", "\r": "\\r", "\t": "\\t" }
+
+/**
+ * Almost-JSON as JSON, in one pass that knows where strings are: outside them trailing commas go, bare keys get
+ * quotes, Python's literals become JSON's and single-quoted strings double-quoted ones; inside them only raw
+ * control characters are escaped (a multi-line file sent as is) and `\'` loses its backslash. Text in a string is
+ * never read as syntax, and nothing missing is made up: a cut-off object stays unparseable.
+ */
+export function tidyJson(text) {
   let out = ""
-  let inString = false
+  // The last character outside strings that isn't a space
+  let last = ""
   for (let i = 0; i < text.length; i++) {
     const c = text[i]
-    if (inString) {
-      out += c
-      if (c === "\\") out += text[++i] ?? ""
-      else if (c === '"') inString = false
+    if (c === '"' || (c === "'" && /[{[,:]/.test(last))) {
+      out += '"'
+      for (i++; i < text.length && text[i] !== c; i++) {
+        const x = text[i]
+        if (x === "\\") {
+          const next = text[++i] ?? ""
+          out += next === "'" ? "'" : `\\${next}`
+        } else out += x === '"' ? '\\"' : x < " " ? (CONTROL[x] ?? `\\u${x.charCodeAt(0).toString(16).padStart(4, "0")}`) : x
+      }
+      if (i < text.length) out += '"'
+      last = '"'
       continue
     }
-    if (c === '"') inString = true
-    const word = /^(True|False|None)(?!\w)/.exec(text.slice(i, i + 6))
-    if (word && !/\w/.test(text[i - 1] ?? "")) {
-      out += words[word[1]]
-      i += word[1].length - 1
+    const word = /[A-Za-z_]/.test(c) ? /^[A-Za-z_][\w-]*/.exec(text.slice(i, i + 200))[0] : ""
+    if (word) {
+      const key = /[{,]/.test(last) && /^\s*:/.test(text.slice(i + word.length, i + word.length + 50))
+      out += key ? `"${word}"` : Object.hasOwn(LITERALS, word) ? LITERALS[word] : word
+      i += word.length - 1
+      last = "w"
       continue
     }
+    if (c === "," && /^\s*[}\]]/.test(text.slice(i + 1, i + 200))) continue
     out += c
+    if (c.trim()) last = c
   }
   return out
 }
@@ -78,18 +96,9 @@ export function repairArguments(text) {
   const start = s.indexOf("{")
   const end = s.lastIndexOf("}")
   if (start >= 0 && end > start) s = s.slice(start, end + 1)
-  const steps = [
-    (x) => x,
-    (x) => x.replace(/,\s*([}\]])/g, "$1"),
-    (x) => x.replace(/([{,]\s*)([A-Za-z_][\w-]*)\s*:/g, '$1"$2":'),
-    pythonLiterals,
-  ]
-  let candidate = s
-  for (const step of steps) {
-    candidate = step(candidate)
-    if (isObjectJson(candidate)) return candidate
-  }
-  return text
+  if (isObjectJson(s)) return s
+  const tidy = tidyJson(s)
+  return isObjectJson(tidy) ? tidy : text
 }
 
 const SEP = /\r?\n\r?\n/
