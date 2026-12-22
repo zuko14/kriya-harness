@@ -59,7 +59,7 @@ if (platform === "win32-x64") {
   assert.match(off.out, /Editing is off\. Run kriya edit --edit/, off.out)
   ok("kriya edit --no-edit turns it off on Windows x64")
 }
-else if (platform !== "darwin-arm64") {
+else if (!platform.startsWith("darwin-")) {
   const edit = kriya("edit", "doctor")
   assert.equal(edit.code, 1, edit.out)
   assert.match(edit.out, /runs on macOS on Apple silicon and Windows x64 for now/, edit.out)
@@ -141,8 +141,11 @@ try {
   ok("Crew: sixteen roles from the shipped cartridges")
   const mcp = await get("api/kriya.mcp.servers")
   assert.equal(mcp.status, 200)
-  assert.deepEqual(mcp.body.presets.map((p) => p.id), ["playwright", "github"])
-  ok("MCP page: Playwright and GitHub ready to add")
+  const { CATALOG, PRESETS } = await import("../src/my-mcp.js")
+  const offered = mcp.body.presets.map((p) => p.id)
+  assert.deepEqual(offered, [...Object.keys(PRESETS), ...CATALOG.filter((c) => c.server).map((c) => c.id)])
+  assert.equal(new Set(offered).size, offered.length, `offered twice: ${offered}`)
+  ok(`MCP page: Playwright, GitHub and the catalogue ready to add (${offered.length})`)
 } catch (error) {
   // The server's own words (its log has the stack): printed, tokens hidden, before failing
   await new Promise((done) => setTimeout(done, 500))

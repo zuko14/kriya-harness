@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -86,6 +87,12 @@ test("WIN-04: the CI runs the install smoke test on Windows", () => {
   const ci = readText(join(ROOT, ".github", "workflows", "ci.yml"))
   assert.match(ci, /windows-smoke:\n {4}runs-on: windows-latest/)
   assert.match(ci, /- run: node scripts\/smoke\.js/)
+})
+
+test("WIN-07: the install smoke test passes here too, so the gate notices an outdated one before CI does", { skip: process.platform === "win32" && "CI runs it as its own step", timeout: 180_000 }, () => {
+  const r = spawnSync(process.execPath, [join(ROOT, "scripts", "smoke.js")], { encoding: "utf8" })
+  assert.equal(r.status, 0, r.stdout + r.stderr)
+  assert.match(r.stdout, /smoke: all passed/)
 })
 
 test("WIN-05: no dynamic import() takes a file path (Windows reads \"D:\\\" as a URL scheme); a path goes through pathToFileURL", async () => {
