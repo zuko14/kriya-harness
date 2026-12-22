@@ -2,6 +2,9 @@ import { defineTool } from "@deepseek-ai/dsh-tools"
 
 import { record } from "../../src/runrecord.js"
 import { BLOCKED_CHALLENGE, parseTarget, WebBrowseError, WebBrowser } from "../../src/web-browse.js"
+import { DECLINED } from "../../src/outward.js"
+
+export { DECLINED }
 
 // Live web browsing, node half (Harness 3.1, switch web-browse; Kriya-Tavi REAUDIT HXR-69). Tools on one
 // isolated browser (src/web-browse.js), apart from the localhost browser (plugins/browser, untouched).
@@ -16,7 +19,6 @@ export const inject = ["tools"]
 
 const OBJECT = { schema: { type: "object", additionalProperties: true, properties: {} } }
 const text = (value) => [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }]
-export const DECLINED = "The person didn't approve it (in Auto, Read only or Full access mode Kriya can't ask, so it refuses: use Ask mode)."
 
 /**
  * The tools, apart from DSH so tests drive them with their own browser and approvals.

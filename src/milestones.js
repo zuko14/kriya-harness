@@ -112,7 +112,8 @@ export async function saveMilestones(root, input, { roles, replan = false, now =
   })
 }
 
-const planHash = (plan) => createHash("sha256").update(JSON.stringify(plan)).digest("hex").slice(0, 16)
+// What Kriya adds to a recorded plan (the base commit, the protected files' state) isn't part of which plan it is (LIVE-30)
+const planHash = ({ base: _base, held: _held, ...plan }) => createHash("sha256").update(JSON.stringify(plan)).digest("hex").slice(0, 16)
 
 /** The first milestone not done: the only one a plan may be for. */
 export const currentMilestone = (ledger) => ledger?.milestones?.findIndex((m) => m.status !== "done") ?? -1

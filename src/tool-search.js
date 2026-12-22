@@ -12,6 +12,8 @@ export const MAX_TOOLS = 15
 export const MAX_CHARS = 8000
 export const MAX_RESULTS = 5
 export const TOOL_NAME = "tool_search"
+/** Set by plugins/my-mcp while it runs: loads a deferred tool called by name before it was found (src/tool-repair.js asks) */
+export const waiting = { load: undefined }
 
 /** Characters a tool's schema costs on every request */
 export const schemaChars = (t) => String(t?.name ?? "").length + String(t?.description ?? "").length + JSON.stringify(t?.inputSchema ?? t?.parameters ?? {}).length

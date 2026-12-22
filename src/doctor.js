@@ -112,6 +112,7 @@ export async function doctor(io = {}) {
   if (synced) say(`note  ${synced}`)
 
   await doctorTools({ say, look: io.toolchain })
+  await doctorMcp({ say })
 
   const device = readDevice()
   check(!!device, device ? `signed in to ${device.url}` : "signed in", "run kriya login")
@@ -177,6 +178,27 @@ export async function doctorTools({ say = (line) => process.stdout.write(`${line
   if (node?.missing.length) say(`note  declared but not installed: ${node.missing.join(", ")} — run the project's install`)
   if (seen.gpu) say(`ok    accelerator: ${seen.gpu}`)
   for (const { variable, file } of seen.hosted ?? []) say(`note  ${variable} in ${file} points off this computer: the agent is told never to run migrations, seeds or tests against it`)
+}
+
+/**
+ * The person's MCP servers, as `ok` or `note`: what's missing before each can start (a key, a sign-in, its program).
+ * Nothing is started and nothing leaves this computer; `kriya mcp` connects to each one.
+ */
+export async function doctorMcp({ say = (line) => process.stdout.write(`${line}\n`), home, env = process.env } = {}) {
+  const { keysOf, readServers, secretsFor } = await import("./my-mcp.js")
+  const { oauthStatus } = await import("./mcp-oauth.js")
+  for (const s of readServers(home).filter((x) => x.enabled)) {
+    const missing = keysOf(s).filter((n) => !(n in secretsFor(s, home)))
+    const auth = s.oauth ? oauthStatus(s.id, home) : null
+    const why =
+      missing.length ? `waiting for its key: kriya mcp key ${s.id}`
+      : s.oauth && env.KRIYA_MCP_OAUTH === "off" ? "signs in through your browser, which needs mcp-oauth"
+      : auth && !auth.signedIn ? `needs you to sign in: kriya mcp login ${s.id}`
+      : auth?.expired && !auth.refreshable ? `its sign-in expired: kriya mcp login ${s.id}`
+      : s.transport === "stdio" && !onPath(s.command, env) && !existsSync(s.command) ? `its program ${s.command} isn't installed or isn't on PATH`
+      : null
+    say(why ? `note  MCP server ${s.id}: ${why}` : `ok    MCP server ${s.id}: set up (kriya mcp connects to it)`)
+  }
 }
 
 /** Remote Control's line from POST /live's status: 400 (empty report refused) or 2xx is on, 404 off; anything else unknown */

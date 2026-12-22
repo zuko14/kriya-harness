@@ -200,3 +200,48 @@ test("1A-BLIND-07: on the real DSH, two files changed without a plan are reviewe
   const single = await arm({ KRIYA_BLIND_REVIEW: "on" }, ["a.js"])
   assert.equal(single.chats.filter((c) => isReview(c.body)).length, 0)
 })
+
+test("LIVE-19: the reviewer gets no work mode of its own, neither from its prompt nor from the launch", { timeout: 300_000 }, async () => {
+  for (const env of [{ KRIYA_WORK: "boost" }, { KRIYA_MODES3: "on" }]) {
+    let made = 0
+    const on = await spikeRun({
+      job: "Fix the crash in the Button component of the settings page",
+      env: { KRIYA_BLIND_REVIEW: "on", KRIYA_WORK_MODES: "on", ...env },
+      chat: (body) => {
+        if (isReview(body)) return { content: '{"defects":[]}' }
+        if (!body.tools?.length) return { content: "Title" }
+        return made < 2 ? write(["a.js", "b.js"][made++]) : { content: "Done." }
+      },
+    })
+    assert.equal(on.run.code, 0, on.run.stderr.slice(-800))
+    const said = (review) => on.chats.filter((c) => c.body.tools?.length && isReview(c.body) === review).map((c) => JSON.stringify(c.body.messages))
+    assert.ok(said(false).some((t) => /(?:Kriya|Work) mode: /.test(t)), "the lead has its mode")
+    assert.equal(said(true).length, 1)
+    assert.doesNotMatch(said(true)[0], /(?:Kriya|Work) mode: /)
+  }
+})
+
+test("LIVE-20: kriya run also shows an answer that a review's follow-up replaced, on stderr", { timeout: 300_000 }, async () => {
+  const run = async (defects) => {
+    let made = 0
+    let reviewed = false
+    const { run } = await spikeRun({
+      job: "Make the two modules",
+      env: { KRIYA_BLIND_REVIEW: "on" },
+      chat: (body) => {
+        if (isReview(body)) return { content: JSON.stringify({ defects: reviewed ? [] : ((reviewed = true), defects) }) }
+        if (!body.tools?.length) return { content: "Title" }
+        if (made < 2) return write(["a.js", "b.js"][made++])
+        return { content: JSON.stringify(body.messages).includes("Handle an empty list") ? "Handled it." : "THE WHOLE ANSWER: a.js and b.js. No check is set, so it isn't checked." }
+      },
+    })
+    return run
+  }
+  const noted = await run([MAJOR])
+  assert.match(noted.stdout, /^Handled it\.\s*$/)
+  assert.match(noted.stderr, /before Kriya's own check[^\n]*\n[^\n]*THE WHOLE ANSWER: a\.js and b\.js/)
+  // Nothing replaced it: said once, on stdout
+  const clean = await run([])
+  assert.match(clean.stdout, /THE WHOLE ANSWER/)
+  assert.doesNotMatch(clean.stderr, /before Kriya's own check/)
+})

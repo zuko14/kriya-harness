@@ -1,9 +1,10 @@
-import { readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { join, resolve } from "node:path"
 
 import { RANK } from "./failure.js"
 import { checkPremortem } from "./sentinel.js"
 import { PLAN_LIMITS, taskKind, TASK_KINDS } from "./strict.js"
-import { confirmCheck, markStalled, MAX_ATTEMPTS, readProgress, stepLabel, trimOutput, verdict, VerifyError, writeProgress } from "./verify.js"
+import { confirmCheck, markStalled, MAX_ATTEMPTS, protects, readProgress, stepLabel, trimOutput, verdict, VerifyError, writeProgress } from "./verify.js"
 import { projectRoot } from "./skill-switches.js"
 import { stepsProof } from "./proof.js"
 import { cartridgeSection } from "./cartridges.js"
@@ -130,7 +131,13 @@ export function validatePlan(input, { v2 = false, strict = false, defensive = fa
   if (titles.size !== out.length) throw new VerifyError("Two steps have the same title; each step is one distinct piece of work.")
   const { premortem, problem } = defensive ? checkPremortem(input?.premortem, out.length) : {}
   if (problem) throw new VerifyError(problem)
-  return { goal, steps: out, ...(strict && contract(input, goal, out.length)), ...(premortem && { premortem }) }
+  const terms = strict && contract(input, goal, out.length)
+  // A file can't be both protected and a step's to change: no builder could pass (LIVE-36)
+  for (const [i, step] of out.entries()) {
+    const file = terms && step.files.find((f) => protects(terms, f.replace(/^\.\//, "")))
+    if (file) throw new VerifyError(`${file} is in invariants (it must not change) and in step ${i + 1}'s files (it is to change). Take it out of one of them.`)
+  }
+  return { goal, steps: out, ...terms, ...(premortem && { premortem }) }
 }
 
 /** A step's blueprint, cleaned and bounded: an object of short fields, or a bare string as its approach. Nothing usable: undefined. */
@@ -195,16 +202,34 @@ export { stepLabel }
 /** Roles whose steps build the code a spec step's tests are about (Harness 2.0) */
 export const IMPLEMENTING = new Set(["frontend", "backend", "fullstack", "mobile", "game", "devops", "cloud", "systems", "data", "ml"])
 
+/** The folder a `node --test` command names, if any: Node runs it as a module, so it can't pass (LIVE-35) */
+function folderTest(command, root) {
+  const words = /\bnode(?:\.exe)?\s([^|;&]*--test(?:\s[^|;&]*)?)(?:$|[|;&])/.exec(command)?.[1].match(/"[^"]*"|'[^']*'|\S+/g) ?? []
+  return words
+    .map((w) => w.replace(/^["']|["']$/g, ""))
+    .find((w, i) => {
+      // A flag, or what may be the value of the flag before it (--test-reporter spec)
+      if (w.startsWith("-") || (/^-/.test(words[i - 1] ?? "") && words[i - 1] !== "--test" && !words[i - 1].includes("="))) return false
+      const at = resolve(root, w)
+      const known = statSync(at, { throwIfNoEntry: false })
+      return known ? known.isDirectory() && !["index.js", "index.json", "package.json"].some((f) => existsSync(join(at, f))) : /[\\/]$/.test(w)
+    })
+}
+
 /**
  * Saves the session's plan beside its runs. A new plan starts its steps
- * over; the earlier plans and runs are kept, and at most MAX_PLANS are made.
+ * over; the earlier plans and runs are kept, and at most MAX_PLANS that didn't
+ * finish are made: long work plans again after each part it proved (LIVE-31).
  */
 export function savePlan(cwd, sessionId, input, now = () => new Date(), options = {}) {
   const plan = validatePlan(input, options)
   const root = projectRoot(cwd)
+  const folder = (plan.acceptance ?? []).map((command) => folderTest(command, root)).find(Boolean)
+  if (folder) throw new VerifyError(`acceptance: Node reads the folder "${folder}" after --test as one file, so this command fails whatever is built. Use \`node --test\` alone (it finds the tests itself), or name the test files.`)
   const progress = readProgress(root, sessionId)
   const earlier = [...(progress.earlier ?? []), ...(progress.plan ? [{ plan: progress.plan, runs: progress.runs }] : [])]
-  if (earlier.length >= MAX_PLANS) throw new VerifyError(`This session already made ${MAX_PLANS} plans; stop and tell the person where it stands.`)
+  const finished = (e) => verdict({ ...e, runs: e.runs ?? [] }).status === "verified" || e.plan.steps.every((_, i) => progress.built?.some((b) => b.step === stepLabel(e.plan, i + 1)))
+  if (earlier.filter((e) => !finished(e)).length >= MAX_PLANS) throw new VerifyError(`This session already made ${MAX_PLANS} plans that didn't finish; stop and tell the person where it stands.`)
   writeProgress(root, sessionId, { ...progress, earlier, plan: { ...plan, at: now().toISOString() }, runs: progress.plan ? [] : progress.runs })
   return plan
 }
@@ -322,7 +347,7 @@ export function builderPrompt(plan, n, previous, rules = [], { limits = builderL
   // Section [4], stable for every attempt of the step: only plans validated with blueprints carry one
   if (step.blueprint) lines.push(...blueprintLines(step.blueprint))
   if (plan.invariants?.length) lines.push(`These must not change: ${plan.invariants.join(", ")}`)
-  if (plan.acceptance?.length) lines.push(`These commands must also exit 0: ${plan.acceptance.join("; ")}`)
+  if (plan.acceptance?.length) lines.push(`These commands must also exit 0: ${plan.acceptance.join("; ")} (checked once every other step has passed)`)
   if (plan.premortem) {
     lines.push("", "The plan's pre-mortem, which this work must defend against:")
     for (const f of plan.premortem.failures) lines.push(`- Could fail: ${f.what} (proved by ${f.coveredBy})`)
@@ -438,6 +463,11 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
   const label = stepLabel(plan, n)
   const builders = []
   const root = projectRoot(cwd)
+  // A blocked step stays blocked whatever is built, so nothing is
+  if (status[n - 1].status === "blocked") {
+    const last = readProgress(root, sessionId).runs.findLast((r) => r.step === label)
+    return { status: "blocked", step: n, title: plan.steps[n - 1].title, attempts: status[n - 1].attempts, builders, command: last.command, output: last.excerpt ?? "", ...(last.stalled && { stalled: last.stalled }) }
+  }
   const save = v2?.snapshot ?? guard?.snapshot
   const lastRun = guard && status[n - 1].status === "fail" ? readProgress(root, sessionId).runs.findLast((r) => r.step === label) : undefined
   let previous = lastRun?.excerpt
@@ -510,6 +540,12 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
     noteBuilder(root, sessionId, { step: label, stopReason: builders.at(-1).stopReason, steps: live.steps, ms: now() - live.startedAt, ...(live.tokens && { tokens: live.tokens }), ...(live.stopped && { limit: live.stopped }), ...(cartridge && { cartridge: `${cartridge.id}@${cartridge.version}` }), ...(live.tier && { tier: live.tier }), ...(live.advice && { advice: live.advice }) })
     const tree = await save?.(`attempt ${builders.length} of step ${n}`)
     const untouched = tree !== undefined && tree === start
+    // The worker's provider failed it (a rate limit, an outage): the head builds, instead of the same worker again (LIVE-34)
+    if (guard && built.stopReason === "error" && untouched && tier && tier !== orchestra.head && !orchestra.localLead && !builders.some((b) => b.replaced)) {
+      builders.at(-1).replaced = true
+      forceHead = true
+      continue
+    }
     if (guard && built.stopReason === "error" && untouched && noteInterruption(root, sessionId, label))
       return { status: "interrupted", step: n, title: plan.steps[n - 1].title, builders, note: "The builder stopped on an error before changing any file, so this wasn't an attempt and nothing was checked." }
     let checked = await verify(label)
@@ -581,11 +617,14 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
     const cantRun = checked.exitCode === 126 || checked.exitCode === 127
     // Orchestra: a worker that repeats itself without changing a file gets one head-level attempt
     // first; the head repeating itself, or a check that can't run, stalls exactly as before
+    // A committed test that the plan has a test role repair: the check holds only with the new one, and no builder can change that
+    const repairs = (f) => plan.steps.some((p, i) => /(^|-)(qa|sdet)$/.test(p.role ?? (i === n - 1 ? cartridge?.name : "") ?? "") && p.files.includes(f))
+    const theirCommit = guard && checked.failure === "tests changed" && checked.weakened?.every(repairs)
     if (repeated && built.stopReason !== "error" && untouched && !cantRun && orchestra && !headTried) forceHead = true
-    else if (repeated && built.stopReason !== "error" && (untouched || cantRun)) {
-      const reason = untouched ? "the same failure again with no file changed" : "the check can't run on this machine"
+    else if (theirCommit || (repeated && built.stopReason !== "error" && (untouched || cantRun))) {
+      const reason = theirCommit ? `it passes only with ${checked.weakened.join(", ")} changed, and a committed test's change counts once the person commits it; it is left in place for them to read` : untouched ? "the same failure again with no file changed" : "the check can't run on this machine"
       const after = markStalled(root, sessionId, reason)
-      const undone = await rollBack(`step ${n} blocked`)
+      const undone = !theirCommit && (await rollBack(`step ${n} blocked`))
       return { status: "blocked", step: n, title: plan.steps[n - 1].title, attempts: checked.attempts, builders, command: checked.command, output: checked.output ?? "", verdict: after.status, stalled: reason, ...(undone && { rolledBack: true }) }
     }
     if (repeated) previous.note = "This is the same failure as the attempt before it, so that approach didn't work: find another cause before changing code."

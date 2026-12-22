@@ -5,6 +5,7 @@ import { sessionBase } from "../../src/checkpoints.js"
 import { projectRoot } from "../../src/skill-switches.js"
 import { makeReceipt } from "../../src/receipts.js"
 import { createRepo, FOREIGN, redact, RepoError, runner } from "./repo.js"
+import { DECLINED, outwardGuard } from "../../src/outward.js"
 
 // Harness 2.0 W16, repository tools (Kriya-Tavi docs/kriya-harness/upgrade_2.0/
 // GROUNDING_AND_CONNECTORS.md §2, WD-19). Reads run freely; branch, commit,
@@ -21,7 +22,6 @@ export const inject = ["tools", "workingDirectory", "systemPrompt"]
 
 const OBJECT = { schema: { type: "object", additionalProperties: true, properties: {} } }
 const text = (v) => [{ type: "text", text: v.text ?? JSON.stringify(v) }]
-const DECLINED = "The person didn't approve it (in Auto, Read only or Full access mode Kriya can't ask, so it refuses: use Ask mode)."
 
 export const POLL_MS = 30_000
 export const MAX_FAILURES = 20
@@ -202,6 +202,8 @@ export function repoTools(host) {
 
 export function apply(ctx) {
   const sandboxPolicy = ctx.get("sandboxPolicy")
+  // The same two steps through the shell ask the person too (LIVE-37)
+  ctx.on("tools/pre-execute", outwardGuard({ approval: () => ctx.get("approval"), agents: () => ctx.get("agents") }))
   const folders = new WeakMap()
   const failures = new Map()
   const pollers = new Set()

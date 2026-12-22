@@ -209,6 +209,20 @@ export function logKeeper() {
 
 export const DETACHED = "This would leave a process running that Kriya can't watch or stop. Run the same command without nohup, setsid, disown or the trailing &, with run_in_background: true."
 
+export const LAUNCHED = "This starts an app or a service outside the sandbox, where Kriya can't confine or stop it, so it did not run. Do without it, or ask the person to start it themselves. To look at a page of this project, use the browser tools."
+
+/**
+ * Whether a command hands something to the system to start (LaunchServices, launchd, systemd, a desktop opener): that runs
+ * outside DSH's shell sandbox. The container engine is the exception: the devenv guidance has the agent start it itself
+ * (owner, 2026-12-03). shortcut: reads the command as written, not one inside another shell's quotes; the wall
+ * itself would be DSH's profile refusing `lsopen`.
+ */
+export function launches(command) {
+  const code = String(command ?? "").replace(/<<-?\s*(["']?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2(?=\s|$)/g, " ").replace(/\\./g, "").replace(/'[^']*'|"[^"]*"/g, "S").replace(/(^|\s)#.*$/gm, "$1")
+  const rest = code.replace(/\b(?:open\s+(?:-g\s+)?-a\s+(?:Docker|OrbStack)|systemctl\s+(?:--user\s+)?start\s+docker(?:\.service|-desktop)?)(?=\s*(?:$|[;&|)}\n\d>]))/g, "true")
+  return /(?:^|[;&|({\n!]|\b(?:then|do|else|exec|command)\s)\s*(?:\w+=\S*\s+)*(?:\/usr\/bin\/|\/bin\/)?(?:(?:open|osascript|xdg-open|systemd-run)(?=\s+[^\s=(]|\s*$)|launchctl\s+(?:start|load|submit|bootstrap|kickstart|asuser)\b|systemctl\s+(?:--user\s+)?(?:re)?start\b|gio\s+open\b)/.test(rest)
+}
+
 /** Whether a command leaves a process behind: nohup, setsid or disown as a command, or one lone command sent away with & */
 export function detaches(command) {
   const code = String(command ?? "").replace(/\\./g, "").replace(/'[^']*'|"[^"]*"/g, "S").replace(/(^|\s)#.*$/gm, "$1")

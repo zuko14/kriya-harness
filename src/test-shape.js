@@ -60,7 +60,10 @@ export function parseFailures(runner, output) {
     const from = Math.max(0, lines.findIndex((l) => /^✖ failing tests:/.test(l)))
     lines.forEach((l, i) => {
       const m = /^\s*✖ (.+?)(?: \([\d.]+m?s\))?$/.exec(l)
-      if (i > from && m && !/failing tests:/.test(l)) add(m[1], block(i, (x) => /^\s*✖ /.test(x)))
+      if (!(i > from && m) || /failing tests:/.test(l)) return
+      // Its own place is on the line before it ("test at <file>:<line>"); the next one's isn't part of it
+      const body = block(i, (x) => /^\s*✖ |^test at /.test(x))
+      add(m[1], firstLoc(body) || !/^test at /.test(lines[i - 1] ?? "") ? body : [...body, lines[i - 1]])
     })
     // TAP, what Node 20 and 22 print when their output isn't a terminal
     if (/^TAP version/m.test(text))
@@ -74,6 +77,14 @@ export function parseFailures(runner, output) {
         const said = at < 0 ? undefined : /error: [|>]-?\s*$/.test(body[at]) ? body.slice(at + 1).find((x) => x.trim()) : body[at].replace(/^\s*error: /, "")
         if (out.length < MAX_FAILURES) out.push({ name: m[2].trim().slice(0, 160), assertion: said?.trim().replace(/^'|'$/g, "").slice(0, 200), at: firstLoc(body) })
       })
+    // A file that couldn't load only says 'test failed'; why (a missing module, a syntax error) was printed before it
+    for (const f of out) {
+      if (!/^'?test failed'?$/.test(f.assertion ?? "")) continue
+      const at = lines.findIndex((l) => /^(?:✖|not ok \d+ -) /.test(l) && l.includes(f.name))
+      const from = lines.slice(0, Math.max(0, at)).findLastIndex((l) => /^(?:[✔✖]|(?:not )?ok \d+ -) /.test(l)) + 1
+      const why = lines.slice(from, Math.max(0, at)).find((l) => /^(?:# )?(?:[A-Z]\w*)?Error(?: \[\w+\])?: /.test(l))
+      if (why) f.assertion = why.replace(/^# /, "").slice(0, 500)
+    }
     counts = { failed: num(/^(?:ℹ|#) fail (\d+)/m, text), passed: num(/^(?:ℹ|#) pass (\d+)/m, text) }
   } else if (runner === "vitest") {
     lines.forEach((l, i) => {

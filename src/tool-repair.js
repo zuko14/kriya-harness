@@ -157,12 +157,22 @@ export function repairArgs({ name, args, root, properties }) {
 
 /**
  * What to tell the model when no repaired call can be derived but the failure says what to do: rea_call without
- * `tool`, or glob refused by the system after searching the whole home folder. Undefined otherwise.
+ * `tool`, a call that arrived empty or with its fields inside one another, or glob refused by the system after searching the whole home folder. Undefined otherwise.
  * @returns {{ kind: string, text: string } | undefined}
  */
 export function guidance({ name, args, failure = "", root, home = homedir() }) {
   if (name === "rea_call" && (typeof args?.tool !== "string" || !args.tool.trim()))
     return { kind: "rea-tool", text: 'rea_call needs `tool`: the exact name of an REA tool. Call rea_tools({ "query": "<what you need>" }) to find it, rea_tools({ "tool": "<name>" }) for its input schema, then rea_call({ "tool": "<name>", "args": { … } }).' }
+  // A provider's own markup between the fields: the ones after it end up as text inside one of them
+  for (const [field, value] of Object.entries(args && typeof args === "object" ? args : {})) {
+    const inside = typeof value === "string" ? [...value.matchAll(/<arg_key>(\w+)<\/arg_key>/g)].map((m) => `\`${m[1]}\``) : []
+    if (inside.length)
+      return { kind: "swallowed", text: `${inside.join(", ")} arrived as text inside \`${field}\`, not as ${inside.length === 1 ? "a field" : "fields"} of the call. Call \`${name}\` again with one JSON object: \`${field}\` with only its own text, and ${inside.length === 1 ? "that one as its" : "each of those as its"} own field.` }
+  }
+  // Arguments that aren't JSON arrive as {}: cut off at the output limit, or a provider's own markup mixed in
+  const missing = args && typeof args === "object" && !Object.keys(args).length ? [...String(failure).matchAll(/missing required property "([^"]+)"/g)].map((m) => `\`${m[1]}\``) : []
+  if (missing.length)
+    return { kind: "empty-call", text: `Your call arrived with no arguments at all, so what you sent wasn't complete JSON: it was cut off at the output limit, or another format was mixed in. Call \`${name}\` again with one JSON object that has only ${missing.join(", ")}. If it arrives empty again, don't repeat it: ${FILE_TOOLS.has(name) ? "change the file another way (a smaller edit, the whole file with `write`, or a short shell command)" : "do it in smaller parts or with another tool"}.` }
   if (name === "glob" && /operation not permitted|EPERM|EACCES|permission denied/i.test(failure)) {
     const base = root ?? home
     const searched = typeof args?.path === "string" && args.path ? resolve(base, args.path) : base
@@ -205,7 +215,7 @@ const NOT_THE_PATH = /not found|no such file|ENOENT|EISDIR|is a directory|change
  * instead of the bare error; an unknown tool close to a real one gets "did you mean".
  * Names and schemas are the calling agent's own view (`exec` is passed), so a hidden tool is never suggested.
  * Another listener's content is kept: the repair is added after it. Arguments are never rewritten (HXR-37).
- * @param {{ root: (exec: any) => Promise<string | undefined>, schema: (name: string, exec?: any) => any, names: (exec?: any) => string[], note?: (exec: any, fields: any) => void }} host
+ * @param {{ root: (exec: any) => Promise<string | undefined>, schema: (name: string, exec?: any) => any, names: (exec?: any) => string[], load?: (name: string, exec: any) => object | undefined, note?: (exec: any, fields: any) => void }} host
  */
 export function repairHook(host) {
   const counts = new WeakMap()
@@ -217,10 +227,12 @@ export function repairHook(host) {
     let text
     let kinds
     if (!names.includes(exec.name)) {
-      const near = closest(exec.name, names)
-      if (!near) return decision
-      kinds = ["tool-name"]
-      text = `There is no tool \`${exec.name}\`. Did you mean \`${near}\`?`
+      // A connector's tool that tool_search lists but hasn't loaded: loaded now, for the agent that may search
+      const parameters = names.includes("tool_search") ? host.load?.(exec.name, exec) : undefined
+      const near = parameters ? undefined : closest(exec.name, names)
+      if (!parameters && !near) return decision
+      kinds = [parameters ? "not-loaded" : "tool-name"]
+      text = parameters ? `\`${exec.name}\` wasn't loaded yet, so nothing ran. It is now: call it again in your next step. Its parameters: ${JSON.stringify(parameters).slice(0, 2000)}` : `There is no tool \`${exec.name}\`. Did you mean \`${near}\`?`
     } else {
       const root = await host.root(exec).catch(() => undefined)
       const repaired = repairArgs({ name: exec.name, args: exec.arguments, root, properties: host.schema(exec.name, exec)?.parameters?.properties })

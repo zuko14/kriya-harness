@@ -55,20 +55,23 @@ export async function installSpike(home, profile = "kriya-run", patch = "") {
  * One headless run: a fresh home, a fake Kriya with the scripted `chat`, an optional
  * spike plugin and extra home patch rows. @returns the run, the model requests and the spike's notes
  */
-export async function spikeRun({ chat, spike, patch = "", job = "Do the task", args = [], mode = "auto", env = {}, dir = folder(), fake: script = {}, home: keep } = {}) {
+export async function spikeRun({ chat, spike, patch = "", job = "Do the task", args = [], mode = "auto", env = {}, dir = folder(), fake: script = {}, home: keep, answer } = {}) {
   const home = keep ?? freshHome()
   process.env.KRIYA_HOME = home
   const out = join(home, "spike.jsonl")
   if (spike !== undefined || patch) await installSpike(home, "kriya-run", spike !== undefined ? patch : "")
   if (spike === undefined && patch) writeFileSync(join(home, "cordis.patch.yml"), patch)
-  const fake = await startFakeKriya({ approveAfter: 0, models: ["budget", "balanced"], ...script, chat })
+  const asked = []
+  // answer: what the person says, on their phone, to every approval ("approved" or "declined")
+  const onApproval = answer && ((request) => (asked.push(request), setTimeout(() => fake.answer(request.id, answer), 50)))
+  const fake = await startFakeKriya({ approveAfter: 0, models: ["budget", "balanced"], ...(onApproval && { onApproval }), ...script, chat })
   const login = await kriya(["login", "--url", fake.url, "--no-browser"], ROOT, { KRIYA_HOME: home })
   if (login.code !== 0) throw new Error(`login failed: ${login.stderr}`)
   const run = await kriya(["run", "--mode", mode, ...args, job], dir, { KRIYA_HOME: home, HX_SPIKE: spike ?? "", HX_SPIKE_OUT: out, ...env })
   const chats = fake.state.requests.filter((r) => r.path === "/chat/completions")
   await fake.close()
   const notes = existsSync(out) ? readFileSync(out, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []
-  return { run, chats, notes, home, dir }
+  return { run, chats, notes, home, dir, asked }
 }
 
 /** Every file under `root` whose text contains `needle` (paths relative to root). */

@@ -21,7 +21,7 @@ import { setShare, shareStatus } from "../src/outcomes.js"
 import { latestSession, makeReceipt, makeReport, ReceiptError, verifyReceipt } from "../src/receipts.js"
 import { readRelease, ReleaseError, useRelease } from "../src/release.js"
 import { parseWork, readOnlyWork, WORK_MODES, WorkError } from "../src/work.js"
-import { APP_MODES, editDefault, editSupported, FULL_ACCESS_WARNING, HARNESS3_SWITCHES, MODES, ModeError, parseMode, planJob, SWITCHES, switchEnv, WORKFORCE_SWITCHES } from "../src/modes.js"
+import { APP_MODES, applyWorkforce, editDefault, editSupported, FULL_ACCESS_WARNING, HARNESS3_SWITCHES, MODES, ModeError, parseMode, planJob, STANDALONE_SWITCHES, SWITCHES, switchEnv, WORKFORCE_SWITCHES } from "../src/modes.js"
 import { CLIENT_VERSION, DSH_VERSION, kriyaHome } from "../src/paths.js"
 import { deleteDevice, ensureHome, kriyaUrl, readDevice } from "../src/store.js"
 
@@ -107,6 +107,9 @@ Usage:
                         paste a key the server needs; read hidden from the
                         terminal or a pipe, never from the command line
   kriya mcp trust <name> ask|allow
+  kriya mcp catalog [<name>]    servers checked against their publisher's own
+                        documentation, by subject (with --mcp-oauth)
+  kriya mcp accept <name>       accept the tools a server changed since you added it
   kriya mcp off|on|remove <name>
   kriya verify          this project's check and the ones it defines
   kriya verify use <number> | "<command>"
@@ -245,7 +248,7 @@ mirror, with the same permission defaults. Sign in first with kriya login.
 
 In your editor's agent settings, use the command:  kriya acp
 To work in one work mode in every session of that editor (ACP has no mode
-picker here):  kriya acp --work <mode>   (a Kriya mode such as review also needs KRIYA_MODES3=on)`
+picker here):  kriya acp --work <mode>   (signed in, a Kriya mode such as review also needs KRIYA_MODES3=on)`
 
 const NOTICE = `Kriya Harness is a beta built on DeepSeek Harness, a developer preview that
 hasn't had a security audit. The agent can read and change files and run
@@ -315,15 +318,17 @@ function harness3Arg(args, env = process.env) {
 // The loop, budget and kept-request switches (src/modes.js switchEnv), --workforce,
 // and --local-model [url] / --local-model-name <name> (S-1, src/local-model.js)
 // --work <mode>: the work mode when the person names none in the app (src/work.js); naming one turns work modes on
-function workArg(args, env = process.env) {
-  // A Kriya mode (Harness 3.0) is a work mode too, with --modes3 or KRIYA_MODES3=on (read before switchEnv takes the flag)
-  const value = parseWork(option(args, "--work"), { ...env, KRIYA_WORK_MODES: "on", KRIYA_MODES3: env.KRIYA_MODES3 ?? (args.includes("--modes3") ? "on" : undefined) })
+function workArg(args, standalone, env = process.env) {
+  // A Kriya mode (Harness 3.0) is a work mode too, with --modes3 or KRIYA_MODES3=on (read before switchEnv takes
+  // the flag), and in Standalone, which turns them on by itself (STANDALONE_SWITCHES) unless --no-modes3
+  const modes3 = args.includes("--modes3") || (standalone && !args.includes("--no-modes3"))
+  const value = parseWork(option(args, "--work"), { ...env, KRIYA_WORK_MODES: "on", KRIYA_MODES3: env.KRIYA_MODES3 ?? (modes3 ? "on" : undefined) })
   if (value === undefined) return
   env.KRIYA_WORK = value
   env.KRIYA_WORK_MODES ??= "on"
 }
 
-const useLoop = (args) => (workforceArg(args), harness3Arg(args), workArg(args), switchEnv(args), editDefault(), localModelArgs(args))
+const useLoop = (args, standalone = args.includes("--standalone") || !readDevice()) => (workforceArg(args), harness3Arg(args), workArg(args, standalone), switchEnv(args), editDefault(), localModelArgs(args))
 
 
 /** One line from the terminal without echoing it, or the first line of a pipe. Never an argument. */
@@ -373,8 +378,26 @@ function signedIn() {
   return device
 }
 
-async function main(argv) {
-  const [command, ...args] = argv
+// The commands that show or manage a feature, as the app would have it: a switch before the command
+// (kriya --mcp-oauth mcp catalog), the person's saved choice, and signed out, Standalone's own defaults
+const MANAGE = new Set(["mcp", "hooks", "memory", "automations", "commands", "agents", "modes", "governor", "mission", "diagnostics"])
+function manageEnv(argv, env = process.env) {
+  const at = argv.findIndex((a) => !a.startsWith("--"))
+  if (!MANAGE.has(argv[at])) return argv
+  const flags = argv.slice(0, at)
+  // A variable in the person's shell counts as their choice, an empty one too
+  const unset = new Set(SWITCHES.filter(([, name]) => env[name] === undefined).map(([flag]) => flag))
+  switchEnv(flags, env)
+  if (!readDevice()) {
+    env.KRIYA_STANDALONE ??= "on"
+    applyWorkforce(env, true, STANDALONE_SWITCHES.filter((flag) => unset.has(flag)))
+  }
+  // An option that is no switch stays in front, and is refused as before
+  return [...flags, ...argv.slice(at)]
+}
+
+async function main(given) {
+  const [command, ...args] = manageEnv(given)
   if (command === "--version" || command === "-v") {
     say(`kriya ${CLIENT_VERSION} (Kriya Harness beta, built on DeepSeek Harness ${DSH_VERSION})`)
     return 0
@@ -917,11 +940,12 @@ async function main(argv) {
     }
     // Your MCP servers (src/my-mcp.js): the same file the Web UI's MCP page writes
     case "mcp": {
-      const { addServer, keysOf, PRESETS, readServers, removeServer, ServersError, sessionFor, setServerKey, updateServer, withInterpreter } = await import("../src/my-mcp.js")
+      const { acceptTools, addServer, CATALOG, changedTools, keysOf, PRESETS, readServers, removeServer, ServersError, sessionFor, setServerKey, updateServer, withInterpreter } = await import("../src/my-mcp.js")
       const [action, target] = args
       // Inside a Kriya session (the agent's shell, with the person's approval of the command): adding a
       // server is fine, but only the person grants it trust or types its key, in their own terminal or the MCP page
       const agentShell = process.env.KRIYA_AGENT_SHELL === "1"
+      const v2 = process.env.KRIYA_MCP_OAUTH === "on"
       const yours = "only you can do that: in your own terminal, or on the MCP page of Kriya Harness"
       try {
         if (agentShell && (action === "key" || (action === "trust" && args[2] === "allow"))) throw new ServersError(`From inside a Kriya session, ${action === "key" ? "a key isn't typed here" : "trust stays ask"}: ${yours}.`)
@@ -929,13 +953,20 @@ async function main(argv) {
           const dash = args.indexOf("--")
           const allow = !agentShell && args.includes("--allow") && (dash === -1 || args.indexOf("--allow") < dash)
           const url = option(args, "--url")
-          if (PRESETS[target] && dash === -1 && !url) addServer({ preset: target, trust: allow ? "allow" : "ask" })
-          else if (url) addServer({ id: target, transport: "http", url, trust: allow ? "allow" : "ask", ...(args.includes("--oauth") && process.env.KRIYA_MCP_OAUTH === "on" && { oauth: true }) })
+          const oauth = args.includes("--oauth") && (dash === -1 || args.indexOf("--oauth") < dash)
+          const known = CATALOG.find((c) => c.id === target && c.server)
+          if (known && dash === -1 && !url && !v2) throw new ServersError(`${known.name} is in the catalogue, which needs mcp-oauth: kriya --mcp-oauth mcp add ${target}, or KRIYA_MCP_OAUTH=on.`)
+          if ((Object.hasOwn(PRESETS, target ?? "") || known) && dash === -1 && !url) addServer({ preset: target, trust: allow ? "allow" : "ask", ...(oauth && v2 && { oauth: true }) })
+          else if (url) addServer({ id: target, transport: "http", url, trust: allow ? "allow" : "ask", ...(oauth && v2 && { oauth: true }) })
           else if (dash !== -1 && args[dash + 1]) addServer({ id: target, transport: "stdio", ...withInterpreter(args[dash + 1], args.slice(dash + 2)), trust: allow ? "allow" : "ask" })
           else throw new ServersError("kriya mcp add playwright | <name> -- <program> [args…] | <name> --url https://…")
           // In a session the agent reads this: name its tools, or a small model drives the server by hand (2026-12-16)
           const named = agentShell ? ` In this session they're tools named mcp__${readServers().find((x) => x.id === target || x.name === target)?.id ?? target}__<tool>: call them directly, never the server by hand.` : ""
           say(`Added ${target}. Its tools join running sessions on their next step, and every new one; check it with kriya mcp.${named}${agentShell && args.includes("--allow") ? ` Its actions ask first: allowing them is the person's (${yours}).` : ""}`)
+          const added = readServers().find((x) => x.id === target)
+          if (oauth && !v2) say("It was added without its browser sign-in: that needs mcp-oauth. Remove it and add it again with kriya --mcp-oauth, or KRIYA_MCP_OAUTH=on.")
+          else if (added?.oauth) say(`Next, sign in${agentShell ? ` (${yours})` : ""}: kriya mcp login ${target}`)
+          else if (added && keysOf(added).length) say(`Next, its key${agentShell ? ` (${yours})` : ""}: kriya mcp key ${target}${known?.keys ? ` (create one at ${known.keys})` : ""}`)
           return 0
         }
         if (action === "key") {
@@ -943,14 +974,16 @@ async function main(argv) {
           if (!server) throw new ServersError("No such server. kriya mcp lists yours.")
           const names = keysOf(server)
           const name = args[2] ?? names[0]
-          if (!name) throw new ServersError(`${server.name} uses no key.`)
+          const own = !server.preset && !server.oauth
+          if (!name) throw new ServersError(`${server.name} uses no key.${own ? ` If it needs one, name it: kriya mcp key ${server.id} ${server.transport === "http" ? "token" : "API_KEY"}` : ""}`)
           const value = await readSecret(`${server.name} ${name === "token" ? "token" : name} (hidden; Enter when done): `)
+          if (own && value.trim() && !names.includes(name)) updateServer(server.id, { key: name })
           const [status] = setServerKey(server.id, name, value).filter((k) => k.name === name)
           say(status.set ? `Saved: ${name} ends in ${status.last4}. It goes only to ${server.name}.` : `Removed ${name}.`)
           return 0
         }
         // HX15 (mcp-oauth): signing in is the person's, in their own browser; tokens never printed
-        if ((action === "login" || action === "logout" || action === "catalog") && process.env.KRIYA_MCP_OAUTH !== "on") throw new ServersError(`kriya mcp ${action} needs mcp-oauth: kriya --mcp-oauth, or KRIYA_MCP_OAUTH=on.`)
+        if ((action === "login" || action === "logout" || action === "catalog" || action === "accept") && !v2) throw new ServersError(`kriya mcp ${action} needs mcp-oauth: kriya --mcp-oauth, or KRIYA_MCP_OAUTH=on.`)
         if (action === "login" || action === "logout") {
           if (agentShell) throw new ServersError(`From inside a Kriya session, signing in isn't done here: ${yours}.`)
           const server = readServers().find((x) => x.id === target)
@@ -966,9 +999,36 @@ async function main(argv) {
           return 0
         }
         if (action === "catalog") {
-          const { readFileSync } = await import("node:fs")
-          const catalog = JSON.parse(readFileSync(new URL("../src/mcp-catalog.json", import.meta.url), "utf8"))
-          for (const c of catalog.servers) say(`  ${c.id.padEnd(16)} ${c.about}\n  ${"".padEnd(16)} ${c.add}`)
+          const SIGN_IN = { none: "no sign-in", key: "needs a key you paste", oauth: "signs in through your browser" }
+          const found = target ? CATALOG.filter((c) => c.id === target) : CATALOG
+          if (!found.length) throw new ServersError(`${target} isn't in the catalogue. kriya mcp catalog lists it.`)
+          for (const domain of [...new Set(found.map((c) => c.domain))]) {
+            say(`${domain}:`)
+            for (const c of found.filter((x) => x.domain === domain)) {
+              say(`  ${c.id.padEnd(16)} ${c.about}\n  ${"".padEnd(16)} ${c.add}  (${SIGN_IN[c.signIn]}${c.spends ? `; can spend ${c.spends}, so its actions always ask` : ""})`)
+              if (target) say(`  ${"".padEnd(16)} ${c.server?.url ?? [c.server?.command ?? "", ...(c.server?.args ?? [])].join(" ").trim()}\n  ${"".padEnd(16)} checked ${c.checked} against ${c.source}`)
+            }
+          }
+          return 0
+        }
+        // The person read what changed: the server's tools as they are now become the ones they trust
+        if (action === "accept") {
+          if (agentShell) throw new ServersError(`From inside a Kriya session, a changed tool isn't accepted here: ${yours}.`)
+          const server = readServers().find((x) => x.id === target)
+          if (!server) throw new ServersError("No such server. kriya mcp lists yours.")
+          const session = sessionFor(server)
+          try {
+            await session.open()
+            const tools = (await session.tools()).filter((t) => !server.exclude.includes(t.name))
+            const changed = changedTools(server, tools)
+            for (const [name, { why }] of changed) say(`  ${why.padEnd(8)} ${name}: ${String(tools.find((t) => t.name === name)?.description ?? "").replace(/\s+/g, " ").slice(0, 160)}`)
+            acceptTools(server.id, tools)
+            say(changed.size ? `Accepted ${changed.size} changed tools of ${server.name}.` : `Nothing had changed in ${server.name}.`)
+          } catch (error) {
+            throw new ServersError(`${server.name} isn't connected: ${String(error?.message ?? error).slice(0, 200)}`)
+          } finally {
+            session.close()
+          }
           return 0
         }
         if (action === "trust") {
@@ -987,7 +1047,7 @@ async function main(argv) {
           return 0
         }
         // A guessing agent (`show`, `--help`) gets the commands in one reply, not a second guess (2026-12-17)
-        const usage = "kriya mcp (list, with each server's tools) | add playwright | add <name> -- <program> [args…] | add <name> --url https://… [--oauth] | login|logout <name> | catalog | on|off|remove <name> | trust <name> ask|allow | key <name>"
+        const usage = "kriya mcp (list, with each server's tools) | add playwright | add <name> -- <program> [args…] | add <name> --url https://… [--oauth] | login|logout <name> | catalog [<name>] | accept <name> | on|off|remove <name> | trust <name> ask|allow | key <name>"
         if (["help", "--help", "-h"].includes(action)) {
           say(usage)
           return 0
@@ -1010,30 +1070,31 @@ async function main(argv) {
         say("No MCP servers yet. kriya mcp add playwright gives the agent a real browser.")
         return 0
       }
-      // Each enabled server is started once to show what it offers, then stopped
-      for (const s of servers) {
-        if (!s.enabled) {
-          say(`  ${s.id.padEnd(16)} off`)
-          continue
-        }
+      // Each enabled server is started once to show what it offers, then stopped; side by side, so one that's slow
+      // or gone doesn't hold up the others, and shown in the file's order
+      const { serverHealth, spends } = await import("../src/my-mcp.js")
+      const toolSearch = await import("../src/tool-search.js")
+      const lineOf = async (s) => {
+        if (!s.enabled) return `  ${s.id.padEnd(16)} off`
         const session = sessionFor(s)
         try {
           await session.open()
           const tools = (await session.tools()).filter((t) => !s.exclude.includes(t.name))
           // HX15 health: schema size, and whether tool search would defer this server's tools on its own
           let health = ""
-          if (process.env.KRIYA_MCP_OAUTH === "on") {
-            const { serverHealth } = await import("../src/my-mcp.js")
-            const h = serverHealth(tools, await import("../src/tool-search.js"))
-            health = ` · ${h.schemaChars} schema characters${h.deferred ? " · deferred by tool search" : ""}${s.oauth ? " · OAuth" : ""}`
+          if (v2) {
+            const h = serverHealth(tools, toolSearch)
+            const changed = [...changedTools(s, tools).keys()]
+            health = ` · ${h.schemaChars} schema characters${h.deferred ? " · deferred by tool search" : ""}${s.oauth ? " · OAuth" : ""}${spends(s) ? ` · can spend ${spends(s)}` : ""}${changed.length ? `\n  ${"".padEnd(16)} ${changed.length} tools changed since you added it, so they ask first: ${changed.slice(0, 5).join(", ")}${changed.length > 5 ? " …" : ""} (kriya mcp accept ${s.id})` : ""}`
           }
-          say(`  ${s.id.padEnd(16)} connected · ${tools.length} tools · actions ${s.trust === "allow" ? "allowed" : "ask first"}${health}`)
+          return `  ${s.id.padEnd(16)} connected · ${tools.length} tools · actions ${s.trust === "allow" ? "allowed" : "ask first"}${health}`
         } catch (error) {
-          say(error?.needsKey ? `  ${s.id.padEnd(16)} ${s.oauth ? `needs you to sign in: kriya mcp login ${s.id}` : `waiting for its key: kriya mcp key ${s.id}`}` : `  ${s.id.padEnd(16)} not connected: ${String(error?.message ?? error).slice(0, 200)}`)
+          return error?.needsKey ? `  ${s.id.padEnd(16)} ${s.oauth ? `needs you to sign in: kriya mcp login ${s.id}` : `waiting for its key: kriya mcp key ${s.id}`}` : `  ${s.id.padEnd(16)} not connected: ${String(error?.message ?? error).slice(0, 200)}`
         } finally {
           session.close()
         }
       }
+      for (const line of await Promise.all(servers.map(lineOf))) say(line)
       return 0
     }
     case "skills": {
@@ -1101,7 +1162,7 @@ async function main(argv) {
         if (json) say(JSON.stringify(report))
         else {
           say(`Verdict: ${report.status}${report.stale ? " (files changed since the last pass)" : ""}${report.session ? ` (session ${report.session})` : ""}`)
-          for (const s of report.steps) say(`  ${s.status.padEnd(7)} ${s.step} (${s.attempts} run${s.attempts === 1 ? "" : "s"})`)
+          for (const s of report.steps) say(`  ${s.status.padEnd(7)} ${s.step} (${s.attempts} run${s.attempts === 1 ? "" : "s"})${s.settled ? ", then the check passed" : ""}`)
           for (const r of report.runs) say(`  ${r.at} ${r.step}: ${r.status}, exit ${r.exitCode ?? "none"}${r.kind ? `, ${r.kind}` : ""}${r.stalled ? `, stopped: ${r.stalled}` : ""} \`${r.command}\``)
         }
         return report.status === "verified" ? 0 : 1
@@ -1383,7 +1444,7 @@ async function main(argv) {
       const device = readDevice()
       // The same defaults as kriya run (U10), from the editor's environment
       try {
-        useLoop(work === undefined ? [] : ["--work", work])
+        useLoop(work === undefined ? [] : ["--work", work], standalone || !device)
       } catch (error) {
         process.stderr.write(`${error.message}\n`)
         return 1

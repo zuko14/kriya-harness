@@ -106,6 +106,8 @@ export function apply(ctx) {
   const log = ctx.logger("kriya-budget")
   const guard = budgetGuard(limits, { stopped: (reason, agent) => {
       log.warn(`turn stopped by its budget: ${reason}`)
+      // `kriya run` prints only the answer so far and exits 1: say why, where every profile's messages go
+      process.stderr.write(`kriya: stopped at this turn's limit (${reason}). Its changes so far are kept but not proven: see kriya verify status, or ask it to go on.\n`)
       // Auto-continue (src/continue.js) reads why, once the agent is idle
       if (agent) budgetStops.set(agent, reason)
     },

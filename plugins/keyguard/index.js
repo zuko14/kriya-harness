@@ -3,6 +3,7 @@ import { readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 
 import { kriyaHome } from "../../src/paths.js"
+import { HIDDEN, hideDeep, namedFiles, NOTE, projectSecrets } from "../../src/project-secrets.js"
 import { safeRealpath } from "../../src/skill-switches.js"
 
 // Own models (Kriya-Tavi docs/kriya-harness/OWN_MODELS.md): the person's API
@@ -59,27 +60,78 @@ export function redactKeys(text, hashes) {
   return text.length > MAX_SCAN ? `${out}${text.slice(MAX_SCAN)}` : out
 }
 
-/** tools/post-execute (outermost): the model-facing content, keys replaced */
+/** tools/post-execute (outermost): the model-facing content through `cleaner(exec)`; `note(exec)` is added when it hid something, and with `each` a value's strings are cleaned one by one, before they are JSON */
+const cleaned = (cleaner, { note = () => undefined, each = false } = {}) => async (exec, result, next) => {
+  const decision = await next()
+  if (decision?.kind !== "accept") return decision
+  const clean = cleaner(exec)
+  const said = () => [note(exec)].filter(Boolean).map((text) => ({ type: "text", text }))
+  if (Object.hasOwn(decision, "value")) {
+    const text = JSON.stringify(decision.value)
+    const safe = each ? JSON.stringify(hideDeep(decision.value, clean)) : clean(text)
+    return safe === text ? decision : { kind: "accept", content: [{ type: "text", text: safe }, ...said()], ...(decision.additionalContexts && { additionalContexts: decision.additionalContexts }) }
+  }
+  const source = decision.content ?? result.content ?? []
+  let changed = false
+  const content = source.map((block) => {
+    if (block?.type !== "text") return block
+    const text = clean(block.text)
+    if (text !== block.text) changed = true
+    return text === block.text ? block : { ...block, text }
+  })
+  return changed ? { ...decision, content: [...content, ...said()] } : decision
+}
+
+/** Kriya's own keys, replaced by hash */
 export function redactHook(source) {
   const current = typeof source === "function" ? source : () => source
-  return async (_exec, result, next) => {
-    const decision = await next()
+  return cleaned(() => {
     const hashes = current()
-    if (decision?.kind !== "accept") return decision
-    if (Object.hasOwn(decision, "value")) {
-      const text = JSON.stringify(decision.value)
-      const clean = redactKeys(text, hashes)
-      return clean === text ? decision : { kind: "accept", content: [{ type: "text", text: clean }], ...(decision.additionalContexts && { additionalContexts: decision.additionalContexts }) }
-    }
-    const source = decision.content ?? result.content ?? []
-    let changed = false
-    const content = source.map((block) => {
-      if (block?.type !== "text") return block
-      const text = redactKeys(block.text, hashes)
-      if (text !== block.text) changed = true
-      return text === block.text ? block : { ...block, text }
-    })
-    return changed ? { ...decision, content } : decision
+    return (text) => redactKeys(text, hashes)
+  })
+}
+
+/**
+ * The project's own secrets (src/project-secrets.js; owner, 2026-12-22): hidden in what a tool returns, so they
+ * never enter the conversation, and again in each request, for what comes in another way (a file the person
+ * mentions, a hook's text, a reviewer's prompt). Every model call of this process goes through `llm/stream`.
+ */
+export function projectGuard(project = projectSecrets()) {
+  const cwdOf = (agent) => agent?.session?.header?.cwd
+  const told = new WeakSet()
+  let clean = new WeakMap()
+  let version = 0
+  return {
+    // Returns nothing: a value here would end the event before the other listeners
+    created: ({ agent }) => void project.add(cwdOf(agent)),
+    results: cleaned(
+      (exec) => {
+        project.add(cwdOf(exec.agent))
+        project.refresh(namedFiles(exec.arguments, cwdOf(exec.agent)))
+        return project.hide
+      },
+      { each: true, note: ({ agent }) => (!agent || told.has(agent) ? undefined : (told.add(agent), NOTE)) }
+    ),
+    // A request is read-only here, so a cleaned one is sent in its place, as a call of its own: it comes through here
+    // again with nothing left to hide. First in line, so every other listener sees each request once, and clean
+    request(options, next) {
+      project.refresh()
+      if (version !== project.version) [clean, version] = [new WeakMap(), project.version]
+      const safeOf = (m) => {
+        if (!m || typeof m !== "object") return hideDeep(m, project.hide)
+        if (!clean.has(m)) clean.set(m, hideDeep(m, project.hide))
+        return clean.get(m)
+      }
+      const changed = {}
+      for (const key of project.size ? ["messages", "system"] : []) {
+        const value = options?.[key]
+        const safe = Array.isArray(value) ? value.map(safeOf) : safeOf(value)
+        if (Array.isArray(value) ? safe.some((m, i) => m !== value[i]) : safe !== value) changed[key] = safe
+      }
+      return Object.keys(changed).length ? this.stream({ ...options, ...changed }) : next()
+    },
+    // Written back, the name would replace the person's real value
+    guard: (exec) => (JSON.stringify(exec?.arguments ?? "").includes(HIDDEN) ? `That text has a value Kriya hid from you (${HIDDEN}…]). ${NOTE}` : undefined),
   }
 }
 
@@ -160,5 +212,9 @@ export function apply(ctx) {
   const base = String(process.env.KRIYA_KEY_HASHES ?? "").split(",").filter((h) => /^[0-9a-f]{64}$/.test(h))
   // First in line, so it wraps every other listener and sees the final result
   ctx.on("tools/post-execute", redactHook(secretHashes(kriyaHome(), base)), true)
-  ctx.tools.guard((exec) => fileGuard(exec) ?? storeGuard(exec))
+  const project = projectGuard()
+  ctx.on("agent/created", project.created)
+  ctx.on("tools/post-execute", project.results, true)
+  ctx.on("llm/stream", project.request, true)
+  ctx.tools.guard((exec) => fileGuard(exec) ?? storeGuard(exec) ?? project.guard(exec))
 }

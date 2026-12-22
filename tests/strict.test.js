@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -9,7 +9,7 @@ import { parseError, readHook, syntaxHook, toolsToHide } from "../plugins/loop/i
 import { builderPrompt, runStep, savePlan, validatePlan } from "../src/loop.js"
 import { affectedTests, importers, MAX_READ_LINES, outline, outlineText, ReconError, readPage } from "../src/recon.js"
 import { ladder, PLAN_LIMITS, silencers, syntaxCommand, taskKind, weakenedTest } from "../src/strict.js"
-import { confirmCheck, readProgress, trajectory, verdict, verifyStep } from "../src/verify.js"
+import { holdInvariants, confirmCheck, readProgress, trajectory, verdict, verifyStep } from "../src/verify.js"
 import { freshHome } from "./helpers.js"
 
 // The strict loop, recon and JIT tools, in parts: scripted checks and real
@@ -142,6 +142,31 @@ test("ST-CK-01: invariants, weakened tests and silencers refuse a change the che
   assert.equal(quiet.failure, "silenced")
 })
 
+test("LIVE-27: a protected file with uncommitted changes must stay as it was when the plan was made, not as committed", async () => {
+  freshHome()
+  const dir = repo({ "db/schema.js": "1\n", "db/other.js": "1\n", "a.js": "1\n" })
+  const plan = async (invariants) => {
+    savePlan(dir, "s", { ...ONE, invariants }, undefined, { strict: true })
+    await holdInvariants(dir, "s")
+  }
+  const check = async () => (await verifyStep({ cwd: dir, sessionId: "s", step: "all", run: runner().run, guard: true, strict: {} })).failure
+  // Someone's own work in progress, and a file git doesn't know yet
+  writeFileSync(join(dir, "db/schema.js"), "2\n")
+  writeFileSync(join(dir, "db/new.js"), "1\n")
+  await plan(["db/*"])
+  writeFileSync(join(dir, "a.js"), "2\n")
+  assert.notEqual(await check(), "invariant broken", "nothing protected moved since the plan")
+  writeFileSync(join(dir, "db/new.js"), "2\n")
+  assert.equal(await check(), "invariant broken", "changed after the plan")
+  writeFileSync(join(dir, "db/new.js"), "1\n")
+  writeFileSync(join(dir, "db/other.js"), "2\n")
+  assert.equal(await check(), "invariant broken", "a clean one still answers to the commit")
+  await plan(["db/*"])
+  assert.equal(await check(), "invariant broken", "a new plan doesn't accept what the last one forbade")
+  writeFileSync(join(dir, "db/other.js"), "1\n")
+  assert.notEqual(await check(), "invariant broken", "put back")
+})
+
 test("ST-CK-03: a changed expectation keeps its assertion count, but fails on the committed test", async () => {
   freshHome()
   const dir = repo({ "a.test.js": "assert.equal(f(), 1)\n", "src.md": "x\n" })
@@ -163,6 +188,56 @@ test("ST-CK-02: acceptance commands can only fail a pass; Read only runs nothing
   const read = runner()
   await verifyStep({ cwd: dir, sessionId: "r", step: "all", run: read.run, strict: { readOnly: true } })
   assert.deepEqual(read.seen, ["npm test"])
+})
+
+test("LIVE-16: acceptance commands wait for the plan's last step, and the plan isn't verified without them", async () => {
+  freshHome()
+  const dir = repo({ "a.md": "1\n" })
+  let built = false
+  const { run, seen } = runner(PASS, (c) => (c === "python3 pipeline.py" && !built ? { exitCode: 2, timedOut: false, output: "can't open file 'pipeline.py'" } : PASS))
+  const plan = { ...ONE, steps: [{ title: "schema", done_when: "x" }, { title: "pipeline", done_when: "y" }], acceptance: ["python3 pipeline.py"] }
+  const step = (n) => verifyStep({ cwd: dir, sessionId: "s", step: `${n} ${plan.steps[n - 1].title}`, run, guard: true, strict: {} })
+  savePlan(dir, "s", plan, undefined, { strict: true })
+  assert.equal((await step(1)).status, "pass", "step 2 writes the file this command needs")
+  assert.ok(!seen.includes("python3 pipeline.py"))
+  const last = await step(2)
+  assert.deepEqual([last.status, last.failure, last.verdict], ["fail", "acceptance", "failed"])
+  built = true
+  assert.equal((await step(2)).verdict, "verified")
+})
+
+test("LIVE-17: a blocked step run again builds nothing and names what really failed", async () => {
+  freshHome()
+  const dir = repo({ "a.md": "1\n" })
+  const { run } = runner(PASS, (c) => (c === "npm run lint" ? { exitCode: 1, timedOut: false, output: "lint: no-undef at a.js:3" } : PASS))
+  savePlan(dir, "s", { ...ONE, acceptance: ["npm run lint"] }, undefined, { strict: true })
+  let built = 0
+  const once = () => runStep({ cwd: dir, sessionId: "s", n: 1, spawn: async () => (built++, { output: [], stopReason: "completed" }), verify: (label) => verifyStep({ cwd: dir, sessionId: "s", step: label, run, guard: true, strict: {} }), guard: {} })
+  assert.equal((await once()).status, "blocked")
+  const spent = built
+  const again = await once()
+  assert.deepEqual([again.status, again.command, again.builders.length, built], ["blocked", "npm run lint", 0, spent])
+  assert.match(again.output, /no-undef/)
+  const direct = await verifyStep({ cwd: dir, sessionId: "s", step: "1 one", run, guard: true, strict: {} })
+  assert.deepEqual([direct.status, direct.command], ["blocked", "npm run lint"])
+})
+
+test("LIVE-18: where the plan has a test role repair a committed test, a pass that needs it stops the step at once; other steps keep their attempts", async () => {
+  freshHome()
+  // "split": the code is one step and the test role's repair the next, as a live lead planned it
+  for (const [role, spent] of [["sdet", 1], ["split", 1], ["backend", 4]]) {
+    const dir = repo({ "a.test.js": "assert.equal(f(), 1)\n" })
+    const onTheOriginal = async () => (readFileSync(join(dir, "a.test.js"), "utf8").includes("1)") ? { exitCode: 1, timedOut: false, output: "AssertionError: flaky" } : PASS)
+    const repair = { title: "one", role: role === "backend" ? role : "sdet", done_when: "x", files: ["a.test.js"] }
+    savePlan(dir, "s", { ...ONE, steps: role === "split" ? [{ title: "code", role: "backend", done_when: "y", files: ["a.js"] }, { ...repair, title: "test" }] : [repair] }, undefined, { strict: true, roles: ["sdet", "backend"] })
+    let built = 0
+    const spawn = async () => (writeFileSync(join(dir, "a.test.js"), `assert.equal(f(), 2) // ${++built}\n`), { output: [], stopReason: "completed" })
+    const done = await runStep({ cwd: dir, sessionId: "s", n: 1, spawn, verify: (label) => verifyStep({ cwd: dir, sessionId: "s", step: label, run: onTheOriginal, guard: true, strict: {} }), guard: { snapshot: async () => readFileSync(join(dir, "a.test.js"), "utf8"), restore: async (text) => writeFileSync(join(dir, "a.test.js"), text) } })
+    assert.deepEqual([done.status, built, done.verdict], ["blocked", spent, "blocked"], role)
+    if (role !== "backend") assert.match(done.stalled, /a\.test\.js changed.*once the person commits it/)
+    // Told to commit it, the person must find it there; any other blocked step's files go back
+    assert.equal(readFileSync(join(dir, "a.test.js"), "utf8").includes("2)"), role !== "backend", role)
+  }
 })
 
 test("ST-RD-01: a bug fix must be red on the old code, then green; the old code comes back to the new", async () => {

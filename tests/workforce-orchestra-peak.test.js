@@ -205,7 +205,7 @@ test("WT-ORC-19: the worst-case builder prompt leaves a 32K local worker most of
       goal: long(2000),
       kind: "feature_dag",
       steps: Array.from({ length: 7 }, (_, i) => ({ title: `${i} ${long(300)}`, done_when: long(1000), files: Array(30).fill(long(400)), blueprint: { approach: long(5000), symbols: Array(50).fill(long(500)), edge_cases: Array(50).fill(long(500)), verify: long(5000) } })),
-      invariants: Array(30).fill(long(400)),
+      invariants: Array(30).fill("y".repeat(400)), // not the same path as `files`: a plan can't forbid what it changes (LIVE-36)
       acceptance: Array(10).fill(long(400)),
     },
     { v2: true, strict: true, blueprint: true }

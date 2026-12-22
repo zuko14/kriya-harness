@@ -3,6 +3,7 @@ import { defineTool } from "@deepseek-ai/dsh-tools"
 import { runner } from "../repo/repo.js"
 import { forPerson, gDeployed, gRelease, personsOnly, productionAllowed, readRelease, readState, recordReady, recordSmoke, ReleaseError } from "../../src/release.js"
 import { projectRoot } from "../../src/skill-switches.js"
+import { DECLINED } from "../../src/outward.js"
 
 // Harness 2.0 W17, deploy (Kriya-Tavi docs/kriya-harness/upgrade_2.0/
 // DELIVERY_AND_STABILITY.md; WD-21, WD-22). release_check runs G-RELEASE;
@@ -20,7 +21,6 @@ export const name = "kriya-deploy"
 export const inject = ["tools", "workingDirectory", "shell", "shellEnv"]
 
 const OBJECT = { schema: { type: "object", additionalProperties: true, properties: {} } }
-const DECLINED = "The person didn't approve it (in Auto, Read only or Full access mode Kriya can't ask, so it refuses: use Ask mode)."
 
 /**
  * Adapters whose CLI behaviour spike S1 confirmed from the provider's own

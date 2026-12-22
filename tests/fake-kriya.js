@@ -480,7 +480,7 @@ export async function startFakeKriya(script = {}) {
       }
       for (const word of reply.content.split(/(?<= )/))
         event({ ...base, choices: [{ index: 0, delta: { content: word }, finish_reason: null }] })
-      event({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })
+      event({ ...base, choices: [{ index: 0, delta: {}, finish_reason: reply.finish ?? "stop" }] })
       event({ ...base, choices: [], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } })
       res.end("data: [DONE]\n\n")
       return

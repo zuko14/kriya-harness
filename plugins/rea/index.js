@@ -69,9 +69,9 @@ export function findTools(catalog, query) {
 
 /**
  * The smallest MCP client over stdio (newline-delimited JSON-RPC).
- * @param {{ command: string, args: string[], env?: object, cwd?: string, spawnChild?: typeof spawn }} options
+ * @param {{ command: string, args: string[], env?: object, cwd?: string, spawnChild?: typeof spawn, shell?: boolean, startMs?: number }} options
  */
-export function mcpClient({ command, args, env = cleanEnv(), cwd, spawnChild = spawn, shell = false }) {
+export function mcpClient({ command, args, env = cleanEnv(), cwd, spawnChild = spawn, shell = false, startMs = START_TIMEOUT_MS }) {
   let child
   let nextId = 1
   let buffer = ""
@@ -82,7 +82,7 @@ export function mcpClient({ command, args, env = cleanEnv(), cwd, spawnChild = s
     child = undefined
     buffer = ""
   }
-  const request = (method, params, { timeoutMs = CALL_TIMEOUT_MS, signal } = {}) =>
+  const request = (method, params, { timeoutMs = CALL_TIMEOUT_MS, signal, late = "" } = {}) =>
     new Promise((done, fail) => {
       // A child that already exited (its "close" may still be queued) can't answer
       if (!child || child.exitCode != null || child.signalCode != null) return fail(new Error("REA isn't running."))
@@ -95,7 +95,7 @@ export function mcpClient({ command, args, env = cleanEnv(), cwd, spawnChild = s
         action(value)
       }
       const abort = () => finish(fail)(new Error("Stopped."))
-      const timer = setTimeout(() => finish(fail)(new Error(`REA didn't answer within ${Math.round(timeoutMs / 1000)} s.`)), timeoutMs)
+      const timer = setTimeout(() => finish(fail)(new Error(`REA didn't answer within ${Math.round(timeoutMs / 1000)} s.${late}`)), timeoutMs)
       signal?.addEventListener("abort", abort, { once: true })
       pending.set(id, { done: finish(done), fail: finish(fail) })
       child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`)
@@ -136,7 +136,7 @@ export function mcpClient({ command, args, env = cleanEnv(), cwd, spawnChild = s
           for (const { fail } of [...pending.values()]) fail(new Error(`REA's answer passed ${MAX_LINE} characters; ask for less (a narrower detail, fewer source_paths).`))
         }
       })
-      await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "kriya-harness", version: "1" } }, { timeoutMs: START_TIMEOUT_MS })
+      await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "kriya-harness", version: "1" } }, { timeoutMs: startMs, late: " Its first use downloads it from npm, which can take longer than that: try again, and npm goes on from what it already has." })
       child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`)
     },
     async tools() {
@@ -195,8 +195,8 @@ export function tools(host) {
     (starting ??= (async () => {
       if (host.client.running && catalog) return
       if (!(await host.approve(exec, `Start REA (rea-agents@${REA_VERSION} from npm) for reverse engineering`))) throw new Error("REA needs the person's OK to start, and didn't get it. In Auto or Read only mode it can't ask: use Ask mode.")
-      await host.client.start()
       try {
+        await host.client.start()
         catalog = await host.client.tools()
       } catch (error) {
         // Started but unusable: not left running

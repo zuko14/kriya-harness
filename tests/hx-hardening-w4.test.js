@@ -34,7 +34,7 @@ import { safeRealpath } from "../src/skill-switches.js"
 const tmp = (name) => safeRealpath(mkdtempSync(join(tmpdir(), `kriya-w4-${name}-`)))
 const sh = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" })
 const writeJson = (file, value) => writeFileSync(file, `${JSON.stringify(value)}\n`, { mode: 0o600 })
-const json = (body, status = 200) => ({ ok: status < 400, status, json: async () => body })
+const json = (body, status = 200) => ({ headers: new Headers(), ok: status < 400, status, json: async () => body })
 
 function signedInHome({ token = "tok-1", expiresAt = Date.now() + 3_600_000 } = {}) {
   const home = freshHome()
@@ -74,11 +74,13 @@ test("W4-03: discover() tries RFC 8414's path-aware URL first, then the root one
   }
   const pathAware = await discover("https://mcp.example.com/mcp", { fetchImpl: fetchImpl("https://auth.example.com/.well-known/oauth-authorization-server/t1") })
   assert.equal(pathAware.token, meta.token_endpoint)
-  assert.equal(seen[1], "https://auth.example.com/.well-known/oauth-authorization-server/t1")
+  // Where the resource's own details are looked for (RFC 9728) comes first; this is about the sign-in service's
+  const asked = () => seen.filter((u) => u.startsWith("https://auth.example.com/"))
+  assert.equal(asked()[0], "https://auth.example.com/.well-known/oauth-authorization-server/t1")
   seen.length = 0
   const root = await discover("https://mcp.example.com/mcp", { fetchImpl: fetchImpl("https://auth.example.com/.well-known/oauth-authorization-server") })
   assert.equal(root.authorization, meta.authorization_endpoint)
-  assert.deepEqual(seen.slice(1), ["https://auth.example.com/.well-known/oauth-authorization-server/t1", "https://auth.example.com/.well-known/oauth-authorization-server"])
+  assert.deepEqual(asked(), ["https://auth.example.com/.well-known/oauth-authorization-server/t1", "https://auth.example.com/.well-known/oauth-authorization-server"])
 })
 
 test("W4-04: a stray /callback (wrong state, no code) gets 400 and the sign-in keeps waiting for the real one", async () => {

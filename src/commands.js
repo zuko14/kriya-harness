@@ -48,6 +48,23 @@ export const RESERVED_COMMANDS = Object.freeze([
   // Harness 3.1's /clear (plugins/clear, HXR-80)
   "clear",
 ])
+// Which switch gives the app each command; the rest of Kriya's are work modes
+const BY_SWITCH = { clear: "KRIYA_CLEAR_COMMAND", btw: "KRIYA_SIDE", "btw-read": "KRIYA_SIDE" }
+const MODE_COMMANDS = new Set(["quick", "boost", "investigate", "marathon", "swarm", "lean", "work", "design", "review", "test", "refactor", "migrate", "frontend", "ship", "security", "learn"])
+
+/**
+ * What the agent is told when a command of Kriya's reaches it as text. Only the app runs commands: DSH's editor
+ * bridge and headless runs send every line to the agent, which then says it ran (a live run answered "Cleared").
+ * @returns {string | undefined}
+ */
+export function unrunCommand(text, env = process.env) {
+  const name = /^\s*\/([a-z][a-z0-9_-]*)(?=\s|$)/.exec(String(text ?? ""))?.[1]
+  const flag = Object.hasOwn(BY_SWITCH, name) ? BY_SWITCH[name] : MODE_COMMANDS.has(name) ? "KRIYA_WORK_MODES" : undefined
+  if (!flag || env[flag] !== "on") return undefined
+  const instead = name === "clear" ? "nothing was cleared; a new session starts clean" : BY_SWITCH[name] ? "it isn't kept out of this conversation" : `the mode didn't change; they can start Kriya with --work${name === "work" ? "" : ` ${name}`}`
+  return `Commands run only in Kriya's own window. This \`/${name}\` arrived as plain text, so it did not run: ${instead}. Say that to the person first, and never that it worked. Then do what the rest of their message asks, if anything.`
+}
+
 export const COMMAND_FIELDS = Object.freeze(["mode", "description"])
 const MAX_TEMPLATE = 8000
 

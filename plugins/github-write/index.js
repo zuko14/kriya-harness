@@ -2,6 +2,9 @@ import { defineTool } from "@deepseek-ai/dsh-tools"
 
 import { ACTIONS, actionHash, approvalText, auditOf, executeAction, GithubWriteError, preview, REVIEW_EVENTS, runGh, validateAction } from "../../src/github-write.js"
 import { record } from "../../src/runrecord.js"
+import { DECLINED } from "../../src/outward.js"
+
+export { DECLINED }
 
 // GitHub pull request writes, node half (Harness 3.1, switch github-write; Kriya-Tavi REAUDIT HXR-71).
 // The agent's gh_pr_write runs only after the person approves the exact action and text through DSH's
@@ -15,7 +18,6 @@ export const name = "kriya-github-write"
 export const inject = ["tools"]
 export const TOOL = "gh_pr_write"
 export const ROUTE = "/api/kriya.github-write"
-export const DECLINED = "The person didn't approve it (in Auto, Read only or Full access mode Kriya can't ask, so it refuses: use Ask mode)."
 
 const OBJECT = { schema: { type: "object", additionalProperties: true, properties: {} } }
 

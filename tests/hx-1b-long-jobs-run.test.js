@@ -126,3 +126,19 @@ test("HX1B-JOBS-RUN-03: a detached process is refused before it starts; off, DSH
   assert.match(results(on.chats.at(-1).body)[0], /run_in_background: true/)
   assert.doesNotMatch(JSON.stringify(off.chats.at(-1).body), /Long commands|bash-[0-9a-f]+ ·/)
 })
+
+test("LIVE-23: on the real DSH, a sandboxed agent can't start an app through the system", { skip, timeout: 300_000 }, async () => {
+  const arm = async (env) => {
+    let asked = false
+    const { run, chats } = await spikeRun({
+      job: "Start it",
+      env,
+      // No such app: were the command to run, `open` itself would say so
+      chat: (body) => (!body.tools?.length ? { content: "Title" } : asked ? { content: "Done." } : ((asked = true), call("bash", { command: "open -g -a KriyaNoSuchApp", description: "Start it" }))),
+    })
+    assert.equal(run.code, 0, run.stderr.slice(-800))
+    return results(chats.at(-1).body)[0]
+  }
+  assert.match(await arm({ KRIYA_LONG_JOBS: "on" }), /outside the sandbox.*did not run/s)
+  assert.doesNotMatch(await arm({}), /outside the sandbox/, "off, nothing changes")
+})

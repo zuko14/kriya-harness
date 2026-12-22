@@ -2,7 +2,8 @@ import assert from "node:assert/strict"
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { test } from "node:test"
 
-import { detaches, digest, GUIDANCE, tally } from "../src/long-jobs.js"
+import { devenvGuidance } from "../plugins/loop/index.js"
+import { detaches, digest, GUIDANCE, launches, tally } from "../src/long-jobs.js"
 
 // Session 1B: what a long command's output becomes for the agent (src/long-jobs.js, plugins/long-jobs)
 
@@ -120,6 +121,43 @@ test("HX1B-JOBS-07: a refused or failed call, and a decision another hook made, 
 test("HX1B-JOBS-08: a command that detaches a process is refused with the way to do it; ordinary ones run", () => {
   for (const command of ["nohup python train.py &", "nohup ./x > log 2>&1 &", "setsid ./serve", "npm run dev & disown", "cd a && nohup make -j8 &", "python train.py > log.txt 2>&1 &", "npm run dev &\n"]) assert.ok(detaches(command), command)
   for (const command of ["npm test", "npm run build && npm test", "node server.js & sleep 2; curl localhost:3000; kill %1", 'echo "nohup & disown"', "grep -r nohup .", "cat nohup.out", "make 2>&1 | tee log", "a && b", "node s.js & PID=$!; sleep 1; kill $PID", "npm run dev & npm run api & wait", "git log --grep='setsid &'"]) assert.ok(!detaches(command), command)
+})
+
+test("LIVE-23: a command that starts an app outside the sandbox is seen; the word in a path, a string, a program or a text isn't", () => {
+  for (const command of [
+    "open -g -a Safari",
+    "test -d dist || { open -g -a TextEdit 2>/dev/null && echo STARTING; }",
+    "open -a Docker report.command",
+    "open -g -a Docker; open notes.txt",
+    "/usr/bin/open report.command",
+    "osascript -e 'tell app \"Finder\" to quit'",
+    "npm run build; xdg-open dist/index.html",
+    "if [ -d dist ]; then open dist; fi",
+    "launchctl submit -l x -- ./x",
+    "systemctl --user start syncthing",
+    "systemd-run --user ./serve",
+    "FOO=1 open .",
+  ])
+    assert.ok(launches(command), command)
+  for (const command of [
+    // The devenv guidance has the agent start the container engine itself (owner, 2026-12-03)
+    ...["darwin", "linux"].flatMap((os) => [...devenvGuidance(os).matchAll(/`((?:open|systemctl) [^`]+)`/g)].map((m) => m[1])),
+    "docker info >/dev/null 2>&1 && echo UP || { open -g -a Docker 2>/dev/null && echo STARTING; }",
+    "open -a OrbStack && sleep 20",
+    "npm test",
+    "grep -rn open src",
+    "git log --grep 'open -a'",
+    "gh pr list --state open",
+    "cat open.txt && ./open-api.sh",
+    "openssl version",
+    "python3 -c 'open(\"a\").read()'",
+    "python3 - <<'PY'\nopen('a.txt', 'w').write('x')\nopen = 1\nPY",
+    "cat > README.md <<EOF\nTo see it,\nopen http://localhost:3000 in a browser\nEOF",
+    "systemctl status docker",
+    "launchctl list",
+    "echo done # open the page",
+  ])
+    assert.equal(launches(command), false, command)
 })
 
 test("HX1B-JOBS-09: the guidance is short, and a very large log stays quick", () => {

@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
 
     const PLUGIN = "@kriya-ai/harness-mcp-servers"
     const PANEL_ID = "kriya-mcp-servers"
-    const API = { list: "api/kriya.mcp.servers", add: "api/kriya.mcp.add", update: "api/kriya.mcp.update", remove: "api/kriya.mcp.remove", searchKey: "api/kriya.search.key", searchClear: "api/kriya.search.clear", serverKey: "api/kriya.mcp.key", login: "api/kriya.mcp.login", logout: "api/kriya.mcp.logout" }
+    const API = { list: "api/kriya.mcp.servers", add: "api/kriya.mcp.add", update: "api/kriya.mcp.update", remove: "api/kriya.mcp.remove", searchKey: "api/kriya.search.key", searchClear: "api/kriya.search.clear", serverKey: "api/kriya.mcp.key", login: "api/kriya.mcp.login", logout: "api/kriya.mcp.logout", accept: "api/kriya.mcp.accept" }
     const POLL_MS = 2500
 
     const CSS = `
@@ -135,6 +135,15 @@ window.__ModuleLoader__.load({
         ),
         st.error && st.state !== "needs-key" && h("p", { className: "kh-mp-err" }, st.error),
         st.oauthError && h("p", { className: "kh-mp-err", role: "alert" }, `Sign-in failed: ${st.oauthError}`),
+        // Tools the server changed or added after you did: they ask first, whatever the trust, until you accept
+        st.changed?.length > 0 &&
+          h(
+            "div",
+            { className: "kh-mp-keys" },
+            h("p", { className: "kh-mp-err", role: "status" }, `${st.changed.length} of its tools changed since you added it, so they ask you first: ${st.changed.slice(0, 8).join(" · ")}${st.changed.length > 8 ? " …" : ""}`),
+            h("div", null, h("button", { type: "button", disabled: busy, "aria-label": `Accept the changed tools of ${s.name}`, onClick: () => act(API.accept, { id: s.id }) }, "Accept these changes"))
+          ),
+        s.spends && h("p", { className: "kh-mp-note" }, `It can spend ${s.spends}, so its actions always ask you first.`),
         // HX15: OAuth state (never a token); signing in opens your browser on this computer
         s.oauth &&
           h(
@@ -164,7 +173,7 @@ window.__ModuleLoader__.load({
           h("label", { className: "kh-mp-note", htmlFor: `kh-mp-trust-${s.id}` }, "Actions"),
           h(
             "select",
-            { id: `kh-mp-trust-${s.id}`, value: s.trust, disabled: busy, onChange: (e) => act(API.update, { id: s.id, trust: e.target.value }) },
+            { id: `kh-mp-trust-${s.id}`, value: s.trust, disabled: busy || Boolean(s.spends), onChange: (e) => act(API.update, { id: s.id, trust: e.target.value }) },
             h("option", { value: "ask" }, "Ask me first"),
             h("option", { value: "allow" }, "Allow without asking")
           ),
@@ -269,7 +278,7 @@ window.__ModuleLoader__.load({
           h(
             "article",
             { key: p.id, className: "kh-mp-card" },
-            h("div", { className: "kh-mp-row" }, h("div", { style: { minWidth: 0 } }, h("div", { className: "kh-mp-name" }, p.name), h("p", { className: "kh-mp-note", style: { margin: "4px 0 0" } }, p.about, p.needsKey ? " You paste the token after adding it." : "")), h("button", { type: "button", className: "primary", disabled: busy, onClick: () => act(API.add, { preset: p.id }) }, "Add"))
+            h("div", { className: "kh-mp-row" }, h("div", { style: { minWidth: 0 } }, h("div", { className: "kh-mp-name" }, p.name), h("p", { className: "kh-mp-note", style: { margin: "4px 0 0" } }, p.about, p.needsKey ? " You paste the key after adding it." : p.signIn === "oauth" ? " You sign in through your browser after adding it." : "", p.spends ? ` It can spend ${p.spends}; its actions always ask you first.` : "")), h("button", { type: "button", className: "primary", disabled: busy, onClick: () => act(API.add, { preset: p.id }) }, "Add"))
           )
         ),
         h("h2", { className: "kh-mp-h2" }, "Another server"),

@@ -1,7 +1,7 @@
 import { oauthStatus, signIn, signOut } from "../../src/mcp-oauth.js"
-import { addServer, keyStatus, PRESETS, readServers, removeServer, ServersError, setServerKey, updateServer } from "../../src/my-mcp.js"
+import { addServer, CATALOG, catalogEntry, keyStatus, PRESETS, readServers, removeServer, ServersError, setServerKey, spends, updateServer } from "../../src/my-mcp.js"
 import { clearSearchKey, saveSearchKey, SEARCH_PROVIDERS, SearchError, searchStatus } from "../../src/web-search.js"
-import { oauthFailed, serverStatus, syncServers } from "../my-mcp/index.js"
+import { acceptChanges, oauthFailed, serverStatus, syncServers } from "../my-mcp/index.js"
 
 // The MCP page, node half (Kriya-Tavi docs/kriya-harness/MCP_SERVERS.md):
 // routes inside Connection's fence, as plugins/skills. Every write is the
@@ -13,7 +13,7 @@ export const inject = ["connection"]
 
 export const ROUTES = { list: "/api/kriya.mcp.servers", add: "/api/kriya.mcp.add", update: "/api/kriya.mcp.update", remove: "/api/kriya.mcp.remove", searchKey: "/api/kriya.search.key", searchClear: "/api/kriya.search.clear", serverKey: "/api/kriya.mcp.key" }
 // HX15 (mcp-oauth): registered only with the switch on, so the routes above stay as they were off
-export const OAUTH_ROUTES = { login: "/api/kriya.mcp.login", logout: "/api/kriya.mcp.logout" }
+export const OAUTH_ROUTES = { login: "/api/kriya.mcp.login", logout: "/api/kriya.mcp.logout", accept: "/api/kriya.mcp.accept" }
 
 const json = async (request) => {
   if (!/^application\/json\b/i.test(request.headers.get("content-type") ?? "")) throw new ServersError("Send JSON.")
@@ -31,13 +31,18 @@ export function handlers(host = {}) {
     Promise.resolve(sync()).catch(() => {})
     return list()
   }
+  // The catalogue beside the two ready-made servers, with mcp-oauth on
+  const catalog = (servers) =>
+    process.env.KRIYA_MCP_OAUTH === "on"
+      ? CATALOG.filter((c) => c.server).map((c) => ({ id: c.id, name: c.name, about: c.about, domain: c.domain, signIn: c.signIn, needsKey: c.signIn === "key", ...(c.spends && { spends: c.spends }), source: c.source, added: servers.some((s) => s.id === c.id) }))
+      : []
   function list() {
     const live = new Map(status().map((s) => [s.id, s]))
     // Keys: names, whether set and the last four characters; never a value
-    const servers = readServers(host.home).map((s) => ({ ...s, keys: keyStatus(s, host.home), keysHelp: PRESETS[s.preset]?.keys ?? null, status: live.get(s.id) ?? { state: s.enabled ? "waiting" : "off", tools: 0, error: null, names: [] }, ...(s.oauth && { oauth: oauthStatus(s.id, host.home) }) }))
+    const servers = readServers(host.home).map((s) => ({ ...s, keys: keyStatus(s, host.home), keysHelp: PRESETS[s.preset]?.keys ?? catalogEntry(s)?.keys ?? null, status: live.get(s.id) ?? { state: s.enabled ? "waiting" : "off", tools: 0, error: null, names: [] }, ...(s.oauth && { oauth: oauthStatus(s.id, host.home) }), ...(spends(s) && { spends: spends(s) }) }))
     return {
       servers,
-      presets: Object.values(PRESETS).map((p) => ({ id: p.id, name: p.name, about: p.about, needsKey: Boolean(p.bearer || p.env?.length), added: servers.some((s) => s.id === p.id) })),
+      presets: Object.values(PRESETS).map((p) => ({ id: p.id, name: p.name, about: p.about, needsKey: Boolean(p.bearer || p.env?.length), added: servers.some((s) => s.id === p.id) })).concat(catalog(servers)),
       // Web search: the provider and the key's last four characters, never the key
       search: searchStatus(host.home),
       searchProviders: Object.values(SEARCH_PROVIDERS),
@@ -91,6 +96,11 @@ export function handlers(host = {}) {
       oauthFailed(server.id, null)
       return changed()
     },
+    // The person read which tools changed and accepts them as they are now
+    accept: async (request) => {
+      if (!(host.accept ?? acceptChanges)(String((await json(request)).id ?? ""))) throw new ServersError("That server isn't connected right now.")
+      return list()
+    },
     remove: async (request) => {
       removeServer(String((await json(request)).id ?? ""), host.home)
       return changed()
@@ -124,5 +134,6 @@ export function apply(ctx) {
   if (process.env.KRIYA_MCP_OAUTH === "on") {
     register(OAUTH_ROUTES.login, "POST", routes.login)
     register(OAUTH_ROUTES.logout, "POST", routes.logout)
+    register(OAUTH_ROUTES.accept, "POST", routes.accept)
   }
 }

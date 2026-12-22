@@ -134,26 +134,50 @@ export function capResult(result, { text: maxText = MAX_RESULT_TEXT, data: maxDa
   return capped
 }
 
+/** Why a request didn't get an answer, in words: fetch says only "fetch failed" */
+function reachError(url, error, ms) {
+  if (error instanceof McpError) return error
+  const code = error?.cause?.code ?? error?.code
+  const why =
+    error?.name === "TimeoutError" ? `didn't answer within ${Math.round(ms / 1000)} s`
+    : code === "ENOTFOUND" || code === "EAI_AGAIN" ? "wasn't found: check the address and this computer's connection"
+    : code === "ECONNREFUSED" ? "isn't running (connection refused)"
+    : /redirect/i.test(String(error?.cause?.message ?? "")) ? "redirects to another address, which Kriya doesn't follow: use the server's own address"
+    : `couldn't be reached${typeof code === "string" ? ` (${code})` : ""}`
+  return new McpError(`${url.host} ${why}.`)
+}
+
 /** One server's session: initialize, list, call. `fetchImpl` for tests. */
-export function mcpSession(address, { fetchImpl = fetch, timeoutMs = 30_000, bearer } = {}) {
+export function mcpSession(address, { fetchImpl = fetch, timeoutMs = 30_000, callMs = 120_000, bearer } = {}) {
   const url = serverUrl(address)
   let session
+  // What the server agreed to at initialize; the spec wants it on every later request
+  let protocol = PROTOCOL
   let id = 0
-  const post = async (body, signal) => {
-    const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": PROTOCOL }
+  const post = (body, signal) => {
+    const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": protocol }
     if (session) headers["mcp-session-id"] = session
     // Only for a server the person added with its token (src/my-mcp.js); the owner's registry never has one
     if (bearer) headers.authorization = `Bearer ${bearer}`
-    const response = await fetchImpl(url, { method: "POST", headers, body: JSON.stringify(body), redirect: "error", signal: signal ?? AbortSignal.timeout(timeoutMs) })
-    const next = response.headers.get("mcp-session-id")
-    if (next) session = next
-    return response
+    return fetchImpl(url, { method: "POST", headers, body: JSON.stringify(body), redirect: "error", signal })
   }
-  async function request(method, params, signal) {
+  async function exchange(method, params, signal, reopened) {
     const want = ++id
     const response = await post({ jsonrpc: "2.0", id: want, method, params }, signal)
+    const next = response.headers.get("mcp-session-id")
+    if (next) session = next
+    // The server forgot this session (idle, restarted): the spec's 404 says it ran nothing, so open again and ask once more
+    if (response.status === 404 && session && method !== "initialize" && !reopened) {
+      session = undefined
+      await open(signal)
+      return exchange(method, params, signal, true)
+    }
     if ((response.status === 401 || response.status === 403) && bearer) throw new McpError(`The server refused the token (${response.status}): check or replace it on the MCP page.`)
-    if (response.status === 401 && !bearer) throw new McpError("The server needs a token (401). Remove it and add it again with \"It needs a token\" ticked, then paste the token.")
+    if (response.status === 401 && !bearer) {
+      const browser = /resource_metadata/.test(response.headers.get("www-authenticate") ?? "") ? " Or, since it signs in through your browser, add it with --oauth." : ""
+      throw new McpError(`The server needs a token (401). Remove it and add it again with "It needs a token" ticked, then paste the token.${browser}`)
+    }
+    if (response.status === 429) throw new McpError(`The server is limiting requests (429)${/^\d{1,5}$/.test(response.headers.get("retry-after") ?? "") ? `: try again in ${response.headers.get("retry-after")} s` : ": try again in a minute"}.`)
     if (!response.ok) throw new McpError(`The server answered ${response.status}.`)
     const type = response.headers.get("content-type") ?? ""
     let message
@@ -173,10 +197,29 @@ export function mcpSession(address, { fetchImpl = fetch, timeoutMs = 30_000, bea
     if (message.error) throw new McpError(`The server refused: ${String(message.error.message ?? "error").slice(0, 300)}`)
     return message.result
   }
+  // The time limit holds beside the turn's own signal: Stop ends a call at once, and a silent server can't hold the turn
+  async function request(method, params, signal, ms = timeoutMs) {
+    const limit = AbortSignal.timeout(ms)
+    try {
+      return await exchange(method, params, signal ? AbortSignal.any([signal, limit]) : limit)
+    } catch (error) {
+      if (signal?.aborted) throw new McpError("Cancelled.")
+      throw reachError(url, error, ms)
+    }
+  }
+  async function open(signal) {
+    protocol = PROTOCOL
+    const agreed = await exchange("initialize", { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: "kriya-harness", version: CLIENT_VERSION } }, signal)
+    if (typeof agreed?.protocolVersion === "string" && /^[\w.-]{1,32}$/.test(agreed.protocolVersion)) protocol = agreed.protocolVersion
+    await post({ jsonrpc: "2.0", method: "notifications/initialized" }, signal)
+  }
   return {
     async open() {
-      await request("initialize", { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: "kriya-harness", version: CLIENT_VERSION } })
-      await post({ jsonrpc: "2.0", method: "notifications/initialized" })
+      try {
+        await open(AbortSignal.timeout(timeoutMs))
+      } catch (error) {
+        throw reachError(url, error, timeoutMs)
+      }
     },
     async tools() {
       const all = []
@@ -189,7 +232,7 @@ export function mcpSession(address, { fetchImpl = fetch, timeoutMs = 30_000, bea
       }
       return all
     },
-    call: (name, args, signal) => request("tools/call", { name, arguments: args ?? {} }, signal),
+    call: (name, args, signal) => request("tools/call", { name, arguments: args ?? {} }, signal, callMs),
     // Harness 3.0 HX15: any other request (resources, prompts) for the person's own servers (src/my-mcp.js)
     rpc: (method, params, signal) => request(method, params, signal),
   }

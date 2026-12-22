@@ -34,6 +34,8 @@ const DATA_PATH = /(^|\/)(actions|queries|app)\//
 const MONEY = /\b\w*(amount|price|paise|rupee|inr|usd|cost|fee|tax|gst|charge|balance|total|salary)\w*\b/i
 // Not toFixed: replayed on real commits it was only ever display
 const FLOAT_MATH = /\bparseFloat\(|\bfloat\(|[*/]\s*\d+\.\d+|\b\d+\.\d+\s*\*/
+// Trains or scores a model: a price it predicts is a number to learn from, not money to book
+const MODEL = /\b(?:import|from)\s+(?:sklearn|torch|tensorflow|keras|xgboost|lightgbm|catboost|statsmodels)\b|train_test_split|(?:\b|_)(?:mae|rmse|mape)(?:\b|_)|mean[ _](?:absolute|squared)[ _]error|\by_(?:train|test|pred)\b/i
 const IDENTITY = "userId|user_id|ownerId|owner_id|tenantId|tenant_id|role|isAdmin|is_admin|plan|price"
 const UNTRUSTED = "body|json\\(\\)|searchParams|formData|query|params|headers"
 
@@ -52,7 +54,7 @@ const RULES = [
   },
   {
     rule: "financial precision",
-    applies: (rel) => !UI.test(rel),
+    applies: (rel, _facts, file) => !UI.test(rel) && !MODEL.test(file),
     match: (text) => MONEY.test(text) && FLOAT_MATH.test(text),
     why: "does money math in floats; keep integers (paise, micros) and use the project's money helpers",
   },
@@ -84,7 +86,7 @@ export function sentinel(diffs, facts = {}) {
     for (const { line, text } of addedLines(before, after)) {
       const skip = COMMENT.test(text) || text.length > MAX_LINE
       for (const r of RULES) {
-        if ((skip && !r.anywhere) || !r.applies(rel, facts)) continue
+        if ((skip && !r.anywhere) || !r.applies(rel, facts, after)) continue
         if (typeof r.match === "function" ? r.match(text) : r.match.test(text)) found.push({ file: rel, line, rule: r.rule, why: r.why })
       }
     }
@@ -265,6 +267,20 @@ const said = (value) => clean(value).length >= MIN_TEXT && !BLANK.test(clean(val
 export const MIN_FAILURES = 2
 
 /**
+ * The file a covered_by names: models write "test/a.test.js mocks the clock" or "tests/test_a.py::test_null", and the
+ * check needs the path alone. "" when a sentence names no file. shortcut: a path with a space in it needs backticks.
+ */
+function coveredFile(value) {
+  const text = clean(value)
+  const bare = (word) => word.replace(/^["'(`]+/, "").replace(/(?:::|#|:\d).*$/, "").replace(/["'`),:;.]+$/, "")
+  const named = (word) => /[^/\\]\.[a-z]\w*$/i.test(word)
+  const words = text.split(" ").map(bare)
+  if (words.length === 1) return words[0]
+  const files = [...[...text.matchAll(/`([^`]+)`/g)].map((m) => bare(m[1])), ...words].filter(named)
+  return files.find((word) => /[/\\]|\.(?:test|spec)\./.test(word)) ?? files[0] ?? ""
+}
+
+/**
  * The pre-mortem a plan must carry: how this could fail and what will prove it
  * doesn't, what else shares this surface, and which bad inputs were thought
  * through. `covered_by` turns a hypothesis into an obligation: the file must
@@ -274,15 +290,23 @@ export const MIN_FAILURES = 2
  */
 export function checkPremortem(input, steps) {
   if (!input && steps < 2) return {}
-  const name = (what) => ({ problem: `This plan needs a pre-mortem before anything is built: premortem.${what}.` })
-  const failures = (Array.isArray(input?.failures) ? input.failures : []).filter((f) => said(f?.what)).map((f) => ({ what: clean(f.what), coveredBy: clean(f.covered_by ?? f.coveredBy) }))
+  const sent = Array.isArray(input?.failures) ? input.failures : []
+  const failures = sent.filter((f) => said(f?.what)).map((f) => ({ what: clean(f.what), coveredBy: coveredFile(f.covered_by ?? f.coveredBy) }))
   const distinct = new Set(failures.map((f) => f.what.toLowerCase()))
-  if (distinct.size < MIN_FAILURES) return name(`failures: at least ${MIN_FAILURES} different ways this could crash or misbehave, each with covered_by, the test file that will prove it can't`)
   const open = failures.find((f) => !f.coveredBy)
-  if (open) return name(`failures: "${open.what}" needs covered_by, the test file that will prove it can't happen`)
   const radius = (Array.isArray(input?.blast_radius) ? input.blast_radius : []).filter(said).map(clean)
-  if (!radius.length) return name("blast_radius: the other features, tables or routes that share this surface")
   const negatives = (Array.isArray(input?.negatives) ? input.negatives : []).filter(said).map(clean)
-  if (!negatives.length) return name("negatives: the bad inputs to handle (nulls, empty states, boundary values, timeouts)")
+  // Everything that is missing, at once: an agent told one thing at a time sends the plan again for each
+  const missing = []
+  if (distinct.size < MIN_FAILURES) {
+    const silent = sent.length - failures.length
+    const count = !sent.length ? "you sent none" : silent ? `${silent} of the ${sent.length} you sent have no \`what\` that says how it breaks` : `you sent ${distinct.size}`
+    missing.push(`failures: at least ${MIN_FAILURES} different ways this could crash or misbehave, each with covered_by, the test file that will prove it can't (${count})`)
+  }
+  if (open) missing.push(`failures: "${open.what}" needs covered_by, the path of the test file that will prove it can't happen`)
+  if (!radius.length) missing.push("blast_radius: the other features, tables or routes that share this surface")
+  if (!negatives.length) missing.push("negatives: the bad inputs to handle (nulls, empty states, boundary values, timeouts)")
+  if (missing.length)
+    return { problem: `This plan needs a pre-mortem before anything is built. Missing: ${missing.map((m) => `premortem.${m}`).join("; ")}. Its shape: {"failures": [{"what": "how it breaks", "covered_by": "test/a.test.js"}, …], "blast_radius": ["…"], "negatives": ["…"]}` }
   return { premortem: { failures: failures.slice(0, 6), blastRadius: radius.slice(0, 12), negatives: negatives.slice(0, 12) } }
 }

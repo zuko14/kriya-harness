@@ -160,7 +160,7 @@ export const MODE_CATALOG = Object.freeze({
     guidance: [
       "Kriya mode: Ship. Get the work ready to merge; never merge, and never push a default branch.",
       "1. Run release_check (G-RELEASE) on the current commit; a draft pull request (pr_create) is refused until it passes.",
-      "2. Commit on a kriya/ branch, push it and open the draft pull request; the person approves each.",
+      "2. Commit on a kriya/ branch, push it and open the draft pull request; the person approves each. Do this yourself, not as a plan step: a builder can't ask the person.",
       "3. Report the checks, the gates and the pull request's address.",
     ].join("\n"),
   },
@@ -262,6 +262,15 @@ const STRONG = {
 // A UI noun with a build verb is Frontend; without one, it's a question (left to pickWork)
 const NEEDS_CHANGE = new Set(["frontend", "migrate", "refactor"])
 
+// Acting on a numbered pull request ("post this comment on PR 7", "merge pull request 7") asks for no review
+const PR_ACTION = /^\s*(?:(?:now|then|and|please|can you|could you)[ ,]+)*(?:post|comment|reply|respond|merge|close|reopen|open|push|approve|label)\b/i
+const ASKS_REVIEW = /\breview|look over|sanity[- ]check/i
+
+// The request tells the agent to change something: the verb itself, as an instruction. "I changed it, review it" and "is it safe
+// to add…" don't; nor does writing the review up. Review and Security only report and have no edit tools, so they never fit it
+const ORDERS =
+  /(?:^|[.!?:;,\n]\s*(?:[-*•]|\d+[.)])?\s*|\b(?:and|then|please|can you|could you|you to|let's|(?:want|need) to)\s+)(?:also |now |then |please )*(?:(?:fix|implement|add|build|remove|delete|update|change|harden|rename|replace|upgrade|set up|convert|patch|protect|secure|encrypt|sanitize|escape|enable|prevent)\b|(?:write|create|make)\b(?! sure\b)(?!(?: up)?(?: [\w-]+){0,2} (?:reviews?|audit|report|summary|findings|threat model)\s*(?:$|[.,;:!?\n]|(?:of|on|for|about|with|and)\b)))/i
+
 /**
  * The mode for one request by code (MODES §7): one of the nine new modes (or Investigate, for a
  * request that opens as research) when exactly one signal fits, else undefined (the caller falls
@@ -282,6 +291,8 @@ export function pickWork3(request, { images = 0 } = {}) {
     hits.add(mode)
   }
   if (images > 0 && changes) hits.add("frontend")
+  if (ORDERS.test(text)) for (const m of ["review", "security"]) hits.delete(m)
+  if (hits.has("review") && PR_ACTION.test(text) && !ASKS_REVIEW.test(text)) hits.delete("review")
   // A review or security audit asks about code; a UI word in it ("review my page") doesn't make it Frontend
   if (hits.has("review") || hits.has("security")) hits.delete("frontend")
   // Tests named with a fix verb are Test ("fix the flaky test"), unless it says fix the bug

@@ -4,7 +4,7 @@
 //     OpenAI-compatible API takes reasoning_effort "none" for that (checked on Ollama 0.40.19: its
 //     `think: false` is ignored there). KRIYA_LOCAL_THINK=on always thinks, off never does;
 //   - tool calls: a small model's slightly broken arguments (code fences, trailing commas, bare
-//     keys, Python literals) are repaired before DSH sees them; anything still unparseable passes
+//     keys, Python literals; a provider's markup between fields) are repaired before DSH sees them; anything still unparseable passes
 //     on unchanged, so DSH reports it to the model as before;
 //   - one request at a time (localQueue): two local calls on a 16 GB machine fight for memory.
 
@@ -87,11 +87,45 @@ const isObjectJson = (s) => {
   }
 }
 
+// What a call writes, runs or says can hold this markup as its own text, and never makes a field
+const PAYLOAD = new Set(["content", "new_string", "old_string", "text", "code", "patch", "body", "message", "command", "sandbox_permissions", "justification"])
+const FIELD = /<\/arg_value>\s*<arg_key>(\w+)<\/arg_key>(?:\s|<\/arg_key>|<arg_value>)*/
+
+/**
+ * GLM writes a call as `<arg_key>name</arg_key><arg_value>…</arg_value>`. When one opening tag is missing, some
+ * providers read everything after it as part of the field before (LIVE-33): the call parses, its later fields are
+ * gone, and the model can't see why. Here they become fields again, as the model wrote them; undefined when there
+ * are none, or when one of them arrived as well.
+ */
+function unpackFields(args) {
+  let out
+  for (const [field, value] of Object.entries(args)) {
+    if (typeof value !== "string" || PAYLOAD.has(field) || !FIELD.test(value)) continue
+    const [own, ...rest] = value.split(new RegExp(FIELD, "g"))
+    out ??= { ...args }
+    out[field] = own
+    for (let i = 0; i < rest.length; i += 2) {
+      const name = rest[i]
+      if (Object.hasOwn(out, name) || PAYLOAD.has(name)) return undefined
+      const text = rest[i + 1].replace(/\s*<\/arg_value>\s*$/, "").trim()
+      try {
+        out[name] = JSON.parse(text)
+      } catch {
+        out[name] = text
+      }
+    }
+  }
+  return out
+}
+
 /** A tool call's arguments as JSON text: unchanged when they parse, else repaired when that's possible */
 export function repairArguments(text) {
   const raw = String(text ?? "").trim()
   if (!raw) return "{}"
-  if (isObjectJson(raw)) return text
+  if (isObjectJson(raw)) {
+    const unpacked = raw.includes("arg_key") ? unpackFields(JSON.parse(raw)) : undefined
+    return unpacked ? JSON.stringify(unpacked) : text
+  }
   let s = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "")
   const start = s.indexOf("{")
   const end = s.lastIndexOf("}")
@@ -186,7 +220,7 @@ export function repairingStream({ passthrough = false } = {}) {
         const i = Number.isInteger(f?.index) ? f.index : `n${args.size}`
         if (typeof f?.function?.arguments === "string") args.set(i, (args.get(i) ?? "") + f.function.arguments)
       }
-    return [...args.values()].some((a) => a.trim() !== "" && !isObjectJson(a.trim()))
+    return [...args.values()].some((a) => a.trim() !== "" && (!isObjectJson(a.trim()) || repairArguments(a) !== a))
   }
   const settle = (controller) => {
     const events = held

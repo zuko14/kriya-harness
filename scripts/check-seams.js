@@ -492,6 +492,25 @@ export const SEAMS = [
     must: [/policy\.mode === "danger-full-access" \? void 0 : await this\.ctx\.sandbox\.confine\(/],
     users: "plugins/shell-offline",
   },
+  // Connector & live-test session (2026-12-22)
+  {
+    seam: "the shell and file tools ask ctx.sandboxPolicy.resolve for their mode inside the call, and the sandbox runs what it says",
+    file: "dsh-tool-bash/lib/index.js",
+    must: [/resolveSandboxPolicy = \(exec\) => sandboxPolicy\?\.resolve\(/, /async execute\(args, exec\) \{\s*const standingPolicy = resolveSandboxPolicy\(exec\);/],
+    users: "src/report-only.js",
+  },
+  {
+    seam: "every tool body runs inside the tools/execute waterfall",
+    file: "dsh-tools/lib/index.js",
+    must: [/waterfall\(carrier, "tools\/execute", mutableExec, \(\) => this\.dispatchToolBody\(mutableExec\)\)/],
+    users: "src/report-only.js",
+  },
+  {
+    seam: "every model call passes the llm/stream waterfall, whose listeners get the request and the runtime",
+    file: "dsh-llm/lib/types/index.d.ts",
+    must: [/'llm\/stream'\(this: LlmRuntime, options: GenerateOptions, next: \(\) => AsyncIterable<StreamChunk>\)/, /stream\(options: GenerateOptions\): AsyncIterable<StreamChunk>;/],
+    users: "plugins/keyguard (project secrets)",
+  },
   {
     seam: "a session's permission preset by name",
     file: "dsh-permission-presets/lib/types/index.d.ts",

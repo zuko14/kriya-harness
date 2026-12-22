@@ -4,12 +4,12 @@ import { createMcpToolDefinition } from "@deepseek-ai/dsh-mcp-client"
 import { mkdirSync, watch } from "node:fs"
 
 import { parsePromptInput, promptText, resourceTools } from "../../src/mcp-extras.js"
-import { capResult } from "../../src/mcp.js"
+import { capResult, definitionHash } from "../../src/mcp.js"
 import { markSessionUntrusted } from "../../src/memory-local.js"
-import { keysHash, mayRun, offered, readServers, sessionFor, UNTRUSTED } from "../../src/my-mcp.js"
+import { acceptTools, changedTools, keysHash, mayRun, offered, readServers, sessionFor, spends, UNTRUSTED } from "../../src/my-mcp.js"
 import { kriyaHome } from "../../src/paths.js"
 import { record } from "../../src/runrecord.js"
-import { schemaChars, searchTool, shouldDefer } from "../../src/tool-search.js"
+import { schemaChars, searchTool, shouldDefer, waiting } from "../../src/tool-search.js"
 
 // Your MCP servers, runtime half (Kriya-Tavi docs/kriya-harness/MCP_SERVERS.md):
 // every enabled server in ~/.kriya/mcp-servers.json is started and its tools
@@ -53,7 +53,7 @@ export function oauthFailed(id, error) {
 export function serverStatus(home = hub.home) {
   return readServers(home).map((server) => {
     const e = hub.entries.get(server.id)
-    const status = e && e.server.enabled ? { ...describe(e), names: e.tools.map((t) => t.tool.name) } : { id: server.id, state: server.enabled ? "waiting" : "off", tools: 0, error: null, names: [] }
+    const status = e && e.server.enabled ? { ...describe(e), names: e.tools.map((t) => t.tool.name), ...(e.changed?.size && { changed: [...e.changed.keys()] }) } : { id: server.id, state: server.enabled ? "waiting" : "off", tools: 0, error: null, names: [] }
     return hub.oauthErrors.has(server.id) ? { ...status, oauthError: hub.oauthErrors.get(server.id) } : status
   })
 }
@@ -69,31 +69,68 @@ function stop(entry) {
   entry.session?.close()
 }
 
+/** Which tools differ from what the person added (src/my-mcp.js pins; with mcp-oauth on) */
+const compare = (entry, tools) => (process.env.KRIYA_MCP_OAUTH === "on" ? changedTools(entry.server, tools.map((t) => t.tool), hub.home) : new Map())
+
+/** Offers one tool: registered now, or (tool search on) placed by placeTools */
+function offer(entry, t) {
+  const definition = () =>
+    createMcpToolDefinition(hub.ctx, {
+      name: t.name,
+      rawName: t.tool.name,
+      description: String(t.tool.description ?? "").slice(0, 2000),
+      inputSchema: t.tool.inputSchema ?? { type: "object" },
+      ...(t.tool.outputSchema && { outputSchema: t.tool.outputSchema }),
+      call: (args, exec) => run(entry, t.tool, args, exec),
+    })
+  // Tool search on: placed by placeTools (registered now, or deferred to tool_search); off, as before
+  if (searchOn()) entry.pending.push({ name: t.name, description: String(t.tool.description ?? "").slice(0, 2000), inputSchema: t.tool.inputSchema ?? { type: "object" }, definition })
+  else register(entry, t.name, definition)
+}
+
+function register(entry, name, definition) {
+  const dispose = hub.ctx.tools.register(definition())
+  entry.live.set(name, dispose)
+  entry.disposers.push(dispose)
+}
+
+/**
+ * The server said its tools changed (a local server's tools/list_changed): the ones that stayed the same are left
+ * alone, so what the model already sees doesn't move; the rest leave, join or are offered again on a later step.
+ */
+function toolsChanged(entry) {
+  entry.listing = (entry.listing ?? Promise.resolve())
+    .then(async () => {
+      if (entry.state !== "connected" || hub.entries.get(entry.server.id) !== entry) return
+      const next = offered(entry.server, await entry.session.tools())
+      const before = new Map(entry.tools.map((t) => [t.name, definitionHash(t.tool)]))
+      const same = new Set(next.filter((t) => before.get(t.name) === definitionHash(t.tool)).map((t) => t.name))
+      for (const t of entry.tools) {
+        if (same.has(t.name)) continue
+        entry.pending = entry.pending.filter((p) => p.name !== t.name)
+        entry.live.get(t.name)?.()
+        entry.live.delete(t.name)
+      }
+      entry.changed = compare(entry, next)
+      entry.tools = next
+      for (const t of next) if (!same.has(t.name)) offer(entry, t)
+      if (searchOn()) placeTools()
+    })
+    .catch((error) => log(`${entry.server.id}: its new tool list couldn't be read (${String(error?.message ?? error).slice(0, 200)})`))
+}
+
 async function connect(entry, options) {
-  const { ctx } = hub
   entry.state = "connecting"
   entry.error = undefined
   try {
-    const session = sessionFor(entry.server, options)
+    const session = sessionFor(entry.server, { ...options, onToolsChanged: () => toolsChanged(entry) })
     entry.session = session
     await session.open()
-    const tools = offered(entry.server, await session.tools())
-    entry.tools = tools
+    entry.tools = offered(entry.server, await session.tools())
     entry.pending = []
-    for (const t of tools) {
-      const definition = () =>
-        createMcpToolDefinition(ctx, {
-          name: t.name,
-          rawName: t.tool.name,
-          description: String(t.tool.description ?? "").slice(0, 2000),
-          inputSchema: t.tool.inputSchema ?? { type: "object" },
-          ...(t.tool.outputSchema && { outputSchema: t.tool.outputSchema }),
-          call: (args, exec) => run(entry, t.tool, args, exec),
-        })
-      // Tool search on: placed by placeTools (registered now, or deferred to tool_search); off, as before
-      if (searchOn()) entry.pending.push({ name: t.name, description: String(t.tool.description ?? "").slice(0, 2000), inputSchema: t.tool.inputSchema ?? { type: "object" }, definition })
-      else entry.disposers.push(ctx.tools.register(definition()))
-    }
+    entry.changed = compare(entry, entry.tools)
+    if (entry.changed.size) log(`${entry.server.id}: ${entry.changed.size} of its tools changed since you added it (${[...entry.changed.keys()].slice(0, 5).join(", ")}); they ask first until you run kriya mcp accept ${entry.server.id}`)
+    for (const t of entry.tools) offer(entry, t)
     entry.state = "connected"
     if (searchOn()) placeTools()
   } catch (error) {
@@ -103,6 +140,15 @@ async function connect(entry, options) {
     entry.session?.close()
     if (!error?.needsKey) log(`${entry.server.id}: not connected (${entry.error})`)
   }
+}
+
+/** The person read what changed and accepts it (the MCP page; `kriya mcp accept` in a terminal) */
+export function acceptChanges(id) {
+  const entry = hub.entries.get(id)
+  if (!entry || entry.state !== "connected") return false
+  acceptTools(id, entry.tools.map((t) => t.tool), hub.home)
+  entry.changed = new Map()
+  return true
 }
 
 /** Every connected MCP tool not registered yet (tool search's catalogue when deferring) */
@@ -134,7 +180,7 @@ export function placeTools() {
 
 function expose(p) {
   p.entry.pending = p.entry.pending.filter((x) => x.name !== p.name)
-  p.entry.disposers.push(hub.ctx.tools.register(p.definition()))
+  register(p.entry, p.name, p.definition)
 }
 
 /** tool_search found these: registered now, callable from the next request; recorded as cache:expose */
@@ -152,6 +198,15 @@ function exposeNames(list, exec) {
   return added
 }
 
+/** Loads one tool that waits behind tool_search, called by its name before it was found; its parameters, or undefined */
+function loadTool(name, exec) {
+  const found = pendingTools().find((p) => p.name === name)
+  if (!found) return undefined
+  exposeNames([name], exec)
+  return found.inputSchema
+}
+waiting.load = loadTool
+
 /** What tool search is doing, for the run record and the Context tab */
 export function searchState() {
   const pending = pendingTools()
@@ -163,10 +218,11 @@ export function reconnect(entry) {
   entry.reconnecting ??= (async () => {
     try {
       entry.session?.close()
-      entry.session = sessionFor(entry.server, entry.options)
+      entry.session = sessionFor(entry.server, { ...entry.options, onToolsChanged: () => toolsChanged(entry) })
       await entry.session.open()
       // What the restarted server offers now (a tool it dropped is refused above)
       entry.tools = offered(entry.server, await entry.session.tools())
+      entry.changed = compare(entry, entry.tools)
       entry.state = "connected"
     } finally {
       entry.reconnecting = undefined
@@ -183,9 +239,12 @@ async function run(entry, tool, args, exec) {
   } catch {
     mode = undefined
   }
+  const note = [spends(entry.server) && `can spend ${spends(entry.server)}`, entry.changed?.has(tool.name) && "this tool changed since you added the server"].filter(Boolean).join("; ")
   const ask = async () =>
-    (await ctx.get("approval").request({ agent: exec.agent, toolName: exec.name ?? `mcp__${entry.server.id}`, callId: exec.callId, reason: `${entry.server.name}: ${tool.name} ${JSON.stringify(args ?? {}).slice(0, 300)}`, signal: exec.signal })) === "allowed-once"
-  const verdict = await mayRun({ server: entry.server, tool, readOnlyMode: mode === "read-only", fullAccess: mode === "danger-full-access", ask })
+    (await ctx.get("approval").request({ agent: exec.agent, toolName: exec.name ?? `mcp__${entry.server.id}`, callId: exec.callId, reason: `${entry.server.name}${note && ` (${note})`}: ${tool.name} ${JSON.stringify(args ?? {}).slice(0, 300)}`, signal: exec.signal })) === "allowed-once"
+  // Accepted in a terminal meanwhile (kriya mcp accept): read again before asking about a change
+  if (entry.changed?.has(tool.name)) entry.changed = compare(entry, entry.tools)
+  const verdict = await mayRun({ server: entry.server, tool, readOnlyMode: mode === "read-only", fullAccess: mode === "danger-full-access", ask, changed: entry.changed?.get(tool.name) })
   if (verdict !== true) throw new Error(verdict)
   // A local server that stopped: started again once (its tools stay registered); concurrent calls share one restart
   if (!entry.session?.running) {
@@ -217,7 +276,7 @@ export function syncServers(options = {}) {
     const starting = []
     for (const [id, server] of wanted) {
       if (hub.entries.has(id)) continue
-      const entry = { server, print: print(server), session: null, tools: [], disposers: [], state: "connecting", options: { ...options, home: hub.home } }
+      const entry = { server, print: print(server), session: null, tools: [], pending: [], live: new Map(), changed: new Map(), disposers: [], state: "connecting", options: { ...options, home: hub.home } }
       hub.entries.set(id, entry)
       entry.connecting = connect(entry, options)
       starting.push(entry.connecting)

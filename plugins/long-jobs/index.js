@@ -1,8 +1,8 @@
-import { DETACHED, detaches, GUIDANCE, logKeeper, postExecute, tally } from "../../src/long-jobs.js"
+import { DETACHED, detaches, GUIDANCE, LAUNCHED, launches, logKeeper, postExecute, tally } from "../../src/long-jobs.js"
 
 // Long commands (switch long-jobs, src/long-jobs.js). Off unless --long-jobs: the row is disabled, and nothing here
 // loads. It starts nothing itself: it follows DSH's own job registry, sums a shell job's output up when the agent
-// reads it, and refuses a command that would leave a process DSH can't end.
+// reads it, and refuses a command that would leave a process DSH can't end or start one outside its sandbox.
 
 export const name = "kriya-long-jobs"
 export const inject = ["jobs", "tools", "systemPrompt"]
@@ -47,6 +47,11 @@ export function apply(ctx, _config, env = process.env) {
       spillsOf: (id) => view(id)?.output?.spillPaths ?? [],
     })
   )
-  ctx.on("tools/pre-execute", (exec, next) => (exec.name === "bash" && detaches(exec.arguments?.command) ? { kind: "deny", reason: DETACHED } : next()))
+  const sandboxed = (exec) => !["danger-full-access", undefined].includes(ctx.get?.("sandboxPolicy")?.resolve({ session: exec.agent?.session })?.mode)
+  ctx.on("tools/pre-execute", (exec, next) => {
+    if (exec.name !== "bash") return next()
+    if (detaches(exec.arguments?.command)) return { kind: "deny", reason: DETACHED }
+    return launches(exec.arguments?.command) && sandboxed(exec) ? { kind: "deny", reason: LAUNCHED } : next()
+  })
   ctx.systemPrompt.section({ name: "kriya:long-jobs", order: 10244, interpolate: false, text: ({ scope } = {}) => (scope && ctx.tools.schemas(scope).some((t) => t.name === "job_output") ? GUIDANCE : "") })
 }

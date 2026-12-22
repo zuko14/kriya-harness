@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
 import { test } from "node:test"
 
-import { cleanEnv, findTools, staticTool, tools } from "../plugins/rea/index.js"
+import { cleanEnv, findTools, mcpClient, staticTool, tools } from "../plugins/rea/index.js"
 import { brief, isReverseEngineering } from "../src/intent.js"
 
 const CATALOG = [
@@ -72,4 +73,26 @@ test("REA-07: only tools reading a file on disk skip the question", () => {
 test("REA-06: the server's environment has nothing secret-looking", () => {
   assert.deepEqual(cleanEnv({ PATH: "/bin", KRIYA_DEVICE_TOKEN: "x", OPENAI_API_KEY: "y", DSH_HOME: "z", HOME: "/h" }), { PATH: "/bin", HOME: "/h" })
   assert.equal(findTools(CATALOG, "zzz").length, 0)
+})
+
+test("LIVE-26: a start that takes too long is stopped before the next one, so none is left running", async () => {
+  // The first answers nothing (npm still downloading); the second is a small MCP server
+  const silent = "setInterval(() => {}, 1000)"
+  const server = `require("node:readline").createInterface({ input: process.stdin }).on("line", (l) => { const m = JSON.parse(l); if (m.id) console.log(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: m.method === "tools/list" ? { tools: ${JSON.stringify(CATALOG)} } : {} })) })`
+  const children = []
+  const spawnChild = (_command, _args, options) => {
+    const child = spawn(process.execPath, ["-e", children.length ? server : silent], options)
+    children.push(child)
+    return child
+  }
+  const gone = (child) => child.exitCode !== null || child.signalCode !== null || new Promise((done) => child.once("exit", () => done(true)))
+  const client = mcpClient({ command: "npx", args: [], spawnChild, startMs: 3000 })
+  const [find] = tools({ client, readOnly: () => false, approve: async () => true })
+  await assert.rejects(find.execute({ query: "binary" }, {}), /didn't answer within 3 s\. Its first use downloads it from npm.*try again/)
+  assert.equal(client.running, false)
+  assert.ok(await gone(children[0]), "the first one was stopped")
+  assert.equal(JSON.parse(await find.execute({ query: "binary" }, {}))[0].name, "open_binary")
+  assert.equal(children.length, 2)
+  client.stop()
+  assert.ok(await gone(children[1]))
 })
