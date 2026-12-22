@@ -281,7 +281,9 @@ test("W3-08: tool-repair matches a symlinked root; Linux tsc runs without a /tmp
   mkdirSync(join(ts, "node_modules", ".bin"), { recursive: true })
   writeFileSync(join(ts, "node_modules", ".bin", "tsc"), "")
   const tsc = (platform) => detectCheckers(ts, { path: () => false, platform }).find((c) => c.id === "tsc")?.command("src/a.ts")
-  assert.doesNotMatch(tsc("linux"), /--incremental|tsbuildinfo|\/tmp/)
-  assert.match(tsc("linux"), /--noEmit -p tsconfig\.json --pretty false$/)
+  const linux = tsc("linux")
+  // Check only the flags after the binary path: on Linux runners the scratch project itself lives under /tmp
+  assert.match(linux, / --noEmit -p tsconfig\.json --pretty false$/)
+  assert.doesNotMatch(linux.slice(linux.indexOf(" --noEmit")), /--incremental|tsbuildinfo|\/tmp/i)
   assert.match(tsc("darwin"), /--noEmit --incremental --tsBuildInfoFile '/)
 })
