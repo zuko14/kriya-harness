@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { delimiter, dirname, join } from "node:path"
@@ -88,7 +89,9 @@ test("HX1B-TOOLS-03: a program is found by looking, run only for its version, in
 
 test("HX1B-TOOLS-04: a program that hangs costs its time limit, not the session", { skip: !posix && "uses sh scripts" }, async () => {
   // A wrapper that starts something else, as version managers do: both must end
-  const bin = fakeBin({ psql: 'sleep 30 & echo $! > "$(dirname "$0")/pid"; wait' })
+  const bin = fakeBin({ psql: '[ "$1" = first ] && exit; sleep 30 & echo $! > "$(dirname "$0")/pid"; wait' })
+  // macOS looks a new program over the first time it starts, for up to seconds; that isn't what the limit is about
+  execFileSync(join(bin, "psql"), ["first"])
   const start = performance.now()
   const seen = await probe(["psql"], { env: { PATH: `${bin}${delimiter}/bin${delimiter}/usr/bin` }, timeoutMs: 1500 }) // long enough for a busy computer to start the script
   assert.ok(performance.now() - start < 5000)

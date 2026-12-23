@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { exec, execFileSync, spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
@@ -172,7 +173,32 @@ test("W6-06c: a real PowerShell gives a Node new enough the option beside its ow
   assert.equal(run(asks, { NODE_OPTIONS: "" }).stdout.trim(), "--test-isolation=none")
   assert.equal(run(asks, { NODE_OPTIONS: "--no-warnings" }).stdout.trim(), "--no-warnings --test-isolation=none")
   assert.equal(run(asks, { NODE_OPTIONS: "--test-isolation=process" }).stdout.trim(), "--test-isolation=process")
+  // An older Node refuses to start with it, so there the command runs as it would have
+  const old = mkdtempSync(join(tmpdir(), "kriya-oldnode-"))
+  writeFileSync(join(old, "node.cmd"), "@if defined NODE_OPTIONS exit /b 9\r\n@echo old\r\n")
+  const PATH = [old, join(process.env.SystemRoot, "System32"), join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0")].join(";")
+  const { Path: _, ...rest } = process.env
+  const older = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", asks], { encoding: "utf8", env: { ...rest, PATH, NODE_OPTIONS: "" } })
+  assert.equal(older.stdout.trim(), "old", older.stderr)
   assert.equal(run(windowsCommand("node -e 'process.exit(3)'", { policy: { mode: "workspace-write" } })).status, 1, "a failure stays one")
+})
+
+test("W6-06d: in DSH's real Windows sandbox a test file runs, and only because of it", { skip: process.platform !== "win32" && "Windows sandbox", timeout: 120_000 }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "kriya-confined-"))
+  const temp = mkdtempSync(join(tmpdir(), "kriya-confined-temp-"))
+  writeFileSync(join(dir, "one.test.cjs"), 'require("node:test").test("one", () => {})\n')
+  const runner = createRequire(createRequire(import.meta.url).resolve("@deepseek-ai/dsh/package.json")).resolve("@deepseek-ai/dsh-sandbox-windows-acl/runner")
+  const confined = (command) => {
+    const r = spawnSync(process.execPath, [runner, "--workspace", dir, "--temp", temp, "--mode", "workspace-write", "--", "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, NODE_TEST_CONTEXT: undefined, NODE_OPTIONS: undefined } })
+    return { status: r.status, said: `exit ${r.status}\n${r.stdout}\n${r.stderr}` }
+  }
+  const command = "node --test one.test.cjs"
+  t.diagnostic(`what this shell can read: ${JSON.stringify(confined("$v = node -v; [Console]::Out.WriteLine('node said [' + $v + '], exit ' + $LASTEXITCODE + ', ' + $ExecutionContext.SessionState.LanguageMode)").said)}`)
+  const plain = confined(command)
+  assert.match(plain.said, /spawn EPERM/, plain.said)
+  const ours = confined(windowsCommand(command, { policy: { mode: "workspace-write" } }))
+  assert.equal(ours.status, 0, ours.said)
+  assert.match(ours.said, /pass 1/)
 })
 
 test("W6-07: the import graph follows dotted names, Python's import forms, other alphabets and a commented tsconfig", () => {

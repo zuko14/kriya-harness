@@ -50,21 +50,32 @@ test("HXR-161c: the real process table: under a process that is DSH's by its pat
   writeFileSync(join(at, "bin.js"), parent)
   copyFileSync(join(at, "bin.js"), join(at, "other.js"))
   const from = (file) => spawnSync(process.execPath, [join(at, file)], { encoding: "utf8" }).stdout.trim()
-  assert.deepEqual([from("bin.js"), from("other.js")], ["true", "false"])
+  const started = performance.now()
+  const said = [from("bin.js"), from("other.js")]
+  // Where it goes wrong on a system nobody has at hand, what the lookup itself says there
+  const bare = `import { windowsParents } from ${JSON.stringify(pathToFileURL(join(ROOT, "src", "session-shell.js")).href)}\nimport { execFileSync } from "node:child_process"\nconsole.log(windowsParents(process.pid, (f, a, o) => execFileSync(f, a, { ...o, stdio: ["ignore", "pipe", "inherit"] })))`
+  const why = () => {
+    const r = process.platform === "win32" && spawnSync(process.execPath, ["--input-type=module", "-e", bare], { encoding: "utf8", env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot } })
+    return `${said} after ${Math.round(performance.now() - started)} ms${r ? `\n${r.stdout}\n${r.stderr}` : ""}`
+  }
+  assert.deepEqual(said, ["true", "false"], JSON.stringify(said) === '["true","false"]' ? undefined : why())
 })
 
-test("HXR-161e: on Windows only the parents are asked for, by number; one row, none or nonsense is read for what it is", () => {
+test("HXR-161f: on Windows only the parents are asked for, by number; one row, none or nonsense is read for what it is", () => {
   const asked = []
   const says = (out) => (file, args, options) => (asked.push({ file, script: args.at(-1), options }), out)
   const inside = (out, pid = 9) => insideSession({ pid, platform: "win32", run: says(out) })
-  const me = { ProcessId: 9, ParentProcessId: 8, Name: "node.exe", CommandLine: "node kriya.js pack" }
-  assert.equal(inside(JSON.stringify([me, { ProcessId: 8, ParentProcessId: 4, Name: "node.exe", CommandLine: "node C:\\x\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js" }])), true)
-  assert.equal(inside(JSON.stringify([me, { ProcessId: 8, ParentProcessId: 4, Name: "pwsh.exe", CommandLine: null }])), false)
-  assert.equal(inside(JSON.stringify(me)), false, "one row, not in a list")
-  for (const none of ["", "[]", "null", "\r\n", "not JSON"]) assert.equal(inside(none), false, none)
-  assert.ok(asked.every((a) => a.file === "powershell.exe" && /^\$p = 9;/.test(a.script) && /-Filter \('ProcessId=' \+ \$p\)/.test(a.script) && a.options.timeout === 30_000))
+  const b = (s) => Buffer.from(s).toString("base64")
+  const me = `9 8 ${b("node.exe")} ${b("node kriya.js pack")}\r\n`
+  assert.equal(inside(`${me}8 4 ${b("node.exe")} ${b("node C:\\Zoë\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js --profile kriya")}\r\n`), true)
+  assert.equal(inside(`${me}8 4 ${b("pwsh.exe")} \r\n`), false, "no command line to read")
+  assert.equal(inside(me), false)
+  for (const none of ["", "\r\n", "not a row"]) assert.equal(inside(none), false, none)
+  assert.ok(asked.every((a) => a.file === "powershell.exe" && /^\$p = 9;/.test(a.script) && /WHERE ProcessId=' \+ \$p/.test(a.script) && a.options.timeout === 30_000))
+  // A cmdlet is what a bare environment made it search every module for
+  assert.ok(asked.every((a) => !/\b[A-Z][a-z]+-[A-Z]\w+/.test(a.script)))
   const before = asked.length
-  for (const pid of [0, -1, 1.5, NaN, "9; calc"]) assert.equal(inside("[]", pid), false)
+  for (const pid of [0, -1, 1.5, NaN, "9; calc"]) assert.equal(inside("", pid), false)
   assert.equal(asked.length, before, "only a process number ever reaches the script")
 })
 

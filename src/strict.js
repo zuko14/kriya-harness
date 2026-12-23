@@ -225,8 +225,9 @@ export function powershell5(command, shell, platform = process.platform) {
 
 const NODE = /(?:^|[\s;&|("'])(?:node|npm|npx|pnpm|yarn)(?:\.(?:exe|cmd))?(?=[\s"']|$)/i
 const PICKS_NODE = /\b(?:fnm|nvm|nvs|volta)\b/i
-// Asked in the command's own shell: an older Node doesn't start at all with this option in NODE_OPTIONS
-const ONE_PROCESS = "try { if ($env:NODE_OPTIONS -notmatch '--test-isolation' -and [version]((node -v) -replace '^v') -ge [version]'24.0.0') { $env:NODE_OPTIONS = ($env:NODE_OPTIONS + ' --test-isolation=none').Trim() } } catch { }; "
+// Tried in the command's own shell: an older Node doesn't start at all with this option in NODE_OPTIONS, and then it is
+// taken back. Through cmd and NUL, because in the sandbox PowerShell couldn't be relied on to read what node prints
+const ONE_PROCESS = "if ($env:NODE_OPTIONS -notmatch '--test-isolation') { $kriyaWas = $env:NODE_OPTIONS; $env:NODE_OPTIONS = $kriyaWas + ' --test-isolation=none'; cmd /d /c 'node -v >NUL 2>NUL'; if ($LASTEXITCODE) { $env:NODE_OPTIONS = $kriyaWas } }; "
 
 /**
  * A command as a session's shell takes it on Windows; elsewhere as it is. The sandbox there lets no program in it start

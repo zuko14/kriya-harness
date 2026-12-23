@@ -13,15 +13,17 @@ import { basename } from "node:path"
 const SESSION = /@deepseek-ai[\\/]dsh[\\/]lib[\\/]bin\.js|[\\/]kept-job-runner\.js/
 const isSession = ({ exe, args }) => /^node/i.test(exe) && SESSION.test(args)
 
-// Only the parents, one at a time by their number: reading every process took more than 15 seconds on a busy computer.
-// -InputObject keeps one row, or none, a list
+// Only the parents, one at a time by their number, and without a single cmdlet: with a bare environment PowerShell has no
+// list of its modules, and looking for the one that has Get-CimInstance took it more than 30 seconds.
+// One line each: number, parent, and the name and the command line in base64
 const PARENTS = (pid) =>
-  `$p = ${pid}; $seen = @{}; $rows = @(); while ($p -and -not $seen[[string]$p] -and $rows.Count -lt 100) { $seen[[string]$p] = $true; $r = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p) -Property ProcessId,ParentProcessId,Name,CommandLine -ErrorAction SilentlyContinue; if (-not $r) { break }; $rows += $r | Select-Object ProcessId,ParentProcessId,Name,CommandLine; $p = $r.ParentProcessId }; ConvertTo-Json -Compress -InputObject $rows`
+  `$p = ${pid}; $seen = @{}; function b($s) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$s)) }; while ($p -and -not $seen[[string]$p] -and $seen.Count -lt 100) { $seen[[string]$p] = 1; $next = 0; foreach ($r in ([wmisearcher]('SELECT ProcessId,ParentProcessId,Name,CommandLine FROM Win32_Process WHERE ProcessId=' + $p)).Get()) { [Console]::Out.WriteLine((@($r.ProcessId, $r.ParentProcessId, (b $r.Name), (b $r.CommandLine)) -join ' ')); $next = $r.ParentProcessId }; $p = $next }`
 
-function windowsParents(pid, run) {
+export function windowsParents(pid, run = execFileSync) {
   if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("not a process number")
   const said = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", PARENTS(pid)], { encoding: "utf8", timeout: 30_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })
-  return [JSON.parse(said.trim() || "[]") ?? []].flat().map((p) => [p.ProcessId, p.ParentProcessId, p.Name ?? "", p.CommandLine ?? ""])
+  const text = (b) => Buffer.from(b ?? "", "base64").toString()
+  return said.split(/\r?\n/).filter((l) => /^\d+ \d+ /.test(l)).map((l) => l.split(" ")).map(([at, parent, exe, args]) => [at, parent, text(exe), text(args)])
 }
 
 /** pid → { parent, exe, args }, or undefined when there is no such process; throws when nothing can be looked at */
