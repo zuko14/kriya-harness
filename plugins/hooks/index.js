@@ -5,6 +5,7 @@ import { commandsOf, hookPayload, hooksFor, HooksError, LIMITS, loadHooks, parse
 import { kriyaHome } from "../../src/paths.js"
 import { record } from "../../src/runrecord.js"
 import { projectRoot } from "../../src/skill-switches.js"
+import { windowsCommand } from "../../src/strict.js"
 import { trust, untrust } from "../../src/trust.js"
 import { hooksV2 } from "./v2.js"
 
@@ -74,7 +75,7 @@ export function apply(ctx, env = process.env) {
   // Exactly as kriya_verify and diagnostics run a command: ctx.shell, the session's folder and sandbox policy
   const runner = (agent, exec) => async (line, { timeoutMs, stdin }) => {
     const policy = sandboxPolicy?.resolve({ session: agent.session })
-    const spec = ctx.shell.resolve({ command: line, workdir: cwdOf(agent), timeoutMs, ...(stdin !== undefined && { stdin }), dshEnv: ctx.shellEnv.collect(exec ?? { agent }), ...(policy !== undefined && { sandboxPolicy: policy }) })
+    const spec = ctx.shell.resolve({ command: windowsCommand(line, { shell: ctx.shell.pwshPath, policy }), workdir: cwdOf(agent), timeoutMs, ...(stdin !== undefined && { stdin }), dshEnv: ctx.shellEnv.collect(exec ?? { agent }), ...(policy !== undefined && { sandboxPolicy: policy }) })
     const result = await (await ctx.shell.execute(spec)).result()
     return { exitCode: result.timedOut ? null : result.exitCode, timedOut: result.timedOut, stdout: result.stdout.text, stderr: result.stderr.text }
   }

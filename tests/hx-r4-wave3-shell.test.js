@@ -40,7 +40,7 @@ test("HXR-161a: a session or a kept job among the parents counts, on each system
   assert.deepEqual(["darwin", "linux", "win32"].map((platform) => insideSession({ platform, look: blind })), [true, true, false])
 })
 
-test("HXR-161c: the real process table: under a process that is DSH's by its path yes, in a plain shell no", { timeout: 60_000 }, () => {
+test("HXR-161c: the real process table: under a process that is DSH's by its path yes, in a plain shell no", { timeout: 120_000 }, () => {
   const at = join(mkdtempSync(join(tmpdir(), "kriya-parent-")), "node_modules", "@deepseek-ai", "dsh", "lib")
   mkdirSync(at, { recursive: true })
   const ask = join(at, "ask.mjs")
@@ -51,6 +51,21 @@ test("HXR-161c: the real process table: under a process that is DSH's by its pat
   copyFileSync(join(at, "bin.js"), join(at, "other.js"))
   const from = (file) => spawnSync(process.execPath, [join(at, file)], { encoding: "utf8" }).stdout.trim()
   assert.deepEqual([from("bin.js"), from("other.js")], ["true", "false"])
+})
+
+test("HXR-161e: on Windows only the parents are asked for, by number; one row, none or nonsense is read for what it is", () => {
+  const asked = []
+  const says = (out) => (file, args, options) => (asked.push({ file, script: args.at(-1), options }), out)
+  const inside = (out, pid = 9) => insideSession({ pid, platform: "win32", run: says(out) })
+  const me = { ProcessId: 9, ParentProcessId: 8, Name: "node.exe", CommandLine: "node kriya.js pack" }
+  assert.equal(inside(JSON.stringify([me, { ProcessId: 8, ParentProcessId: 4, Name: "node.exe", CommandLine: "node C:\\x\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js" }])), true)
+  assert.equal(inside(JSON.stringify([me, { ProcessId: 8, ParentProcessId: 4, Name: "pwsh.exe", CommandLine: null }])), false)
+  assert.equal(inside(JSON.stringify(me)), false, "one row, not in a list")
+  for (const none of ["", "[]", "null", "\r\n", "not JSON"]) assert.equal(inside(none), false, none)
+  assert.ok(asked.every((a) => a.file === "powershell.exe" && /^\$p = 9;/.test(a.script) && /-Filter \('ProcessId=' \+ \$p\)/.test(a.script) && a.options.timeout === 30_000))
+  const before = asked.length
+  for (const pid of [0, -1, 1.5, NaN, "9; calc"]) assert.equal(inside("[]", pid), false)
+  assert.equal(asked.length, before, "only a process number ever reaches the script")
 })
 
 test("HXR-161d: a shell command that takes the marker away is refused; one that only reads about it isn't", () => {

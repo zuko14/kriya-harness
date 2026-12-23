@@ -8,7 +8,7 @@ import { redactLine } from "./critic.js"
 import { visible } from "./expectations.js"
 import { kriyaHome, writeAtomic } from "./paths.js"
 import { hider, parseSecrets } from "./project-secrets.js"
-import { powershell5 } from "./strict.js"
+import { windowsCommand } from "./strict.js"
 import { sha256, trust, trustedText, trustFile, untrust } from "./trust.js"
 import { autoCheck, confirmedCheck, discoverChecks } from "./verify.js"
 
@@ -139,13 +139,14 @@ let swept = false
  */
 export function useShell(ctx, { home = kriyaHome(), env = process.env } = {}) {
   const run = async (command, { tree, env: vars, signal, timeoutMs }) => {
+    // The copy and the temp folder, whatever the session may do elsewhere
+    const policy = ctx.shell.sandboxMode === undefined ? undefined : { mode: "workspace-write", workspaceRoot: tree }
     const spec = ctx.shell.resolve({
-      command: process.platform === "win32" ? powershell5(command, ctx.shell.pwshPath) : command,
+      command: windowsCommand(command, { shell: ctx.shell.pwshPath, policy }),
       workdir: tree,
       timeoutMs,
       env: vars,
-      // The copy and the temp folder, whatever the session may do elsewhere
-      ...(ctx.shell.sandboxMode !== undefined && { sandboxPolicy: { mode: "workspace-write", workspaceRoot: tree } }),
+      ...(policy && { sandboxPolicy: policy }),
       ...(signal && { signal }),
     })
     const { exitCode, timedOut, aborted, stdout, stderr } = await (await ctx.shell.execute(spec)).result()

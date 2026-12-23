@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
@@ -265,6 +265,19 @@ test("H4-03g: a turn's items wait for the turn that changes files, are checked o
   noteNamed(dir, "s2", ["fix the button"])
   assert.equal(readNamed(dir, "s2").items.length, 0)
   assert.throws(() => statSync(namedFile(dir, "s2")))
+})
+
+test("H4-03h: one folder has one list, whichever way its path is written", () => {
+  const home = freshHome()
+  const dir = project({ "src/a.js": "export const a = 1\n" })
+  const same = [join(dir, "src", ".."), `${dir}/`]
+  if (process.platform === "win32") same.push(dir.replaceAll("\\", "/"), dir.toUpperCase(), dir.replaceAll("\\", "/").toLowerCase())
+  else {
+    symlinkSync(dir, join(home, "alias"))
+    same.push(join(home, "alias"))
+  }
+  for (const path of same) assert.equal(namedFile(path, "s1"), namedFile(dir, "s1"), path)
+  assert.notEqual(namedFile(join(dir, "src"), "s1"), namedFile(dir, "s1"))
 })
 
 test("H4-03g: the plan's own symbols are held to their shape, never to being there, and its invariants to being untouched", async () => {

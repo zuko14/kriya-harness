@@ -6,6 +6,7 @@ import { trackedRoot, treeChanges, treeFile } from "./checkpoints.js"
 import { kriyaHome, writeAtomic } from "./paths.js"
 import { importGraph } from "./recon.js"
 import { isTest } from "./sentinel.js"
+import { canonicalPath } from "./skill-switches.js"
 import { VerifyError } from "./verify.js"
 
 // What you named must exist (Harness 4.0 H4-03). A request says `createSim({ seed })` with an `advance(ms)` method; the
@@ -664,7 +665,9 @@ export function duplicateHelpers(change, items = []) {
 
 /* ───────────────── a session's list ───────────────── */
 
-const folderOf = (root) => join(kriyaHome(), "named", createHash("sha256").update(root).digest("hex").slice(0, 16))
+// One folder, one key: on Windows git writes C:/x where Node writes C:\x, and a short name or other letter case is the same folder
+const keyOf = (root) => (process.platform === "win32" ? canonicalPath(root).replaceAll("\\", "/").toLowerCase() : canonicalPath(root))
+const folderOf = (root) => join(kriyaHome(), "named", createHash("sha256").update(keyOf(root)).digest("hex").slice(0, 16))
 export const namedFile = (root, sessionId) => {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) throw new VerifyError("That session id can't name a file.")
   return join(folderOf(root), `${sessionId}.json`)

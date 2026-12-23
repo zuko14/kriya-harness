@@ -95,7 +95,7 @@ import { builderLimits, loopStateText, MAX_STEPS, nextStep, planStatus, readPlan
 import { blastRadius, importers, importGraph, insideFolder, MAX_READ_LINES, outline, projectPath, ReconError, readPage } from "../../src/recon.js"
 import { confirmedRules } from "../../src/rules.js"
 import { projectRoot } from "../../src/skill-switches.js"
-import { parseable, powershell5, python, TASK_KINDS } from "../../src/strict.js"
+import { parseable, python, TASK_KINDS, windowsCommand } from "../../src/strict.js"
 import { lateText } from "../../src/late-text.js"
 import { findingsNow, describe as describeBehaviour, proposeStarter, readDraft, useStarter, writeDraft } from "../../src/starter.js"
 import { checkFiles, confirmedCheck, currentVerdict, discoverChecks, holdInvariants, normalStep, readProgress, trimOutput, VerifyError, verifyStep, workTree, writeProgress } from "../../src/verify.js"
@@ -153,7 +153,7 @@ export const commandRunner = (ctx, sandboxPolicy, cap = TIMEOUT_MS) =>
     const own = timeoutMs > cap ? AbortSignal.timeout(timeoutMs) : undefined
     const policy = sandboxPolicy?.resolve({ session: exec.agent.session })
     const spec = ctx.shell.resolve({
-      command: process.platform === "win32" ? powershell5(command, ctx.shell.pwshPath) : command,
+      command: windowsCommand(command, { shell: ctx.shell.pwshPath, policy }),
       workdir,
       timeoutMs: Math.min(timeoutMs, cap),
       ...(own && { onExpiry: "none" }),

@@ -1,6 +1,11 @@
 import { spawn, spawnSync } from "node:child_process"
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs"
 import { createServer as createHttp } from "node:http"
 import { createServer } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { errorLine } from "./failure.js"
 
 // Starts an app, asks it for some paths on this computer, prints what it answered and stops it. src/starter.js runs
 // this as one command, inside the session's own sandbox, so an app never runs with more than the agent's shell has.
@@ -19,16 +24,22 @@ const port = given ?? await new Promise((done, fail) => {
   })
 })
 
-const app = spawn(start.replaceAll("{port}", String(port)), { shell: true, detached: !win, windowsHide: true, stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, PORT: String(port), HOST: "127.0.0.1" } })
+// A session's sandbox on Windows lets no program in it start another with a pipe, or with a window of its own to hide:
+// there what the app says on stderr goes to a file
+const notes = win && mkdtempSync(join(tmpdir(), "kriya-app-said-"))
+const log = win && openSync(join(notes, "stderr"), "w")
+const app = spawn(start.replaceAll("{port}", String(port)), { shell: true, detached: !win, stdio: ["ignore", "ignore", win ? log : "pipe"], env: { ...process.env, PORT: String(port), HOST: "127.0.0.1" } })
 let said = ""
 let ended
-app.stderr.on("data", (chunk) => (said = (said + chunk).slice(-2000)))
+if (win) closeSync(log)
+else app.stderr.on("data", (chunk) => (said = (said + chunk).slice(-2000)))
 app.on("error", (error) => (ended = error.message))
 app.on("exit", (code) => (ended = `it stopped with exit ${code ?? "none"}`))
 
 function stop() {
   if (ended || !app.pid) return
-  if (win) spawnSync("taskkill", ["/PID", String(app.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true })
+  // In the sandbox taskkill may not see the processes; what is left then ends with the command (the sandbox's own job)
+  if (win) spawnSync("taskkill", ["/PID", String(app.pid), "/T", "/F"], { stdio: "ignore" }).status === 0 || app.kill()
   else
     try {
       process.kill(-app.pid, "SIGKILL")
@@ -81,9 +92,16 @@ if (hold && origin)
     // In a sandbox with a network of its own nobody can come to ask
     setTimeout(() => asked || done(), 15_000)
   })
-const lastWords = said.trim().split("\n").findLast((l) => /error/i.test(l)) ?? said.trim().split("\n").at(-1)
-const error = origin ? undefined : `${ended ?? `nothing answered on the port in PORT within ${seconds} seconds`}${lastWords ? ` (${lastWords.trim().slice(0, 300)})` : ""}`
+if (win) said = readFileSync(join(notes, "stderr"), "utf8").slice(-2000)
+const lastWords = errorLine(said)
+const error = origin ? undefined : `${ended ?? `nothing answered on the port in PORT within ${seconds} seconds`}${lastWords ? ` (${lastWords.slice(0, 300)})` : ""}`
 stop()
 // On Windows an app that is still ending holds its folder
 for (const end = Date.now() + 5000; !ended && Date.now() < end; ) await new Promise((next) => setTimeout(next, 20))
+if (win)
+  try {
+    rmSync(notes, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  } catch {
+    // Still held by an app that wouldn't end; the answer matters more than one file in the temp folder
+  }
 process.stdout.write(`\nkriya-starter:${JSON.stringify({ answers, ...(error && { error }) })}\n`, () => process.exit(0))

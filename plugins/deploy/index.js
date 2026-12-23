@@ -8,6 +8,7 @@ import { lateText } from "../../src/late-text.js"
 import { checkSteps, forPerson, gDeployed, gRelease, openStepsText, personsOnly, prepareStep, productionAllowed, ranStep, readRelease, readState, recordReady, recordSmoke, ReleaseError, waitingText } from "../../src/release.js"
 import { startRechecks, stillWorking, stillWorkingText } from "../../src/recheck.js"
 import { projectRoot, safeRealpath } from "../../src/skill-switches.js"
+import { windowsCommand } from "../../src/strict.js"
 import { changedText, TimelineError, whatChanged } from "../../src/timeline.js"
 import { DECLINED } from "../../src/outward.js"
 import { ciDiff, ciText } from "../../src/ci.js"
@@ -255,7 +256,7 @@ export function apply(ctx) {
     // The confirmed build runs the way the person's check does: under the session's sandbox
     async runCheck(exec, command, workdir) {
       const policy = sandboxPolicy?.resolve({ session: exec.agent.session })
-      const spec = ctx.shell.resolve({ command, workdir, timeoutMs: 15 * 60_000, dshEnv: ctx.shellEnv.collect(exec), ...(policy !== undefined && { sandboxPolicy: policy }), signal: exec.signal })
+      const spec = ctx.shell.resolve({ command: windowsCommand(command, { shell: ctx.shell.pwshPath, policy }), workdir, timeoutMs: 15 * 60_000, dshEnv: ctx.shellEnv.collect(exec), ...(policy !== undefined && { sandboxPolicy: policy }), signal: exec.signal })
       const result = await (await ctx.shell.execute(spec)).result()
       return { exitCode: result.exitCode, timedOut: result.timedOut, output: [result.stdout.text, result.stderr.text].filter(Boolean).join("\n") }
     },

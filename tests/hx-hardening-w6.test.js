@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { exec, execFileSync } from "node:child_process"
+import { exec, execFileSync, spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -21,7 +21,7 @@ import { importers, jsonc } from "../src/recon.js"
 import { rankedMap, repoMaps } from "../src/repo-map.js"
 import { chooseLevel, recordOutcome, statsKey } from "../src/route-policy.js"
 import { safeRealpath } from "../src/skill-switches.js"
-import { ladder, parseable, powershell5, saysNothing } from "../src/strict.js"
+import { ladder, parseable, powershell5, saysNothing, windowsCommand } from "../src/strict.js"
 import { parseFailures, detectRunner } from "../src/test-shape.js"
 import { repairHook } from "../src/tool-repair.js"
 import { checkUrl, isPrivateAddress } from "../src/web-browse.js"
@@ -151,6 +151,28 @@ test("W6-06: Windows PowerShell 5.1 gets the same fail-fast chain; everything el
     ["npm test", ps5, "win32"],
   ])
     assert.equal(powershell5(command, sh, platform), command)
+})
+
+test("W6-06b: in a confined Windows shell Node's test files share one process; no other command, mode or system is touched", () => {
+  const policy = { mode: "workspace-write" }
+  const at = (command, more) => windowsCommand(command, { shell: "pwsh.exe", policy, platform: "win32", ...more })
+  for (const c of ["npm test", "node --test 'test/a.test.js'", "npm.cmd test", "cd web; pnpm test", "npx --no-install c8 node --test"]) {
+    assert.ok(at(c).endsWith(`; ${c}`) && at(c).includes("--test-isolation=none"), c)
+    for (const more of [{ policy: undefined }, { policy: { mode: "danger-full-access" } }, { platform: "linux" }, { platform: "darwin" }]) assert.equal(at(c, more), c)
+  }
+  assert.ok(at("npm test", { policy: { mode: "read-only" } }).includes("--test-isolation=none"))
+  for (const c of ["pytest -q", "cargo test", "node_modules/.bin/tsc --noEmit", "fnm exec --using 22 npm test", "nvm use 20; npm test", "volta run --node 18 npm test"]) assert.equal(at(c), c)
+  // Windows PowerShell 5.1 keeps its chain
+  assert.match(at("npm run lint && npm test", { shell: "C:\\x\\powershell.exe" }), /none.*; npm run lint; if \(-not \$\?\).*; npm test$/)
+})
+
+test("W6-06c: a real PowerShell gives a Node new enough the option beside its own, and leaves it to this command", { skip: process.platform !== "win32" && "Windows PowerShell" }, () => {
+  const run = (command, env) => spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { encoding: "utf8", env: { ...process.env, ...env } })
+  const asks = windowsCommand("node -p process.env.NODE_OPTIONS", { policy: { mode: "workspace-write" } })
+  assert.equal(run(asks, { NODE_OPTIONS: "" }).stdout.trim(), "--test-isolation=none")
+  assert.equal(run(asks, { NODE_OPTIONS: "--no-warnings" }).stdout.trim(), "--no-warnings --test-isolation=none")
+  assert.equal(run(asks, { NODE_OPTIONS: "--test-isolation=process" }).stdout.trim(), "--test-isolation=process")
+  assert.equal(run(windowsCommand("node -e 'process.exit(3)'", { policy: { mode: "workspace-write" } })).status, 1, "a failure stays one")
 })
 
 test("W6-07: the import graph follows dotted names, Python's import forms, other alphabets and a commented tsconfig", () => {

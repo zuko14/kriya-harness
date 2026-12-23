@@ -5,6 +5,7 @@ import { defineTool } from "@deepseek-ai/dsh-tools"
 import { lateText } from "../../src/late-text.js"
 import { sessionBase } from "../../src/checkpoints.js"
 import { projectRoot } from "../../src/skill-switches.js"
+import { windowsCommand } from "../../src/strict.js"
 import { makeReceipt } from "../../src/receipts.js"
 import { createRepo, FOREIGN, redact, RepoError, runner } from "./repo.js"
 import { DECLINED, outwardGuard } from "../../src/outward.js"
@@ -280,7 +281,7 @@ export function apply(ctx) {
     async runCheck(exec, command, workdir) {
       const policy = sandboxPolicy?.resolve({ session: exec.agent.session })
       const shell = ctx.get("shell")
-      const spec = shell.resolve({ command, workdir, timeoutMs: 15 * 60_000, dshEnv: ctx.get("shellEnv").collect(exec), ...(policy !== undefined && { sandboxPolicy: policy }), signal: exec.signal })
+      const spec = shell.resolve({ command: windowsCommand(command, { shell: shell.pwshPath, policy }), workdir, timeoutMs: 15 * 60_000, dshEnv: ctx.get("shellEnv").collect(exec), ...(policy !== undefined && { sandboxPolicy: policy }), signal: exec.signal })
       const result = await (await shell.execute(spec)).result()
       return { exitCode: result.exitCode, timedOut: result.timedOut, output: [result.stdout.text, result.stderr.text].filter(Boolean).join("\n") }
     },

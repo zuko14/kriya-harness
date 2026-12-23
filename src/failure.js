@@ -7,7 +7,7 @@
 // Most specific first: a timeout hides everything after it, a missing tool
 // isn't the code's fault, and code that doesn't parse can't fail a test
 export const CLASSES = [
-  ["environment", [/command not found/i, /\bENOENT\b/, /\bEACCES\b/, /\bECONNREFUSED\b/, /npm (ERR!|error) missing script/i, /No module named /, /Cannot find package /]],
+  ["environment", [/command not found/i, /\bENOENT\b/, /\bEACCES\b/, /\bEPERM\b/, /\bECONNREFUSED\b/, /npm (ERR!|error) missing script/i, /No module named /, /Cannot find package /]],
   [
     "syntax",
     [/\bSyntaxError\b/, /\bIndentationError\b/, /\berror TS1\d{3}\b/, /\bsyntax error\b/i, /\bParseError\b/, /Unexpected token/, /error: expected /, /error\[E0(?:0|1)\d\d\]/],
@@ -36,6 +36,8 @@ export function classify({ output = "", exitCode, timedOut } = {}) {
 const ANY = CLASSES.flatMap(([, res]) => res)
 // Locations (file:line) are signal too: they say where to look
 const LOCATION = /[\w./-]+\.\w+:\d+/
+// An error of any name in its own line: "Error: spawn EPERM", "Uncaught KeyError: x"
+const ERROR = /^\W*(?:Uncaught )?(?:[\w$]+\.)*[\w$]*(?:Error|Exception)\b[^:]{0,80}:/
 const LIBRARY = /node_modules|node:internal|site-packages/
 
 /** The lines that name a failure, with one line of context each, in order and deduplicated. */
@@ -43,7 +45,7 @@ export function excerpt(output, limit = EXCERPT) {
   const lines = output.split("\n")
   const keep = new Set()
   lines.forEach((line, i) => {
-    if (ANY.some((re) => re.test(line)) || (LOCATION.test(line) && !LIBRARY.test(line))) for (const j of [i - 1, i, i + 1]) if (j >= 0 && j < lines.length) keep.add(j)
+    if (ANY.some((re) => re.test(line)) || ERROR.test(line) || (LOCATION.test(line) && !LIBRARY.test(line))) for (const j of [i - 1, i, i + 1]) if (j >= 0 && j < lines.length) keep.add(j)
   })
   // Nothing recognisable: the end, where test runners report
   if (!keep.size) return output.length <= limit ? output : `… (${output.length - limit} earlier characters left out)\n${output.slice(-limit)}`
@@ -60,6 +62,12 @@ export function excerpt(output, limit = EXCERPT) {
   }
   const text = picked.join("\n")
   return text.length <= limit ? text : `${text.slice(0, limit)}\n… (cut)`
+}
+
+/** The one line of a crash that says why; Node ends its own with its version, which says nothing */
+export function errorLine(text) {
+  const lines = String(text ?? "").split("\n").map((l) => l.trim()).filter((l) => l && !/^Node\.js v\d/.test(l))
+  return lines.findLast((l) => ERROR.test(l)) ?? lines.findLast((l) => /error/i.test(l) && !/^at /.test(l)) ?? lines.at(-1) ?? ""
 }
 
 /** What a repeated failure is recognised by: the command, the class and its first named line, without numbers that change between runs. */

@@ -9,7 +9,7 @@ import { browserTarget } from "../src/browser.js"
 import { receiptFrom, receiptMarkdown } from "../src/receipts.js"
 import { stepsProof } from "../src/proof.js"
 import { safeRealpath } from "../src/skill-switches.js"
-import { addStarter, describe, dropStarter, findingsNow, personRun, proposeStarter, readDraft, runStarter, STARTER_COMMAND, useStarter } from "../src/starter.js"
+import { addStarter, describe, dropStarter, findingsNow, personRun, proposeStarter, readDraft, runStarter, STARTER_COMMAND, toldBy, useStarter } from "../src/starter.js"
 import { confirmedCheck, currentVerdict, progressFiles, readProgress, sessionReport, verdict, verdictText, verifyStep } from "../src/verify.js"
 import { planTool, starterOffer, verifyTool } from "../plugins/loop/index.js"
 import { snapshot } from "../src/checkpoints.js"
@@ -359,4 +359,10 @@ test("H4-01i: a chain of commands runs in the person's own terminal too, where W
   const failed = await personRun("node missing.js && node -v", { workdir })
   assert.notEqual(failed.exitCode, 0)
   assert.ok(!failed.output.split(/\r?\n/).includes(process.version), "the chain stops at what failed")
+})
+
+test("H4-01k: an app's runner that crashed is told by its error", () => {
+  assert.deepEqual(toldBy({ output: "\nError: spawn EPERM\n    at x (node:internal/y:1:1)\n\nNode.js v24.9.0\n" }), { error: "Error: spawn EPERM" })
+  assert.deepEqual(toldBy({ output: "Node.js v24.9.0" }), { error: "no answer" })
+  assert.deepEqual(toldBy({ output: 'x\nkriya-starter:{"answers":{}}\n' }), { answers: {} })
 })

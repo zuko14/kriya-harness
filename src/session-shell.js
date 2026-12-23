@@ -13,8 +13,19 @@ import { basename } from "node:path"
 const SESSION = /@deepseek-ai[\\/]dsh[\\/]lib[\\/]bin\.js|[\\/]kept-job-runner\.js/
 const isSession = ({ exe, args }) => /^node/i.test(exe) && SESSION.test(args)
 
+// Only the parents, one at a time by their number: reading every process took more than 15 seconds on a busy computer.
+// -InputObject keeps one row, or none, a list
+const PARENTS = (pid) =>
+  `$p = ${pid}; $seen = @{}; $rows = @(); while ($p -and -not $seen[[string]$p] -and $rows.Count -lt 100) { $seen[[string]$p] = $true; $r = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p) -Property ProcessId,ParentProcessId,Name,CommandLine -ErrorAction SilentlyContinue; if (-not $r) { break }; $rows += $r | Select-Object ProcessId,ParentProcessId,Name,CommandLine; $p = $r.ParentProcessId }; ConvertTo-Json -Compress -InputObject $rows`
+
+function windowsParents(pid, run) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("not a process number")
+  const said = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", PARENTS(pid)], { encoding: "utf8", timeout: 30_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })
+  return [JSON.parse(said.trim() || "[]") ?? []].flat().map((p) => [p.ProcessId, p.ParentProcessId, p.Name ?? "", p.CommandLine ?? ""])
+}
+
 /** pid → { parent, exe, args }, or undefined when there is no such process; throws when nothing can be looked at */
-function lookup(platform) {
+function lookup(platform, start, run) {
   if (platform === "linux")
     return (pid) => {
       try {
@@ -28,7 +39,7 @@ function lookup(platform) {
     }
   const rows =
     platform === "win32"
-      ? [JSON.parse(execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress"], { encoding: "utf8", timeout: 15_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }))].flat().map((p) => [p.ProcessId, p.ParentProcessId, p.Name ?? "", p.CommandLine ?? ""])
+      ? windowsParents(start, run)
       : // ucomm: the program's file name as the system has it, whatever the process calls itself
         execFileSync("/bin/ps", ["-axww", "-o", "pid=,ppid=,ucomm=,args="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] })
           .split("\n")
@@ -41,10 +52,11 @@ function lookup(platform) {
 /**
  * Whether this process descends from a Kriya session or a kept job. When nothing can be looked at: yes on macOS and Linux,
  * where only a sandbox prevents it; no on Windows, where PowerShell may be closed to the person too (the marker still counts).
+ * A confined Windows shell can't look either; there its token keeps ~/.kriya closed to every write.
  */
-export function insideSession({ pid = process.pid, platform = process.platform, look } = {}) {
+export function insideSession({ pid = process.pid, platform = process.platform, look, run = execFileSync } = {}) {
   try {
-    const find = look ?? lookup(platform)
+    const find = look ?? lookup(platform, pid, run)
     let at = find(pid)
     if (!at) return platform !== "win32"
     // Bounded: on Windows a parent's number may be another process's by now, even a child's

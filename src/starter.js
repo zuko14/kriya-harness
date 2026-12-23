@@ -6,6 +6,7 @@ import { builtinModules } from "node:module"
 import { extname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
+import { errorLine } from "./failure.js"
 import { kriyaHome, writeAtomic } from "./paths.js"
 import { importGraph } from "./recon.js"
 import { isTest } from "./sentinel.js"
@@ -87,7 +88,7 @@ export function toldBy(r, root) {
   try {
     return JSON.parse(/^kriya-starter:(.*)$/m.exec(r.output)[1])
   } catch {
-    return { error: plain(r.output, root).split("\n").at(-1)?.slice(0, 300) || "no answer" }
+    return { error: errorLine(plain(r.output, root)).slice(0, 300) || "no answer" }
   }
 }
 

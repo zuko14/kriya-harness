@@ -7,7 +7,7 @@ import { test } from "node:test"
 
 import { GUIDANCE, GUIDANCE_V2, planTool, verifyTool } from "../plugins/loop/index.js"
 import { checkpoint, listCheckpoints, restoreTree } from "../src/checkpoints.js"
-import { classify, excerpt, RANK } from "../src/failure.js"
+import { classify, errorLine, excerpt, RANK } from "../src/failure.js"
 import { builderPrompt, planStatus, runStep, savePlan, stepLabel, validatePlan } from "../src/loop.js"
 import { switchEnv } from "../src/modes.js"
 import { confirmedRules, confirmRule, dismissRule, listRules, noteFailure } from "../src/rules.js"
@@ -36,6 +36,23 @@ const runIn = (dir) => async (command) => {
 }
 
 /* ─────────────────────────── failure classes ─────────────────────────── */
+
+test("KV2-FC-01b: what stopped a test runner is shown and named, and a crash is told by its error, not by Node's version", () => {
+  // Node's own words where a sandbox lets it start no program with a pipe
+  const runner = "test at test\\limit.test.js:1:1\n✖ test\\limit.test.js (6.5224ms)\n  Error: spawn EPERM\n      at ChildProcess.spawn (node:internal/child_process:420:11)\n"
+  assert.equal(classify({ output: runner, exitCode: 1 }).kind, "environment")
+  assert.match(classify({ output: runner, exitCode: 1 }).excerpt, /Error: spawn EPERM/)
+  const odd = "one\ntwo at a.js:1:1\n✖ x\n  QuotaExceededError: no room\nlast"
+  assert.equal(classify({ output: odd, exitCode: 1 }).kind, "unknown")
+  assert.match(excerpt(odd), /QuotaExceededError: no room/)
+
+  const crash = "node:internal/child_process:420\n    throw new ErrnoException(err, 'spawn');\n    ^\n\nError: spawn EPERM\n    at onErrorNT (node:internal/child_process:420:11) {\n  errno: -4048,\n  syscall: 'spawn'\n}\n\nNode.js v24.9.0"
+  assert.equal(errorLine(crash), "Error: spawn EPERM")
+  assert.equal(errorLine("Uncaught:\nboom\n\nNode.js v24.9.0\n"), "boom")
+  assert.equal(errorLine("Traceback\n  File \"a.py\"\nValueError: bad\n"), "ValueError: bad")
+  assert.equal(errorLine("listening\nerror while loading\nbye"), "error while loading")
+  assert.deepEqual([errorLine("Node.js v24.9.0"), errorLine(""), errorLine(undefined)], ["", "", ""])
+})
 
 test("KV2-FC-01: failures are classified by code from real runner output", () => {
   const cases = [

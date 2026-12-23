@@ -223,6 +223,24 @@ export function powershell5(command, shell, platform = process.platform) {
   return parts.join("; if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }; ")
 }
 
+const NODE = /(?:^|[\s;&|("'])(?:node|npm|npx|pnpm|yarn)(?:\.(?:exe|cmd))?(?=[\s"']|$)/i
+const PICKS_NODE = /\b(?:fnm|nvm|nvs|volta)\b/i
+// Asked in the command's own shell: an older Node doesn't start at all with this option in NODE_OPTIONS
+const ONE_PROCESS = "try { if ($env:NODE_OPTIONS -notmatch '--test-isolation' -and [version]((node -v) -replace '^v') -ge [version]'24.0.0') { $env:NODE_OPTIONS = ($env:NODE_OPTIONS + ' --test-isolation=none').Trim() } } catch { }; "
+
+/**
+ * A command as a session's shell takes it on Windows; elsewhere as it is. The sandbox there lets no program in it start
+ * another with a pipe, which is how `node --test` runs each file (spawn EPERM), so there the files share one process.
+ * shortcut: other runners that start workers with pipes (Vitest's forks, Jest's processes) still can't in that sandbox;
+ * their thread options work. Full access has no such limit.
+ * @param {{ shell?: string, policy?: { mode?: string }, platform?: string }} where the shell's program and the sandbox policy
+ */
+export function windowsCommand(command, { shell, policy, platform = process.platform } = {}) {
+  const chain = powershell5(command, shell, platform)
+  const confined = platform === "win32" && policy && policy.mode !== "danger-full-access"
+  return confined && NODE.test(command) && !PICKS_NODE.test(command) ? ONE_PROCESS + chain : chain
+}
+
 /**
  * The rungs under the person's check, cheapest first, for the files that
  * changed. `names` keeps a rung to this work: a type error elsewhere in the
