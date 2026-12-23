@@ -5,11 +5,13 @@ import { execFile } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { basename, dirname, extname, join, resolve } from "node:path"
 
-import { personWords, wordsEnv } from "../../src/auto-safety.js"
+import { personWords, topAgent, wordsEnv } from "../../src/auto-safety.js"
 import { blindReviewer, WHOLE_ANSWER } from "../../src/blind-review.js"
 import { cartridgeSource, ROLES, selectCartridge } from "../../src/cartridges.js"
+import { FOLDER, mediaMeta, saveMedia } from "../../src/connector-media.js"
 import { pinFor } from "../../src/crew.js"
-import { checkpoint, restoreTree, trackedRoot, treeChanges, treeFileDiff } from "../../src/checkpoints.js"
+import { checkpoint, restoreTree, snapshot, trackedRoot, treeChanges, treeFileDiff } from "../../src/checkpoints.js"
+import { dataGuard, pruneData } from "../../src/data-undo.js"
 import { autoEffort, noteRequest } from "../../src/effort.js"
 import { MAX_PARTS, MIN_PARTS, runSwarm, swarmReport, SwarmError, trackSwarm } from "../../src/swarm.js"
 import { ALL_MODE_TOOLS, chosenWork, leanKeepsForModes, leanModeDeny, modeOf, modes3On, workAllows, workDeny, workForMessage, workGuidance, workModesOn, workOf, workPolicy } from "../../src/work.js"
@@ -21,11 +23,14 @@ import { architectStep,
   cascadeTierFor,
   criticTier,
   DESIGN_ROLES,
-  escalateAfterFromEnv, orchestraFromEnv, sessionOrchestrated, tierFor } from "../../src/orchestra.js"
+  escalateAfterFromEnv, limitedModels, orchestraFromEnv, sessionOrchestrated, tierFor, workerRateLimit } from "../../src/orchestra.js"
 import { linkChild, noteCall, noteInlined } from "../../src/usage.js"
 import { record, recordedPath, redact } from "../../src/runrecord.js"
 import { cacheTracker, collectSections } from "../../src/cache-tracker.js"
 import { changeNotes, decide, learnBuilders, learnRuns, NoteError, notesFile, notesText, readNotes, sessionMarks, symbolsAt, touch } from "../../src/decisions.js"
+import { chosen, journalText, readJournal, turnEnded } from "../../src/journal.js"
+import { noteToolResult } from "../../src/memory-local.js"
+import { checkEnv, useShell } from "../../src/ready.js"
 import { compactionDigest, constraintsOf } from "../../src/digest.js"
 import { diagnosticsHook } from "../../src/diagnostics.js"
 import { readDedup } from "../../src/read-cache.js"
@@ -47,6 +52,7 @@ import {
   scoutPrompt,
 } from "../../src/scout.js"
 import { inlineSkills, MAX_INLINE_BODY } from "../../src/intent.js"
+import { namedCheck, namedNotice, noteNamed } from "../../src/named.js"
 import { contractSlices, CONTRACT_NAMES } from "../../src/contracts.js"
 import { recordOutcome } from "../../src/outcomes.js"
 import { bindPlan, checkPlanAllowed, MAX_MILESTONES, milestonesText, saveMilestones, syncMilestones } from "../../src/milestones.js"
@@ -71,7 +77,7 @@ import {
   smartDeny,
   smartLean,
 } from "../../src/lean.js"
-import { capFromEnv, spendGuard } from "../../src/spend.js"
+import { dailyCap, spendGuard } from "../../src/spend.js"
 import { kriyaHome } from "../../src/paths.js"
 import {
   advicePrompt,
@@ -91,7 +97,8 @@ import { confirmedRules } from "../../src/rules.js"
 import { projectRoot } from "../../src/skill-switches.js"
 import { parseable, powershell5, python, TASK_KINDS } from "../../src/strict.js"
 import { lateText } from "../../src/late-text.js"
-import { checkFiles, confirmedCheck, currentVerdict, holdInvariants, normalStep, readProgress, trimOutput, VerifyError, verifyStep, workTree, writeProgress } from "../../src/verify.js"
+import { findingsNow, describe as describeBehaviour, proposeStarter, readDraft, useStarter, writeDraft } from "../../src/starter.js"
+import { checkFiles, confirmedCheck, currentVerdict, discoverChecks, holdInvariants, normalStep, readProgress, trimOutput, VerifyError, verifyStep, workTree, writeProgress } from "../../src/verify.js"
 
 // The Kriya loop, node half (H14a; KRIYA_LOOP.md in the Kriya repository):
 // `kriya_verify` runs the project's confirmed check and reports pass, fail
@@ -112,11 +119,11 @@ import { checkFiles, confirmedCheck, currentVerdict, holdInvariants, normalStep,
 // plan steps still to do is sent back; a step stops spending builders when
 // more can't help; a builder that died on an error isn't an attempt; and a
 // resumed step keeps its last failure. Off, none of it happens.
-// The strict loop (`--strict-loop`, includes the guard): the task contract,
+// The strict loop (includes the guard): the task contract,
 // the fast rungs before the person's check, weakened tests and silenced
 // compilers refused, bug fixes proved red then green, a step as one
-// transaction. Recon (`--recon`): code_outline, code_impact and bounded
-// reads. JIT tools (`--jit-tools`): a builder gets browser and reverse-
+// transaction. Recon: code_outline, code_impact and bounded
+// reads. JIT tools: a builder gets browser and reverse-
 // engineering tools only when its step needs them, and a hint of the skills
 // that fit. All off by default.
 
@@ -140,6 +147,8 @@ const TIMEOUT_MS = 10 * 60_000
 /** Runs one command in the session's own sandbox for the plan's checks and gates; `cap`: the longest limit DSH takes itself */
 export const commandRunner = (ctx, sandboxPolicy, cap = TIMEOUT_MS) =>
   async function run(command, exec, workdir, { timeoutMs = cap } = {}) {
+    // In a set-up worktree (src/ready.js), the variables its recipe names: DSH's shell drops the ones named like a secret
+    const vars = checkEnv()
     // DSH caps a command's own limit, so a longer one (a gate's --timeout-min) is ours: aborting stops the same process tree
     const own = timeoutMs > cap ? AbortSignal.timeout(timeoutMs) : undefined
     const policy = sandboxPolicy?.resolve({ session: exec.agent.session })
@@ -148,6 +157,7 @@ export const commandRunner = (ctx, sandboxPolicy, cap = TIMEOUT_MS) =>
       workdir,
       timeoutMs: Math.min(timeoutMs, cap),
       ...(own && { onExpiry: "none" }),
+      ...(vars && { env: vars }),
       dshEnv: ctx.shellEnv.collect(exec),
       ...(policy !== undefined && { sandboxPolicy: policy }),
       signal: own ? AbortSignal.any([exec.signal, own]) : exec.signal,
@@ -220,12 +230,16 @@ function present(value) {
         value.suggestions.length
           ? `The person can confirm one with \`kriya verify use <number>\`:\n${value.suggestions.map((s, i) => `${i + 1}. ${s.command} (${s.source})`).join("\n")}`
           : "The project defines no check the harness recognises; the person can set one with `kriya verify use \"<command>\"`.",
+        value.starter && `Kriya kept ${value.starter} thing${value.starter === 1 ? "" : "s"} this project did before your first change, which could be its check. Only the person can confirm them: \`kriya verify starter use\` in their terminal (\`kriya verify starter\` would look again, at the files as they are now).`,
+        value.findings?.length && `Kriya's detectors found in the changed files (this is no pass and no fail):\n${value.findings.map((f) => `- ${f}`).join("\n")}`,
         "Tell the person this; don't claim the work passes.",
-      ].join("\n")
+      ]
+        .filter(Boolean)
+        .join("\n")
     case "blocked":
       return `Step "${value.step}" is blocked: \`${value.command}\` failed ${value.attempts === undefined ? "" : `on all ${value.attempts} runs `}and isn't run again. Stop and tell the person what failed.${value.output ? `\n\n${value.output}` : ""}`
     case "pass":
-      return `Step "${value.step}" passes: \`${value.command}\` exited 0. Session verdict: ${value.verdict}.${
+      return `Step "${value.step}" passes: \`${value.command}\` exited 0. Session verdict: ${value.verdict}.${value.approved ? ` It holds only with the changes the person approved in ${value.approved.join(", ")}; say so.` : ""}${
         value.touched?.length
           ? ` This work changes test or check files (${value.touched.join(", ")}): tell the person, since a changed test can pass for the wrong reason.`
           : ""
@@ -234,7 +248,7 @@ function present(value) {
       return [
         `Step "${value.step}" fails: \`${value.command}\` ${value.timedOut ? "timed out" : `exited ${value.exitCode ?? "without a code"}`}. ${value.attemptsLeft} attempt${value.attemptsLeft === 1 ? "" : "s"} left.`,
         value.failure === "tests changed"
-          ? `It passes only with changed tests or check files (${value.weakened.join(", ")}); with the originals it fails, as below. Did the person ask for those tests to change? If not, put them back and fix the code, not the tests. If so, you're done with this check: don't run it again and don't bend the code to suit the old tests. Tell them which expectations changed and why, that the check passes with the new tests and fails with the old, and that it counts as verified once they commit the changed tests (a commit of yours doesn't settle it).`
+          ? `It passes only with changed tests or check files (${value.weakened.join(", ")}); with the originals it fails, as below. Did the person ask for those tests to change? If not, put them back and fix the code, not the tests. If so, you're done with this check: don't run it again and don't bend the code to suit the old tests. Tell them which expectations changed and why, that the check passes with the new tests and fails with the old, and that it counts as verified once they commit the changed tests, or approve exactly this change under Progress or with \`kriya verify expectations\` in their own terminal (a commit of yours doesn't settle it, and you can't approve it). Only when they say they did, call kriya_verify once more.`
           : value.failure && `Failure class: ${value.failure}.`,
         value.output,
         value.rules?.length && `Rules for this project, confirmed by the person:\n${value.rules.join("\n")}`,
@@ -270,7 +284,14 @@ export function verifyTool(host) {
     async execute(args, exec) {
       if (!exec.agent) throw new VerifyError("kriya_verify needs a session.")
       const cwd = await host.cwd(exec)
-      const result = await verifyStep({ cwd, sessionId: String(exec.agent.id), step: args.step, run: (command, limits) => host.run(command, exec, limits?.workdir ?? cwd, limits), ...(host.since && { since: await host.since(exec) }), ...(host.v2 && { v2: host.v2(exec) }), ...(host.guard && { guard: true }), ...(host.strict && { strict: host.strict(exec) }), ...(host.gates && { gates: host.gates(exec, cwd) }), ...(host.expect?.(exec, cwd, args.step) && { expect: host.expect(exec, cwd, args.step) }) })
+      const once = async () => verifyStep({ cwd, sessionId: String(exec.agent.id), step: args.step, run: (command, limits) => host.run(command, exec, limits?.workdir ?? cwd, limits), ...(host.since && { since: await host.since(exec) }), ...(host.v2 && { v2: host.v2(exec) }), ...(host.guard && { guard: true }), ...(host.strict && { strict: host.strict(exec) }), ...(host.gates && { gates: host.gates(exec, cwd) }), ...(host.expect?.(exec, cwd, args.step) && { expect: host.expect(exec, cwd, args.step) }) })
+      let result = await once()
+      if (result.status === "not configured" && !result.suggestions.length && (await host.starter?.offer(exec, cwd))) result = await once()
+      if (result.status === "not configured") {
+        const kept = host.starter?.kept(exec, cwd)
+        const findings = host.findings ? await host.findings(cwd).catch(() => []) : []
+        return { ...result, ...(kept && { starter: kept }), ...(findings.length && { findings }) }
+      }
       const rules = host.v2 && result.status === "fail" ? confirmedRules(cwd) : []
       return rules.length ? { ...result, rules } : result
     },
@@ -405,6 +426,133 @@ export async function askCheck(questions, exec, found) {
   return offered.find((c) => c.command === picked)?.command
 }
 
+/**
+ * The harness asks the person which of the things this project does today its check should hold: several may be
+ * ticked, and leaving one out is how it's edited here. Undefined with no UI and on no answer; [] when they said no.
+ */
+export async function askStarter(questions, exec, behaviours) {
+  const options = behaviours.map((b, i) => ({ label: `${i + 1}. ${b.command ?? b.path}`, description: describeBehaviour(b) }))
+  const answer = await questions
+    ?.ask({
+      agent: exec.agent,
+      signal: AbortSignal.any([exec.signal, AbortSignal.timeout(CHECK_QUESTION_MS)]),
+      questions: [
+        {
+          id: "kriya-starter",
+          header: "Starter check",
+          question: "This project has no tests. What must still be true after the work?",
+          detail: "Kriya saw each of these twice before the first change, on this computer. What you tick becomes this project's check: it runs after every step, and a pass is shown as a starter check, not as verified. Leave out what this task is meant to change. `kriya verify starter` in a terminal changes the list.",
+          multiSelect: true,
+          options: [...options, { label: NOT_NOW, description: "The work stays not checked, and Kriya won't ask again for this project." }],
+        },
+      ],
+    })
+    .catch(() => undefined)
+  const selected = answer?.answers?.find((a) => a.id === "kriya-starter")?.selected
+  if (!selected?.length) return undefined
+  return behaviours.filter((_, i) => selected.includes(options[i].label))
+}
+
+/**
+ * A starter check for a session in a project that has none (H4-01, src/starter.js): seen before the first change,
+ * offered to the person once. Nothing here is a check until they say so.
+ */
+export function starterOffer(host) {
+  const sessions = new Map()
+  const of = (exec) => sessions.get(String(exec.agent.id)) ?? sessions.set(String(exec.agent.id), {}).get(String(exec.agent.id))
+  return {
+    /** The files before a call that may change them; the first is the project as the session found it */
+    saw: (exec, tree) => void (of(exec).first ??= tree),
+    async before(exec, cwd) {
+      const mine = of(exec)
+      if (mine.looked) return
+      mine.looked = true
+      if (confirmedCheck(cwd) || discoverChecks(cwd).length || readDraft(cwd).declinedAt) return
+      // A command of this session already changed something: what's seen now isn't what the project did
+      if (mine.first && mine.first !== (await snapshot((await trackedRoot(cwd)).root))) return
+      mine.kept = (await (host.propose ?? proposeStarter)({ cwd, run: (command, limits) => host.run(command, exec, limits.workdir, limits) })).behaviours
+    },
+    /** True when the person confirmed some of it now */
+    async offer(exec, cwd) {
+      const mine = of(exec)
+      if (mine.asked || !mine.kept?.length || confirmedCheck(cwd)) return false
+      mine.asked = true
+      const picked = await askStarter(host.questions?.(), exec, mine.kept)
+      if (!picked) return false
+      if (!picked.length) writeDraft(projectRoot(cwd), { ...readDraft(cwd), declinedAt: new Date().toISOString() })
+      else useStarter(cwd, picked)
+      return picked.length > 0
+    },
+    kept: (exec, cwd) => (readDraft(cwd).declinedAt ? 0 : (of(exec).kept?.length ?? 0)),
+  }
+}
+
+/** The person agrees to a scenario's exact steps, and to the command that starts their app, before anything runs */
+async function agreeScenario(questions, exec, { name, steps, app }) {
+  const yes = "Replay these steps"
+  const answer = await questions
+    .ask({
+      agent: exec.agent,
+      signal: AbortSignal.any([exec.signal, AbortSignal.timeout(CHECK_QUESTION_MS)]),
+      questions: [
+        {
+          id: "kriya-scenario",
+          header: "Show me it works",
+          question: `Is this what "${name}" should do?`,
+          detail: `Kriya replays it in a browser on this computer, on the version before the change and on the one now, and shows you both. The steps decide, not the agent.\n${steps.map((s, i) => `${i + 1}. ${s}`).join("\n")}${app ? `\nIt starts your app with: ${app}` : ""}`,
+          options: [{ label: yes, description: "Only your own pages are opened, and their calls to other computers are blocked." }, { label: NOT_NOW, description: "Tell the agent what's different, in the chat." }],
+        },
+      ],
+    })
+    .catch(() => undefined)
+  return answer?.answers?.find((a) => a.id === "kriya-scenario")?.selected?.[0] === yes
+}
+
+/** Show me it works (H4-18, src/scenario.js): a part of auto-check, for the session the person is in */
+export function showTool(host) {
+  const agreed = new Set()
+  return defineTool({
+    name: "show_it_works",
+    description:
+      'Show the person that something on a page works: a few steps in plain words are replayed by code in a browser, on the version before the change and on the one now, and both are shown. The person agrees to the steps first. Use it once a change to a page or a local app is built, or when they ask to be shown. The result is what the browser did; report it as it is.\nSteps, one each: open /path; type "text" into "label"; pick "choice" in "label"; tick "label"; press "button or link"; see "text"; don\'t see "text". End with something to see.',
+    parameters: {
+      name: { type: "string", required: true, description: "What it shows, in a few words." },
+      steps: { type: "array", required: true, items: { type: "string" }, description: "The steps, in order." },
+      app: { type: "string", description: "How the app is started, when the page isn't a plain HTML file: a local command that serves on the port in PORT, or with {port} in it." },
+      before: { type: "string", description: "A commit to compare with. Left out: the last commit, or the one before it when nothing has changed since." },
+    },
+    output: {
+      schema: { type: "object", additionalProperties: true, properties: { outcome: { type: "string", required: true }, text: { type: "string", required: true } } },
+      render: (_args, value) => [{ type: "text", text: value.text }],
+      ...(process.env.KRIYA_INLINE_UI === "on" && { presentationMeta: (_args, value) => ({ ...mediaMeta({ content: [{ text: value.text }] }), note: value.said }) }),
+    },
+    async execute(args, exec) {
+      if (!exec.agent || !host.lead(exec.agent)) throw new VerifyError("show_it_works is for the session the person is in.")
+      if (host.readOnly(exec)) throw new VerifyError("This session is read-only, so nothing is started in it.")
+      const { beforeAndAfter, comparison, scenarioOf } = await import("../../src/scenario.js")
+      const cwd = await host.cwd(exec)
+      const scenario = scenarioOf(args)
+      const key = JSON.stringify([String(exec.agent.id), cwd, scenario])
+      if (!agreed.has(key)) {
+        const questions = host.questions()
+        if (!questions) throw new VerifyError('Nobody is here to agree to the steps. They can replay them in a terminal: kriya verify scenario "<name>" "<step>"…')
+        if (!(await agreeScenario(questions, exec, scenario))) throw new VerifyError("The person didn't agree to these steps, so nothing was replayed. Ask them what should be different.")
+        agreed.add(key)
+      }
+      const result = await beforeAndAfter(cwd, scenario, { run: (command, limits) => host.run(command, exec, limits.workdir, limits), ...(args.before && { before: args.before }) })
+      const files = []
+      if (process.env.KRIYA_INLINE_UI === "on")
+        for (const side of ["before", "after"]) {
+          const data = result[side].picture && readFileSync(result[side].picture).toString("base64")
+          if (data) files.push(...(await saveMedia({ result: { content: [{ type: "image", data }] }, root: projectRoot(cwd), tool: side })).saved)
+        }
+      const said = comparison(result)
+      return { outcome: result.outcome, said, text: [said, ...files.map((f) => `- ${FOLDER}/${f.name} (${f.type})`), "The person can keep it as part of this project's check: kriya verify scenario keep"].join("\n") }
+    },
+    presentCall: (args) => ({ card: "generic", title: "Show it works", kind: "execute", rawInput: typeof args.name === "string" ? args.name : "" }),
+  })
+}
+
 // DSH refuses a tool's output holding an undefined value, after the tool already ran:
 // a recorded plan came back as an error and spent a plan slot. An absent field is simply left out
 const plain = (value) => JSON.parse(JSON.stringify(value))
@@ -493,6 +641,8 @@ function definePlanTool(host) {
       if (host.milestones) await bindPlan(projectRoot(cwd), id)
       // Harness 2.0 W16: with repository tools on, the plan's base commit is "the code before this session"
       if (host.repoTools) await recordBase(projectRoot(cwd), id)
+      // Before any step: the builders then work with a check
+      await host.starter?.offer(exec, cwd)
       return plain({ steps: planStatus(cwd, id), ...(!(host.checked ?? confirmedCheck)(cwd) && { unchecked: true }), ...(host.defensive && { radius: traced(cwd, readPlan(cwd, id)) }) })
     },
     presentCall: (args) => ({ card: "generic", title: "Plan", kind: "think", rawInput: typeof args.goal === "string" ? args.goal : "" }),
@@ -514,6 +664,7 @@ export function presentStep(value) {
   for (const [i, b] of (value.builders ?? []).entries())
     if (b.limit) lines.push(`Builder ${i + 1} was stopped at its limit (${b.limit}); the check ran on the files it left.`)
   if (value.builders?.some((b) => b.replaced)) lines.push("The worker model's provider gave an error before anything was built (a rate limit or an outage), so the lead's model built this step. Tell the person.")
+  else if (value.rested) lines.push("The worker model is still rate-limited by its provider, so the lead's model took this step. Tell the person.")
   const aside = value.builders?.filter((b) => b.setAside).length
   if (aside) lines.push(`${aside} attempt${aside === 1 ? " was" : "s were"} set aside for failing further from passing than an earlier one (kept in kriya undo --list).`)
   if (value.note) lines.push(value.note)
@@ -590,6 +741,15 @@ export function stepTool(host) {
       const id = String(exec.agent.id)
       const n = Math.trunc(Number(args.step))
       writeSnapshot(cwd, id, { current: n })
+      // A worker whose provider keeps refusing it gets no new builder: the head takes the step (R4-01)
+      let rested = false
+      const awake = (o) =>
+        !host.limited || !o || o.localLead ? o : { ...o, tier: (input) => {
+              const tier = o.tier(input)
+              if (tier === o.head || !host.limited.has(tier)) return tier
+              rested = true
+              return o.head
+            } }
       const result = await runStep({
         cwd,
         sessionId: id,
@@ -602,7 +762,7 @@ export function stepTool(host) {
         ...(host.guardSteps && { guard: host.guardSteps(exec, cwd) }),
         ...(host.questions && { pickCheck: (found) => askCheck(host.questions(), exec, found) }),
         ...(host.cartridge && { cartridge: host.cartridge }),
-        ...(host.orchestra && (host.orchestrated?.(exec) ?? true) && { orchestra: ((o) => (o && host.routeTier ? { ...o, tier: host.routeTier(o.tier, exec) } : o))(host.orchestraFor?.(exec, cwd) ?? host.orchestra),
+        ...(host.orchestra && (host.orchestrated?.(exec) ?? true) && { orchestra: awake(((o) => (o && host.routeTier ? { ...o, tier: host.routeTier(o.tier, exec) } : o))(host.orchestraFor?.(exec, cwd) ?? host.orchestra)),
           }),
         ...(host.contracts && { slices: (step) => contractSlices(projectRoot(cwd), step.contracts) }),
         ...(host.polish && { polish: host.polish(exec, cwd) }),
@@ -621,7 +781,7 @@ export function stepTool(host) {
         const built = readProgress(projectRoot(cwd), id).builders?.findLast((b) => b.step === label)
         if (built?.cartridge) recordOutcome(built.cartridge, result.status)
       }
-      return plain(result)
+      return plain({ ...result, ...(rested && { rested }) })
     },
     presentCall: (args) => ({ card: "generic", title: "Build and check a step", kind: "execute", rawInput: `step ${args.step}` }),
   })
@@ -1406,6 +1566,56 @@ export function recordVerdict(exec, result, write = record) {
 }
 
 /**
+ * The project journal's side of the decision notes (Harness 4.0 H4-14, src/journal.js): when a turn ends, the lead's
+ * decisions are offered to the person, and what the person kept reaches a lead once its work is on those files.
+ */
+function journalNotes(ctx, { isLead, cwdOf, learn, kept, home }) {
+  const leads = new WeakMap()
+  const worked = new WeakMap()
+  const shown = new WeakMap()
+  ctx.on("agent/created", ({ agent }) => void (isLead(agent) && agent.session && leads.set(agent.session, agent)))
+  ctx.on("session/event", (session, event) => {
+    const agent = event?.type === "turn/end" ? leads.get(session) : undefined
+    if (agent) learn(agent, turnEnded)
+  })
+  ctx.on("tools/result", (exec) => {
+    // What a session read from outside is said beside its offers, with or without local memory
+    noteToolResult(exec?.agent?.session?.id, exec?.name, home)
+    const path = exec?.arguments?.file_path
+    const cwd = exec?.agent && isLead(exec.agent) && cwdOf(exec.agent)
+    if (!cwd || !["read", "edit", "write"].includes(exec.name) || typeof path !== "string") return
+    if (!worked.has(exec.agent)) worked.set(exec.agent, new Set())
+    const files = worked.get(exec.agent)
+    if (files.size < 500) files.add(projectPath(projectRoot(cwd), resolve(cwd, path)))
+  })
+  lateText(
+    ctx,
+    {
+      name: "kriya:journal",
+      // After the decision notes (10261) and rea (10262)
+      order: 10263,
+      text: ({ scope }) => {
+        const cwd = scope?.session && isLead(scope) && cwdOf(scope)
+        if (!cwd) return ""
+        try {
+          const entries = readJournal(cwd, home)
+          if (!entries.length) return ""
+          const root = projectRoot(cwd)
+          const planned = readProgress(root, String(scope.id)).plan?.steps?.flatMap((s) => s.files ?? []) ?? []
+          const ids = chosen(entries, shown.get(scope) ?? [], { paths: [...(worked.get(scope) ?? []), ...planned], said: (kept.get(scope) ?? []).join("\n") })
+          shown.set(scope, ids)
+          return journalText(root, entries, ids)
+        } catch {
+          // A damaged journal never stops a request; `kriya journal` and the Progress tab say what is wrong
+          return ""
+        }
+      },
+    },
+    { KRIYA_CONTEXT_ENGINE: "on" },
+  )
+}
+
+/**
  * Decision notes (Session 1A, switch decisions; src/decisions.js), part of the context engine: the kriya_note
  * tool, what the records show about checks, undone attempts and changed files, and the late text that brings
  * it back after a compaction.
@@ -1462,6 +1672,7 @@ function decisionNotes(ctx, { host, folders, builders, kept, startOnce, note, ho
     learn(lead, (n, at) => touch(n, projectPath(projectRoot(cwd), full), symbols, at))
     return decision
   })
+  journalNotes(ctx, { isLead, cwdOf, learn, kept, home })
   ctx.tools.register(
     noteTool({
       lead: (exec) => isLead(exec.agent),
@@ -1858,6 +2069,8 @@ export function apply(ctx) {
     },
     run: commandRunner(ctx, sandboxPolicy),
   }
+  // Swarm's and Best-of-N's copies are set up through the same shell, confined to the copy (H4-16)
+  useShell(ctx)
   // The commit HEAD was on when the person last wrote (a builder: when it was started), for the check on the committed tests
   if (v2 || strictOn) {
     const since = new WeakMap()
@@ -1867,7 +2080,18 @@ export function apply(ctx) {
     })
     host.since = (exec) => since.get(exec.agent)
   }
+  // A project with no check at all (H4-01), a part of auto-check
+  if (process.env.KRIYA_AUTO_CHECK === "on") {
+    host.questions = () => ctx.get("userQuestions")
+    host.starter = starterOffer(host)
+    ctx.on("tools/pre-execute", async (exec, next) => {
+      if (["write", "edit", "kriya_plan", "kriya_step", "kriya_swarm"].includes(exec.name) && exec.agent && !readOnly(exec) && isLead(exec.agent) && exec.agent.session?.header?.origin !== "subagent")
+        await host.cwd(exec).then((cwd) => host.starter.before(exec, cwd)).catch((error) => ctx.logger("kriya-loop").warn(`no starter check was looked for: ${error?.message ?? error}`))
+      return next()
+    })
+  }
   ctx.tools.register(verifyTool(host))
+  if (process.env.KRIYA_AUTO_CHECK === "on") ctx.tools.register(showTool({ ...host, lead: (agent) => isLead(agent) && agent.session?.header?.origin !== "subagent", readOnly: (exec) => readOnly(exec) || promisedNothing(exec.agent) }))
 
   // Fresh builders: DSH's in-process spawn provider, awaited by the caller
   // (no parent notice), one level deep only. Their ids are remembered so a
@@ -1915,6 +2139,12 @@ export function apply(ctx) {
       const step = stepOf(cwd, String(exec.agent.id), input.label)
       const chosen = cartridges && step ? selectCartridge(step, await cartridges.list(), lead(cwd)) : undefined
       return runGates({ ...input, step, cartridge: chosen?.cartridge })
+    }
+  // Without a check no gate runs; what the detectors see may still be told, as no pass and no fail
+  if (gatesOn)
+    host.findings = async (cwd) => {
+      const errors = ((await cartridges?.list()) ?? []).flatMap((c) => c.detectors ?? []).filter((d) => d.severity === "error")
+      return findingsNow(cwd, errors.filter((d, i) => errors.findIndex((o) => o.id === d.id) === i))
     }
   // Harness 2.0 orchestra (--orchestra, Kriya's offer): builders on the worker level, the head after
   const levels = orchestraFromEnv()
@@ -1966,6 +2196,9 @@ export function apply(ctx) {
   const milestonesOn = process.env.KRIYA_MILESTONES === "on"
   // Builders that may ask for advice: their head, live record, folder and step
   const advising = new Map()
+  const limited = limitedModels()
+  if (levels)
+    ctx.on("agent/request-error", workerRateLimit({ builder: (agent) => advising.get(String(agent?.id))?.live, head: levels.head, relayed: (process.env.KRIYA_OWN_MODEL_IDS ?? "").split(",").filter(Boolean), limited }), true)
   // Harness 2.0 critic (--critic, WD-13): a read-only reviewer after a pass; one polish attempt
   const criticOn = process.env.KRIYA_CRITIC === "on"
   /** Each changed text file's own diff between two trees, enough of them to fill a reviewer's prompt */
@@ -2079,6 +2312,56 @@ export function apply(ctx) {
     ctx.on("tools/result", reviewer.saw)
     return reviewer
   }
+  // What the request names, compared with the files by code when the turn ends (H4-03, src/named.js): the part of
+  // the review that needs no model. One more turn at most, and never where a check already says the work isn't done
+  const named = blind ? namedItems() : undefined
+  function namedItems() {
+    const turns = new WeakMap()
+    const note = (agent, cwd) => {
+      const root = projectRoot(cwd)
+      noteNamed(root, String(agent.id), personWords(agent, ctx.get("agents")) ?? [], readProgress(root, String(agent.id)).plan)
+    }
+    const warn = (error) => ctx.logger("kriya-loop").warn(`the names in the request weren't compared: ${error?.message ?? error}`)
+    ctx.on("agent/pre-step", async (args, next) => {
+      if (args?.step === 1 && isLead(args.agent) && args.agent.session?.header?.origin !== "subagent") {
+        const last = turns.get(args.agent)
+        // A plan still going on: its first files are what the end is compared with
+        turns.set(args.agent, last?.checked ? {} : { from: last?.from })
+        await host.cwd({ agent: args.agent }).then((cwd) => note(args.agent, cwd)).catch(warn)
+      }
+      return next()
+    })
+    // The parts of a swarm are built elsewhere and merged here, so no write of theirs takes a checkpoint first
+    ctx.on("tools/pre-execute", async (exec, next) => {
+      const turn = exec.name === "kriya_swarm" ? turns.get(exec.agent) : undefined
+      if (turn && !turn.from) turn.from = (await checkpoint(await host.cwd(exec), String(exec.agent.id), "before the parallel parts").catch(() => undefined))?.tree
+      return next()
+    })
+    return {
+      saved(agent, tree) {
+        const turn = turns.get(topAgent(agent, ctx.get("agents")))
+        if (turn) turn.from ??= tree
+      },
+      /** True when the agent was given something to do: a review of these files would be of files about to change */
+      async stopping({ agent, signal }) {
+        const turn = turns.get(agent)
+        if (!turn?.from || readOnly({ agent })) return false
+        const cwd = await host.cwd({ agent, signal })
+        const now = await currentVerdict(cwd, String(agent.id))
+        if (["failed", "blocked", "partial"].includes(now.status)) return false
+        if (now.stale && !turn.waited) return (turn.waited = true)
+        note(agent, cwd)
+        const found = await namedCheck({ cwd, sessionId: String(agent.id), from: turn.from, to: (await checkpoint(cwd, String(agent.id), "before the names were compared"))?.tree })
+        turn.checked = true
+        if (!found || turn.told || signal?.aborted) return false
+        turn.told = true
+        if (process.env.KRIYA_RUN_RECORD === "on" && agent.session?.id) record(cwd, agent.session.id, "engine", { engine: "named-items", findings: found.length })
+        agent.steer(endNote(namedNotice(found), "names compared"))
+        return true
+      },
+      warn,
+    }
+  }
   const loopHost = {
     ...(criticOn && {
       // Never in Read only: a polish changes files and a restore puts them back
@@ -2093,7 +2376,7 @@ export function apply(ctx) {
             },
     }),
     ...(gatesOn && { contracts: CONTRACT_NAMES }),
-    ...(levels && { orchestrated }),
+    ...(levels && { orchestrated, limited }),
     // Code picks the level: architect and spec-test steps start on the head; else KRHE's escalateAfter, the cartridge's, then the default
     ...(levels && { orchestra: { head: levels.head,
         worker: levels.worker,
@@ -2634,29 +2917,46 @@ export function apply(ctx) {
       },
     })
   }
+  const taken = new WeakMap()
   ctx.on(
     "tools/pre-execute",
     checkpointHook({
       cwd: host.cwd,
       readOnly,
-      saved: (exec, taken) => blind?.saved(exec.agent, taken?.tree),
+      saved: (exec, saved) => {
+        taken.set(exec, saved)
+        blind?.saved(exec.agent, saved?.tree)
+        named?.saved(exec.agent, saved?.tree)
+        if (saved?.tree && exec.agent) host.starter?.saw(exec, saved.tree)
+      },
       warn: (text) => ctx.logger("kriya-loop").warn(text),
     })
   )
+  // Undo for local data (H4-06, src/data-undo.js), a part of loop v2: what a checkpoint can't hold is saved beside it
+  if (v2) {
+    const data = new WeakMap()
+    const warn = (text) => ctx.logger("kriya-loop").warn(text)
+    ctx.on("tools/pre-execute", dataGuard({ cwd: host.cwd, taken: (exec) => taken.get(exec), approval: () => ctx.get("approval"), agents: () => ctx.get("agents"), saved: (exec, entry) => data.set(exec, entry), warn }))
+    ctx.on("tools/post-execute", async (exec, result, next) => {
+      const decision = await next()
+      const entry = data.get(exec)
+      if (!entry || decision?.kind !== "accept" || Object.hasOwn(decision, "value")) return decision
+      const text = `Kriya saved ${entry.items.map((i) => i.name).join(", ")} before this ran. If that data is wanted back, tell the person that \`kriya undo --data\` in their terminal puts it back; only they can.`
+      return { ...decision, content: [...(decision.content ?? result.content ?? []), { type: "text", text }] }
+    })
+    try {
+      pruneData()
+    } catch (error) {
+      warn(`old data snapshots weren't deleted: ${error?.message ?? error}`)
+    }
+  }
   ctx.on("agent/pre-step", guard.preStep)
   ctx.on("tools/pre-execute", guard.preExecute)
   // Auto-continue (src/continue.js): a lead the turn budget stopped with plan steps open gets a new turn
   if (process.env.KRIYA_AUTO_CONTINUE === "on") {
     const cap = continueCap()
     const continued = new WeakMap()
-    const capMicroUsd = capFromEnv()
-    const spend =
-      capMicroUsd === null
-        ? null
-        : spendGuard({
-            file: join(kriyaHome(), "own-spend.json"),
-            capMicroUsd,
-          })
+    const spend = spendGuard({ file: join(kriyaHome(), "own-spend.json"), cap: dailyCap })
     ctx.on("agent/status", ({ agent, status }) => {
       if (
         status !== "idle" ||
@@ -2682,7 +2982,7 @@ export function apply(ctx) {
         rows,
         used,
         cap,
-        spendRefusal: spend?.refusal() ?? null,
+        spendRefusal: spend.refusal(),
       })
       const log = ctx.logger("kriya-loop")
       if (!decision.go)
@@ -2799,7 +3099,11 @@ export function apply(ctx) {
   ctx.on("agent/turn-stopping", recheckHook({ cwd: host.cwd }))
   if (guarded) ctx.on("agent/turn-stopping", finishHook({ cwd: host.cwd, readOnly }))
   // After the re-check: a stale pass is run again first
-  if (blind) ctx.on("agent/turn-stopping", (args) => blind.stopping(args).catch((error) => ctx.logger("kriya-loop").warn(`the independent review didn't run: ${error?.message ?? error}`)))
+  if (blind)
+    ctx.on("agent/turn-stopping", async (args) => {
+      if (await named.stopping(args).catch(named.warn)) return
+      await blind.stopping(args).catch((error) => ctx.logger("kriya-loop").warn(`the independent review didn't run: ${error?.message ?? error}`))
+    })
   // Harness 2.0 orchestra: the lead's discipline, only for the session that runs split, never its builders
   // or helpers; constant text, so the cached prefix holds
   if (levels) {

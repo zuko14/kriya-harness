@@ -45,7 +45,8 @@ export function stepsProof(progress, env = process.env) {
       gates: (last?.gates ?? []).filter((g) => GATE.test(g?.id ?? "")).slice(0, 20).map((g) => ({ id: g.id, status: String(g.status).slice(0, 20) })),
     }
   })
-  return { verdict: v.status, steps: steps.slice(0, 12), ...(v.touched?.length && { touchedChecks: v.touched.slice(0, 20).map((p) => String(p).slice(0, 300)) }) }
+  // Kriya's server has no word for a starter check's pass or one with approved expectations, and "verified" would say too much
+  return { ...(!(v.status === "verified" && (v.starter || v.approved)) && { verdict: v.status }), steps: steps.slice(0, 12), ...(v.touched?.length && { touchedChecks: v.touched.slice(0, 20).map((p) => String(p).slice(0, 300)) }) }
 }
 
 /** The folder's working tree before a task, or null where it can't be read */

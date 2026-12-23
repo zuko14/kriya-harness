@@ -1,7 +1,8 @@
 import { tooBroad } from "../../src/checkpoints.js"
 import { CockpitError, connections, githubSignIn, health, ignoreSecrets, runner, servers, stopServer } from "../../src/cockpit.js"
 import { saveSwitch, savedSwitches } from "../../src/modes.js"
-import { addModel, listProviderModels, OwnModelsError, ownFile, publicView, removeKey, removeModel, saveKey, setOrchestra } from "../../src/own-models.js"
+import { addModel, listProviderModels, OwnModelsError, ownFile, publicView, removeKey, removeModel, saveKey, setDailyCap, setOrchestra } from "../../src/own-models.js"
+import { dailyCap, parseCap, usd } from "../../src/spend.js"
 import { chooseLocal, chosenLocal, KNOWN_SERVERS, localModels, MIN_CONTEXT, PROBE_MS } from "../../src/local-model.js"
 import { createRepo, RepoError } from "../repo/repo.js"
 
@@ -17,7 +18,7 @@ export const inject = ["connection", "sessions"]
 export const ROUTE = "/api/kriya.cockpit"
 // Settings → Models (Kriya's, in place of DSH's): the same own-model setup, with no session needed
 export const MODELS_ROUTE = "/api/kriya.models"
-const OWN_ACTIONS = new Set(["own.key.save", "own.key.remove", "own.models.list", "own.model.add", "own.model.remove", "own.orchestra"])
+const OWN_ACTIONS = new Set(["own.key.save", "own.cap", "own.key.remove", "own.models.list", "own.model.add", "own.model.remove", "own.orchestra"])
 export const CACHE_MS = 60_000
 const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/
 
@@ -58,7 +59,12 @@ export function handler(host) {
       ...(process.env.KRIYA_LOCAL_MODELS_OFFER === "on" ? [{ id: "local", name: "Local model (Ollama or LM Studio, workers only)" }] : []),
     ]
   }
-  const own = () => (ownOn() ? { ...publicView(ownPath), choices: choices() } : null)
+  /** The daily limit on the person's own paid models: the amount in words, and whether the shell or this page set it */
+  const cap = () => {
+    const { microUsd, from } = dailyCap({ file: ownPath })
+    return { limit: microUsd === null ? null : usd(microUsd), from }
+  }
+  const own = () => (ownOn() ? { ...publicView(ownPath), choices: choices(), cap: cap() } : null)
   let cache = null
   const connected = async (fresh) => {
     if (!fresh && cache && now() - cache.at < CACHE_MS) return cache.list
@@ -113,7 +119,15 @@ export function handler(host) {
 
   async function ownAct(body) {
     if (!ownOn()) throw new CockpitError("Your own models aren't turned on for your Kriya account yet.")
-    if (body.action === "own.key.save") saveKey(body.provider, body.key, body.url, ownPath)
+    // Read before the key is kept, so a typo never leaves a paid key running without the limit meant for it
+    const asked = body.action === "own.cap" ? body.cap !== null : body.cap != null
+    const limit = asked ? parseCap(body.cap) : null
+    if (asked && limit === null) throw new CockpitError("A daily limit is an amount in US dollars, up to 1000, e.g. 2 or 0.50.")
+    if (body.action === "own.cap") setDailyCap(limit, ownPath)
+    else if (body.action === "own.key.save") {
+      saveKey(body.provider, body.key, body.url, ownPath)
+      if (limit !== null) setDailyCap(limit, ownPath)
+    }
     else if (body.action === "own.key.remove") removeKey(body.provider, ownPath)
     else if (body.action === "own.models.list") return { models: await listProviderModels(body.provider, ownPath, fetchImpl) }
     else if (body.action === "own.model.add") addModel(body.provider, body.model, body.contextWindow, ownPath)

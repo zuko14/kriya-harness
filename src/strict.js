@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
-// The strict loop (KRIYA_STRICT_LOOP=on, `--strict-loop`; Kriya repository,
+// The strict loop (on; KRIYA_STRICT_LOOP=off until 5.0; Kriya repository,
 // docs/kriya-harness/harness_upgradation/KRIYA_CODING_HARNESS_REPORT.md): the
 // pure half. Task kinds and their planning bounds, what counts as weakening a
 // test or silencing the compiler, and the fast rungs that run before the
@@ -29,7 +29,7 @@ const ASSERTION =
 const SKIPPED =
   /\b(it|test|describe)\.(skip|todo|only|skipIf|fails)\b|\bx(it|describe|test)\(|@pytest\.mark\.(skip|xfail)|@unittest\.skip|\bt\.Skip(Now|f)?\(|#\[ignore\]/g
 // A test case: JS/TS it()/test(), Python def test_…, Go func TestX(t, Rust #[test]
-const CASE =
+export const CASE =
   /(^|[^.\w])(it|test)\s*\(\s*["'`]|^\s*(async\s+)?def\s+test_\w*\s*\(|^\s*func\s+Test\w*\s*\(|#\[(tokio::)?test\]/gm
 // The same, behind a comment: a case switched off without deleting it
 const COMMENTED_CASE =

@@ -122,6 +122,30 @@ window.__ModuleLoader__.load({
       return h("button", { type: "button", className: "danger", disabled, "aria-label": `${asked ? sure : "Remove"}: ${name}`, onBlur: () => setAsked(false), onClick: () => (asked ? (setAsked(false), onSure()) : setAsked(true)) }, asked ? sure : "Remove")
     }
 
+    // H4-20: at most so many paid calls, or so much, in one session. Each call still asks
+    function Limit({ s, busy, act }) {
+      const amount = s.limit?.micros === undefined ? "" : String(s.limit.micros / 1e6)
+      const [calls, setCalls] = useState(s.limit?.calls === undefined ? "" : String(s.limit.calls))
+      const [spend, setSpend] = useState(amount)
+      const id = `kh-mp-limit-${s.id}`
+      const now = [s.limit?.calls !== undefined && `${s.limit.calls} paid call${s.limit.calls === 1 ? "" : "s"}`, amount && `${amount} spent`].filter(Boolean).join(" and ")
+      return h(
+        "form",
+        { className: "kh-mp-keys", onSubmit: (e) => (e.preventDefault(), act(API.update, { id: s.id, limit: calls.trim() || spend.trim() ? { calls, amount: spend } : null })) },
+        h("div", { className: "kh-mp-note", role: "status" }, now ? `Limit for one session: at most ${now}.` : "No limit for one session. Set one, and Kriya refuses the next paid call past it."),
+        h(
+          "div",
+          { className: "kh-mp-key" },
+          h("label", { htmlFor: `${id}-calls` }, "Paid calls"),
+          h("input", { id: `${id}-calls`, value: calls, onChange: (e) => setCalls(e.target.value), inputMode: "numeric", placeholder: "e.g. 5", autoComplete: "off", style: { flex: "0 1 7em" } }),
+          h("label", { htmlFor: `${id}-spend` }, "Amount"),
+          h("input", { id: `${id}-spend`, value: spend, onChange: (e) => setSpend(e.target.value), inputMode: "decimal", placeholder: "optional", autoComplete: "off", "aria-describedby": `${id}-help`, style: { flex: "0 1 8em" } }),
+          h("button", { type: "submit", disabled: busy }, "Save limit")
+        ),
+        h("div", { id: `${id}-help`, className: "kh-mp-note" }, "The amount counts only what the service reports in its answers; the number of calls always holds. Empty both to have no limit.")
+      )
+    }
+
     function Server({ s, busy, act }) {
       const st = s.status ?? { state: "off" }
       return h(
@@ -144,6 +168,7 @@ window.__ModuleLoader__.load({
             h("div", null, h("button", { type: "button", disabled: busy, "aria-label": `Accept the changed tools of ${s.name}`, onClick: () => act(API.accept, { id: s.id }) }, "Accept these changes"))
           ),
         s.spends && h("p", { className: "kh-mp-note" }, `It can spend ${s.spends}, so its actions always ask you first.`),
+        s.spends && h(Limit, { key: `limit-${JSON.stringify(s.limit ?? null)}`, s, busy, act }),
         // HX15: OAuth state (never a token); signing in opens your browser on this computer
         s.oauth &&
           h(

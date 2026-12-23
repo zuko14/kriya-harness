@@ -4,7 +4,7 @@ import { join } from "node:path"
 
 import { kriyaHome } from "./paths.js"
 import { projectRoot } from "./skill-switches.js"
-import { addWorktree, applyPatch, claimRunDir, removeWorktrees, runChild, SwarmError, worktreeBase, worktreeDiff } from "./swarm.js"
+import { addWorktree, applyPatch, claimRunDir, prepareWorktree, removeWorktrees, runChild, SwarmError, worktreeBase, worktreeDiff } from "./swarm.js"
 import { MAX_ATTEMPTS } from "./verify.js"
 
 // Best-of-N (Harness 3.0 HX8, HXD-08; Kriya-Tavi docs/kriya-harness/upgrade_3.0/
@@ -131,13 +131,16 @@ export async function runBestOfN({ root, session, step, prompt, n, declared = []
   claimRunDir(dir)
   const trees = []
   const candidates = []
+  let note
   try {
     const tryBuild = async (k) => {
       const tree = join(dir, String(k))
       await addWorktree(root, tree, base)
       trees.push(tree)
-      const child = await run({ cwd: tree, prompt: candidatePrompt(prompt, k, failures), signal, env })
-      const { changed, patch } = await worktreeDiff(tree, base, () => true)
+      const ready = await prepareWorktree(root, tree, base, { dir, home, env, signal })
+      note = ready.note
+      const child = await run({ cwd: tree, prompt: `${candidatePrompt(prompt, k, failures)}${ready.words}`, signal, env: ready.env })
+      const { changed, patch } = await worktreeDiff(tree, ready.base, () => true)
       const outside = declared.length ? changed.filter((f) => !declared.some((d) => f === d || f.startsWith(`${d.replace(/\/+$/, "")}/`))) : []
       // `--auto-check` enables check discovery; a recorded failing/blocked kriya_verify overrides exit 0.
       // Real child runs (`runChild`) must record a passing kriya_verify verdict — unverified edits cannot pass silently (HXR-57).
@@ -178,7 +181,7 @@ export async function runBestOfN({ root, session, step, prompt, n, declared = []
     if (crashed.length === candidates.length) return { skipped: `no candidate could run: ${crashed[0].why.replace("couldn't run: ", "")}`, candidates: [] }
     if (crashed.length && !candidates.some((c) => c.passed)) throw crashed[0].error
     const { best, criticUsed, criticSkip } = await pickWinner(candidates, critic)
-    const meta = { ...(criticUsed && { criticUsed: true }), ...(criticSkip && { criticSkip }) }
+    const meta = { ...(note && { note }), ...(criticUsed && { criticUsed: true }), ...(criticSkip && { criticSkip }) }
     // The critic takes a while: a stop during it counts too
     if (signal?.aborted) return { ...meta, stopped: true, candidates: candidates.sort((a, b) => a.k - b.k).map(strip) }
     if (!best?.passed) return { ...meta, candidates: candidates.sort((a, b) => a.k - b.k).map(strip) }
@@ -201,5 +204,5 @@ export function bestOfNReport(result) {
   const lines = result.candidates.map((c) => `Candidate ${c.k}: ${c.why}; ${c.gates ? `${c.gates} gate(s) passed, ` : ""}${c.changed.length} file(s), ${c.lines} line(s)${c.outside.length ? `, ${c.outside.length} outside the step's files` : ""}.`)
   const tie = result.criticUsed ? "; critic broke an exact tie" : result.criticSkip ? `; tie broken by order (${result.criticSkip})` : ""
   const head = result.applied ? `Best-of-N kept candidate ${result.winner} (passed the check, ${result.candidates.find((c) => c.k === result.winner).lines} lines${tie}); the harness now checks it in the project.` : result.winner ? `Best-of-N: candidate ${result.winner} passed but didn't apply; nothing was changed.` : `Best-of-N: no candidate passed; nothing was changed.`
-  return [head, ...lines].join("\n")
+  return [head, ...lines, ...(result.note ? [result.note] : [])].join("\n")
 }

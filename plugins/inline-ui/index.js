@@ -1,5 +1,6 @@
 import { defineTool } from "@deepseek-ai/dsh-tools"
 
+import { previewOf } from "../../src/connector-media.js"
 import { copyData, KINDS, renderWidget, WidgetError } from "../../src/inline-ui.js"
 import { record } from "../../src/runrecord.js"
 
@@ -11,6 +12,15 @@ import { record } from "../../src/runrecord.js"
 export const name = "kriya-inline-ui"
 export const inject = ["tools"]
 export const TOOL = "render_widget"
+// Harness 4.0 H4-20: the files Kriya saved from the person's connectors (src/connector-media.js), read only
+export const MEDIA_ROUTE = "/api/kriya.media"
+
+/** One saved file by the name Kriya gave it; nothing else on this computer can be named */
+export const mediaRoute = (home) => async (request) => {
+  const reply = (body, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } })
+  const found = previewOf(new URL(request.url, "http://local").searchParams.get("name"), home)
+  return found ? reply(found) : reply({ error: "Kriya saved no file with that name." }, 404)
+}
 
 const OBJECT = { schema: { type: "object", additionalProperties: true, properties: {} } }
 
@@ -61,6 +71,7 @@ export function apply(ctx, env = process.env) {
     record(cwd, id, "engine", { engine: "inline-ui" })
   })
   ctx.tools.register(widgetTool({ note }))
+  ctx.inject?.(["connection"], (web) => web.effect(() => web.connection.fetch.register({ path: MEDIA_ROUTE, methods: ["GET"], requestBody: "buffered", fetch: mediaRoute() })))
 }
 
 export { WidgetError }

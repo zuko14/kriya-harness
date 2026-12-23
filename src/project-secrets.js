@@ -9,12 +9,14 @@ import { canonicalPath } from "./skill-switches.js"
 // replaced by their names, in every tool result and once more in every request (plugins/keyguard). The commands an
 // agent runs still see the real files: `node --env-file=.env app.js` works as before.
 //
-// Two ways a value is recognised:
+// Four ways a value is recognised:
 // - where it is written as an assignment to its own name (`PORT=3000`), whatever it is: that is the file itself;
-// - alone, anywhere: only one that looks like a secret, since `production` or `3000` in other files isn't one.
+// - alone, anywhere: only one that looks like a secret, since `production` or `3000` in other files isn't one;
+// - inside base64 or hex (`base64 .env`, `xxd .env`): each run is decoded and read by the two rules above;
+// - in pieces: its start beside its own name, or a random-looking piece of 12 characters or more that is a word of its own.
 //
-// shortcut: exact values, and their JSON, URL and base64 forms. A value cut in half, or a whole file encoded by a
-// command (`base64 .env`), isn't recognised; a wall for that would be a sandbox that refuses reading the file.
+// shortcut: compressed, encrypted, reversed or otherwise rewritten values, and shorter or readable pieces, aren't
+// recognised; a wall for that would be a sandbox that refuses reading the file.
 
 export const HIDDEN = "[hidden by Kriya: "
 export const NOTE = `Kriya hides the values of secret files from the model. The program still gets the real ones when it loads the file itself (for example \`node --env-file=.env\` or \`source .env\`). A hidden value can't be written back: leave its line as it is, or append to the file with the shell.`
@@ -116,14 +118,55 @@ export function standsAlone(name, value) {
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 const json = (text) => JSON.stringify(text).slice(1, -1)
 
+// Base64 or hex, with the lines a command wrapped it into: a break (also as JSON escapes it), then an indent or a line number
+const BREAK = String.raw`(?:\r?\n|(?:\\+r)?\\+n)(?:[ \t]*\d{1,6}[:|→\t][ \t]*|[ \t]*)`
+const BREAKS = new RegExp(`(${BREAK})`)
+const RUN = new RegExp(`[\\w+/-]{16,}={0,2}(?:${BREAK}[\\w+/-]+={0,2}(?![^\\s"'\`\\\\]))*`, "g")
+// Rows of a hex dump: an offset and what follows it (xxd, hexdump, od, Format-Hex), or bytes alone (od -An)
+const BYTES = "(?:[0-9a-f]{2}){1,4}"
+const ROW = String.raw`^[ \t]*(?:\d{1,6}[:|→\t][ \t]*)?(?:0[0-9a-f]{5,15}(?:[: \t].*)?|(?:${BYTES}[ \t]+){5,}${BYTES}[ \t]*)$`
+const DUMP = new RegExp(String.raw`${ROW}(?:\r?\n${ROW})*(?:\r?\n[ \t]*${BYTES}(?:[ \t]+${BYTES}){0,5}[ \t]*$)?`, "gim")
+// A row's bytes: at most 16 before its text column, or all of them for a wider dump
+const ROW_BYTES = [16, ""].map((most) => new RegExp(String.raw`^[ \t]*(?:\d{1,6}[:|→\t][ \t]*)?(?:0[0-9a-f]{5,15}(?:[: \t]|$))?((?:[ \t]*[0-9a-f]{2}){1,${most}})`, "i"))
+
+/** Everything a dump's rows can stand for: their bytes, and with each pair turned round (hexdump's own 2-byte words) */
+const undump = (rows) =>
+  ROW_BYTES.flatMap((re) => {
+    const bytes = Buffer.from(rows.split(/\r?\n/).map((row) => (re.exec(row)?.[1] ?? "").replace(/[ \t]/g, "")).join(""), "hex")
+    return [bytes, Buffer.from(bytes.subarray(0, bytes.length & ~1)).swap16()]
+  })
+/** Everything a run can stand for, wherever it was cut: base64 (either alphabet) from each of 4 places, hex from 2 */
+const decode = (run) => [...[0, 1, 2, 3].map((k) => Buffer.from(run.slice(k), "base64")), ...(/^[0-9a-f]+$/i.test(run) ? [0, 1].map((k) => Buffer.from(run.slice(k), "hex")) : [])]
+
+/** A run's wrapped blocks: lines of one length, then the shorter last one when the sum is right; other lines are their own */
+function blocksOf(run) {
+  const parts = run.split(BREAKS)
+  const blocks = []
+  for (let i = 0; i < parts.length; i += 2) {
+    const line = parts[i]
+    const b = blocks.at(-1)
+    const joined = b && !b.ended ? b.joined + line : undefined
+    const last = joined && line.length < b.width && (b.lines > 1 || b.width % 4 === 0) && (joined.length % 4 === 0 || (joined.length % 2 === 0 && /^[0-9a-f]+$/i.test(joined)))
+    if (joined && (line.length === b.width || last)) Object.assign(b, { joined, raw: b.raw + parts[i - 1] + line, lines: b.lines + 1, ended: last })
+    else blocks.push({ before: parts[i - 1] ?? "", raw: line, joined: line, width: line.length, lines: 1, ended: line.endsWith("=") })
+  }
+  return blocks
+}
+
+const PIECE = /(\\[nrt])?([\w+/-]{12,})/g
+/** Letters and digits in turn, as in a key and not in a name (`my-project-2`); `eyJ` opens every JWT, whoever's it is */
+const random = (word) => !word.startsWith("eyJ") && word.split(/[_+/-]+/).some((w) => (w.match(/[a-z](?=\d)|\d(?=[a-z])/gi) ?? []).length >= 3)
+
 /** What replaces the values: `(text) => text`, the same string when nothing was hidden */
 export function hider(pairs) {
   const alone = new Map()
   const beside = new Map()
+  const whole = []
   for (const { name, value, line } of pairs) {
     if (!beside.has(name)) beside.set(name, new Set())
     beside.get(name).add(value)
     if (!standsAlone(name, value) && !(line && value.length >= 6 && !COMMON.test(value))) continue
+    if (/^[\w+/=.-]{16,}$/.test(value)) whole.push([value, name])
     const forms = [value, encodeURIComponent(value.toWellFormed()), ...(value.length >= 12 ? [Buffer.from(value).toString("base64")] : [])]
     // In a request a text is JSON, and a tool call's arguments are JSON inside JSON
     for (const form of forms) for (const f of [form, json(form), json(json(form))]) if (!alone.has(f)) alone.set(f, name)
@@ -132,15 +175,36 @@ export function hider(pairs) {
   // Longest first: a value that holds another is replaced whole
   const words = [...alone.keys()].sort((a, b) => b.length - a.length)
   const anywhere = words.length ? new RegExp(words.map((w) => (w.length < 12 ? `(?:(?<![A-Za-z0-9_])|(?<=\\\\[nrt]))${escape(w)}(?![A-Za-z0-9_])` : escape(w))).join("|"), "g") : null
+  const at = (name) => `((?:(?<![\\w-])|(?<=\\\\[nrt]))${escape(name)}(?:\\\\*["'])?[ \\t]*[=:][ \\t]*(?:\\\\*["'\`])?)`
   const assigned = [...beside].map(([name, values]) => {
     const forms = [...new Set([...values].flatMap((v) => [v, json(v), json(json(v))]))].sort((a, b) => b.length - a.length)
-    return [name, new RegExp(`((?:(?<![\\w-])|(?<=\\\\[nrt]))${escape(name)}(?:\\\\*["'])?[ \\t]*[=:][ \\t]*(?:\\\\*["'\`])?)(?:${forms.map(escape).join("|")})(?!\\w)`, "g")]
+    return [name, new RegExp(`${at(name)}(?:${forms.map(escape).join("|")})(?!\\w)`, "g")]
   })
-  const clean = (text) => {
+  const keys = whole.map(([value]) => value).join("\n")
+  // The start of a value beside its own name (`cut -c1-40 .env`): a piece even when it looks like a word
+  const starts = whole.map(([value, name]) => [value, name, new RegExp(`${at(name)}((?:[\\w+/=-]|\\.(?=\\w)){6,})`, "g")])
+  const pieces = (text) => {
+    for (const [value, name, re] of starts) if (text.includes(name)) text = text.replace(re, (word, head, piece) => (value.startsWith(piece) ? `${head}${hiddenAs(`part of ${name}`)}` : word))
+    return text.replace(PIECE, (word, escaped = "", piece) => (random(piece) && keys.includes(piece) ? `${escaped}${hiddenAs(`part of ${whole.find(([value]) => value.includes(piece))[1]}`)}` : word))
+  }
+  const plain = (text) => {
     let out = anywhere ? text.replace(anywhere, (word) => hiddenAs(alone.get(word))) : text
     for (const [name, re] of assigned) if (out.includes(name)) out = out.replace(re, (_all, head) => `${head}${hiddenAs(name)}`)
-    return out
+    return pieces(out)
   }
+  /** `raw`, or what stands for it when one of its decoded forms holds a value */
+  const judged = (raw, forms) => {
+    for (const bytes of forms) {
+      // UTF-16 read as bytes has a zero in each pair. Most runs are names and hashes: no readable text, nothing to look for
+      const text = bytes.toString("utf8").replaceAll("\0", "")
+      if (!/[ -~]{6}/.test(text)) continue
+      const names = [...new Set([...plain(text).matchAll(/\[hidden by Kriya: ([^\]\n]*)\]/g)].map((m) => m[1]))]
+      if (names.length) return hiddenAs(`${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}, encoded`)
+    }
+    return raw
+  }
+  const encoded = (text) => text.replace(DUMP, (rows) => judged(rows, undump(rows))).replace(RUN, (run) => blocksOf(run).map((b) => b.before + (b.joined.length < 16 ? b.raw : judged(b.raw, decode(b.joined)))).join(""))
+  const clean = (text) => plain(encoded(text))
   // What is hidden already stays as it is, so a text cleaned twice is the same (a value can be another one's name)
   return (text) => {
     if (typeof text !== "string" || !text) return text
@@ -161,12 +225,13 @@ export function namedFiles(args, cwd) {
 
 /**
  * The secrets of every project this process works in. A folder is looked through again every 15 seconds, and a file
- * again whenever it changed; a file a tool call names is added at once, also outside the project.
+ * again whenever it changed; a file a tool call names is added at once, also outside the project. `passed`: values this
+ * process was given by name (src/ready.js), hidden from the start.
  */
-export function projectSecrets({ now = Date.now } = {}) {
+export function projectSecrets({ now = Date.now, passed = [] } = {}) {
   const roots = new Map()
   const files = new Map()
-  let hide = (text) => text
+  let hide = hider(passed)
   let version = 0
   const read = (path) => {
     let stamp
@@ -196,7 +261,7 @@ export function projectSecrets({ now = Date.now } = {}) {
     }
     for (const path of [...files.keys(), ...named]) changed = read(path) || changed
     if (changed) {
-      hide = hider([...files.values()].flatMap((f) => f.pairs))
+      hide = hider([...passed, ...[...files.values()].flatMap((f) => f.pairs)])
       version++
     }
   }
@@ -210,7 +275,7 @@ export function projectSecrets({ now = Date.now } = {}) {
       return version
     },
     get size() {
-      return files.size
+      return files.size + passed.length
     },
   }
 }

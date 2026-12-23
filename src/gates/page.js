@@ -54,17 +54,39 @@ const INIT = `(() => {
   } catch {}
 })()`
 
-async function visit(browser, url, { viewport, scheme = "light", reducedMotion = "no-preference" }) {
-  const target = localUrl(url)
-  if (target.error) throw new Error(target.error)
-  const origin = new URL(target.url).origin
+/** A fresh context that can only navigate on this computer; `ready` puts the rules in place before a page opens. The caller closes it */
+export async function localContext(browser, { viewport, scheme = "light", reducedMotion = "no-preference", onlyHere = false }) {
   const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, colorScheme: scheme, reducedMotion, acceptDownloads: false, serviceWorkers: "block" })
-  try {
+  // With `onlyHere` a page may load what it is built from, but its own calls reach nothing off this computer
+  const refused = new Set()
+  const ready = async () => {
+    if (onlyHere)
+      await context.routeWebSocket(/./, (socket) => {
+        if (!localUrl(socket.url().replace(/^ws/, "http")).error) return void socket.connectToServer()
+        refused.add(new URL(socket.url()).host)
+        socket.close()
+      })
     await context.route("**/*", (route) => {
       const request = route.request()
+      if (onlyHere && !["document", "script", "stylesheet", "font", "image", "media"].includes(request.resourceType()) && localUrl(request.url()).error) {
+        refused.add(new URL(request.url()).host)
+        return route.abort("blockedbyclient")
+      }
       if (request.isNavigationRequest() && localUrl(request.url()).error) return route.abort("blockedbyclient")
       return route.continue()
     })
+  }
+  return { context, refused, ready }
+}
+
+async function visit(browser, url, options) {
+  const { viewport, scheme = "light" } = options
+  const target = localUrl(url)
+  if (target.error) throw new Error(target.error)
+  const origin = new URL(target.url).origin
+  const { context, refused, ready } = await localContext(browser, options)
+  try {
+    await ready()
     await context.addInitScript(INIT)
     const page = await context.newPage()
     const consoleErrors = []
@@ -97,7 +119,7 @@ async function visit(browser, url, { viewport, scheme = "light", reducedMotion =
       if (range) glass.push({ ...g, worst: Math.min(contrast(g.text, range.min), contrast(g.text, range.max)) })
     }
     const shot = await page.screenshot({ fullPage: false, animations: "disabled" }).catch(() => null)
-    return { url: target.url, viewport: viewport.name, scheme, status, consoleErrors, failed, ...facts, glass, shot }
+    return { url: target.url, viewport: viewport.name, scheme, status, consoleErrors, failed, ...(refused.size && { refused: [...refused] }), ...facts, glass, shot }
   } finally {
     await context.close().catch(() => {})
   }
@@ -179,6 +201,7 @@ const MEASURE = () => {
     headingSkips: skips,
     lowContrast: lowContrast.slice(0, 20),
     glass: glassText,
+    blank: !document.body || (!document.body.innerText.trim() && !document.querySelector("img, svg, canvas, video, iframe, input, button")),
   }
 }
 

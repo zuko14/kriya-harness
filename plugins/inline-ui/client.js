@@ -4,7 +4,8 @@
 // and starts with Kriya's CSP, Expand / Collapse and Copy data. The frame is an opaque origin: no
 // allow-same-origin, top navigation, forms, popups or modals. The only message read from it is its height,
 // from that exact frame, a finite number clamped to 80–720 px. Kriya's theme reaches it as CSS variables
-// written into its own document. Off unless KRIYA_INLINE_UI=on (the row is disabled).
+// written into its own document. Harness 4.0 H4-20: the files Kriya saved from a connector show under the
+// turn's answer, each in a frame with no script at all (sandbox=""), from bytes Kriya checked. Off unless KRIYA_INLINE_UI=on (the row is disabled).
 window.__ModuleLoader__.load({
   id: "@kriya-ai/harness-inline-ui",
   factory: (require) => {
@@ -27,6 +28,9 @@ window.__ModuleLoader__.load({
 .kh-wg-btn:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
 .kh-wg-sum { margin: 0; padding: 6px 12px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .kh-wg-frame { display: block; width: 100%; border: 0; background: transparent; transition: height .15s ease; }
+.kh-md-item { margin: 0; padding: 8px 12px; border-top: 1px solid var(--dsw-alias-border-l2); }
+.kh-md-item figcaption { padding-top: 6px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.kh-md-frame { display: block; width: 100%; max-height: 420px; border: 0; border-radius: 8px; background: transparent; }
 .kh-wg-note { padding: 8px 12px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .kh-wg-err { padding: 8px 12px; color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 78%, var(--dsw-alias-label-primary)); font-size: 12px; overflow-wrap: anywhere; }
 `
@@ -132,13 +136,88 @@ window.__ModuleLoader__.load({
       return h(Widget, { meta })
     }
 
+    const MEDIA_API = "api/kriya.media"
+    const MEDIA_CSP = "default-src 'none'; img-src data:; media-src data:; style-src 'unsafe-inline'"
+
+    /** One saved file as a document of its own: no script, no network. Undefined when it isn't plainly a file Kriya checked */
+    function mediaDoc(file) {
+      if (!file || typeof file.data !== "string" || !/^(?:image|video|audio)\/[a-z0-9]+$/.test(file.type) || !/^[A-Za-z0-9+/]+={0,2}$/.test(file.data)) return undefined
+      const src = `data:${file.type};base64,${file.data}`
+      const body = file.group === "image" ? `<img alt="" src="${src}">` : file.group === "video" ? `<video controls playsinline preload="metadata" src="${src}"></video>` : `<audio controls preload="metadata" src="${src}"></audio>`
+      return `<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="${MEDIA_CSP}"><style>html,body{margin:0;height:100%;overflow:hidden}img,video{width:100%;height:100%;object-fit:contain;display:block}audio{width:100%}</style></head><body>${body}</body></html>`
+    }
+
+    function MediaFile({ name }) {
+      const [file, setFile] = useState(null)
+      useEffect(() => {
+        let live = true
+        fetch(`${MEDIA_API}?name=${encodeURIComponent(name)}`, { credentials: "same-origin" }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status))))).then((f) => live && setFile(f), () => live && setFile({ name, why: "It can't be shown now." }))
+        return () => (live = false)
+      }, [name])
+      if (!file) return h("figure", { className: "kh-md-item" }, h("figcaption", { role: "status" }, `Loading ${name}…`))
+      const doc = mediaDoc(file)
+      const [w, t] = (file.pixels ?? "16 × 9").split(" × ").map(Number)
+      const facts = [file.type, file.pixels, file.sizeText].filter(Boolean).join(" · ")
+      return h(
+        "figure",
+        { className: "kh-md-item" },
+        doc && h("iframe", { className: "kh-md-frame", title: `${name}, saved by Kriya`, sandbox: "", referrerPolicy: "no-referrer", srcDoc: doc, style: file.group === "audio" ? { height: "56px" } : { aspectRatio: `${w} / ${t}` } }),
+        h("figcaption", { title: file.path }, !doc && `${file.why ?? "It can't be shown here."} `, `kriya-media/${name}${facts ? ` (${facts})` : ""}`)
+      )
+    }
+
+    /** The names of the files Kriya saved in one turn, from the results of its calls and of the calls inside them */
+    function filesOf(calls) {
+      const names = new Set()
+      const walk = (block) => {
+        if (block?.meta?.kriyaMedia === 1 && Array.isArray(block.meta.files)) for (const f of block.meta.files) if (typeof f === "string") names.add(f)
+        for (const sub of block?.subCalls ?? []) walk(sub)
+      }
+      for (const call of calls ?? []) walk(call?.root)
+      return [...names].join("\n")
+    }
+
+    /** What Kriya's code says about them: before and after a change, whatever the agent wrote (H4-18) */
+    const noteOf = (calls) => (calls ?? []).map((call) => call?.root?.meta).filter((m) => m?.kriyaMedia === 1 && typeof m.note === "string").map((m) => m.note.slice(0, 2000)).join("\n")
+
+    /** Under a finished turn's answer, where folding the turn's steps away leaves it in sight */
+    function MediaTail({ turn, useCalls }) {
+      const names = useCalls(String(turn.turn), filesOf)
+      const files = names ? names.split("\n") : []
+      const note = useCalls(String(turn.turn), noteOf)
+      if (!files.length) return null
+      return h(
+        "section",
+        { className: "kh-wg", "data-kriya-media": files.length, "aria-label": "Files Kriya saved" },
+        h("div", { className: "kh-wg-head", style: { minHeight: "44px" } }, h("span", { className: "kh-wg-title" }, `${files.length} file${files.length === 1 ? "" : "s"} saved in this project`)),
+        note ? h("p", { className: "kh-wg-sum", style: { whiteSpace: "pre-line" } }, note) : null,
+        ...files.map((name) => h(MediaFile, { key: name, name }))
+      )
+    }
+
     const inject = ["slots"]
 
     function apply(ctx) {
       if (typeof document !== "undefined") ctx.effect(installStyles, "kriya-inline-ui: styles")
       ctx.slots.inject("tool.call.toolview", () => ctx.slots.register({ name: "tool.call.toolview", key: TOOL }, WidgetCall))
+      // As DSH's own plan cards: the chat's nodes of one turn, by kind
+      ctx.inject?.(["sessions", "uiConversation"], (c) =>
+        c.slots.inject("conversation.chat.turnTail", () =>
+          c.slots.register(
+            {
+              name: "conversation.chat.turnTail",
+              id: PLUGIN,
+              inject: (sessionId) => {
+                const chat = c.uiConversation.binding(c.sessions.binding(sessionId)).target("chat")
+                return { keyedHooks: { calls: (turn) => chat.getSnapshot().nodes.turnDataSource(Number(turn), "tool-call") } }
+              },
+            },
+            MediaTail
+          )
+        )
+      )
     }
 
-    return { apply, inject, WidgetCall, Widget, clamp, themed, SANDBOX, CSP_PREFIX }
+    return { apply, inject, WidgetCall, Widget, MediaTail, filesOf, noteOf, mediaDoc, MEDIA_CSP, clamp, themed, SANDBOX, CSP_PREFIX }
   },
 })

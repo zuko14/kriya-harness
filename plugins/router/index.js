@@ -19,7 +19,7 @@ import { noteInlined } from "../../src/usage.js"
 // start and on each message, so the brief uses the newest copy it has.
 // The best one or two picks, when small, ride along whole (src/intent.js
 // inlineSkills): a model told to load skills often didn't.
-// Off unless kriya was started with --router (KRIYA_ROUTER=on).
+// Always on since 4.0 (src/modes.js RETIRED); KRIYA_ROUTER=off still turns it off until 5.0.
 
 export const name = "kriya-router"
 export const inject = ["systemPrompt", "skills", "tools"]

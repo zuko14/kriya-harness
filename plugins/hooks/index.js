@@ -49,6 +49,10 @@ export function hooksRoute({ projects = () => [], recent = [], home = kriyaHome(
   }
 }
 
+/** What a refusal covers, in the words the model reads after the hook's own reason */
+const onlyThis = (tool) =>
+  `Only this ${tool} call was refused; the rest of the task is still wanted. Don't repeat it or get around the rule another way: carry on with every part the rule doesn't cover, and say at the end what was refused and why.`
+
 export function apply(ctx, env = process.env) {
   for (const seam of ["on", "shell", "shellEnv", "tools"]) if (!ctx?.[seam]) throw new Error(`kriya-hooks: the DSH seam ctx.${seam} is missing; hooks can't load.`)
   // Hooks v2 recursion guard: a Kriya started by one of the person's hook commands (only v2 sets this) runs no hooks
@@ -125,8 +129,8 @@ export function apply(ctx, env = process.env) {
     if (r.blocked) {
       note(agent, "hooks", { event: "PreToolUse", blocked: exec.name })
       remember({ event: "PreToolUse", tool: exec.name, blocked: r.blocked })
-      // Block only: a hook can deny a call, never allow one (HXD-12)
-      return { kind: "deny", reason: `A hook of yours blocked this: ${r.blocked}` }
+      // Block only: a hook can deny a call, never allow one (HXD-12). Models read a bare refusal as the end of the job (R4-09)
+      return { kind: "deny", reason: `A hook of yours blocked this: ${r.blocked}\n${onlyThis(exec.name)}` }
     }
     return next()
   })

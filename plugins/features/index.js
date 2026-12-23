@@ -1,6 +1,6 @@
 import { instructionsFile } from "../../src/plugins-compat.js"
 import { projectRoot } from "../../src/skill-switches.js"
-import { SWITCHES } from "../../src/modes.js"
+import { mergedOn, SWITCHES } from "../../src/modes.js"
 import { featureMatrix } from "../../src/features.js"
 import { record, recordedPath } from "../../src/runrecord.js"
 
@@ -64,7 +64,7 @@ export function recorder({ cwdOf, write = record, env = process.env }) {
     // Engines that have no hook of their own to say why they're inert (the others record their own skip, once)
     for (const row of featureMatrix({ env })) if (row.state === "unavailable" && SILENT.has(row.switch)) write(cwd, id, "skip", { engine: row.switch, reason: row.reason })
     // Claude Code compatibility (HX14, HXS-9): DSH loads CLAUDE.md when AGENTS.md is missing; say which file it was
-    if (env.KRIYA_CC_COMPAT === "on") write(cwd, id, "engine", { engine: "cc-compat", instructions: instructionsFile(projectRoot(cwd)) ?? "none" })
+    if (mergedOn("KRIYA_CC_COMPAT", env)) write(cwd, id, "engine", { engine: "cc-compat", instructions: instructionsFile(projectRoot(cwd)) ?? "none" })
     // The governor lives in the launcher's relay: this host either has one (its own or a parent's) or says why not
     if (env.KRIYA_GOVERNOR === "on") {
       const relay = env.KRIYA_GOVERNOR_RELAY || env.KRIYA_GOVERNOR_URL

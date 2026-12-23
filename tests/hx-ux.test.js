@@ -6,18 +6,22 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 
-import { apply as applyChanges, REWIND_ROUTE, rewindHandler } from "../plugins/changes/index.js"
+import { apply as applyChanges, LOOK_ROUTE, REWIND_ROUTE, rewindHandler } from "../plugins/changes/index.js"
 import { ROUTES, uxRecorder, uxRoutes } from "../plugins/ux/index.js"
 import { checkpoint, listCheckpoints } from "../src/checkpoints.js"
-import { SAVED_SWITCHES, savedSwitches, switchEnv } from "../src/modes.js"
+import { HARNESS3_SWITCHES, SAVED_SWITCHES, savedSwitches, switchEnv } from "../src/modes.js"
 import { readRecord, recordFile } from "../src/runrecord.js"
 import { sendMode } from "../src/side.js"
+import { freshHome } from "./helpers.js"
 import { approvePlan, checkpointBefore, diffCommentsMessage, diffLineNumbers, featuresPage, findingsOf, forkPoint, parsePlan, planCommentsMessage, planVersions, recordPlan, rewindTimeline, saveFeature, turnsFromEvents, UxError } from "../src/ux.js"
 
 // Harness 3.0 HX16 (UX_SPEC §3–§12; status.md "Wave F plan"): the interface consolidation's logic and
 // routes, without a browser (the browser pass is UX_SPEC §13, recorded in status.md).
 
 const ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..")
+// For the whole file: a test must never reach the person's own ~/.kriya
+freshHome()
+
 const tmp = (p) => mkdtempSync(join(tmpdir(), `kh-ux-${p}-`))
 const git = (cwd, ...args) => spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } })
 const repo = (files) => {
@@ -61,7 +65,8 @@ test("HXT-UX-01: steer off: kriya-ux row disabled by default and no Rewind route
     return paths
   }
   assert.deepEqual(routes({}), ["/api/kriya.changes", "/api/kriya.changes.diff"])
-  assert.deepEqual(routes({ KRIYA_STEER: "on" }), ["/api/kriya.changes", "/api/kriya.changes.diff", REWIND_ROUTE])
+  // H4-04 adds its map beside Rewind, under the same switch
+  assert.deepEqual(routes({ KRIYA_STEER: "on" }), ["/api/kriya.changes", "/api/kriya.changes.diff", LOOK_ROUTE, REWIND_ROUTE])
 })
 
 test("HXT-UX-02: the steer label shows only while the session runs; Side's Send to main steers with steer on", () => {
@@ -203,7 +208,7 @@ test("HXT-UX-13: the features payload: every 3.0 switch, state, who set it, save
   assert.equal(row("side").saveable, true)
   assert.equal(row("hooks").saveable, false)
   assert.equal(row("automations").state, "off")
-  assert.ok(page.switches.length >= 27)
+  assert.equal(page.switches.length, HARNESS3_SWITCHES.length)
 })
 
 test("HXT-UX-14: only HXD-20's switches can be saved; a saved value applies at the next start, never over the person's flag", async () => {

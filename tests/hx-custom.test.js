@@ -41,11 +41,13 @@ const refusal = (front, body) => {
 test("HXT-CM-01: off, custom mode files are inert", () => {
   const dir = project({ ".kriya/modes/docs.md": mode({ id: "docs", base: "quick" }) })
   const a = lead(dir)
-  for (const env of [{ KRIYA_WORK_MODES: "on", KRIYA_MODES3: "on" }, { KRIYA_WORK_MODES: "on", KRIYA_CUSTOM_MODES: "on" }]) {
+  for (const env of [{ KRIYA_WORK_MODES: "on", KRIYA_MODES3: "on", KRIYA_CUSTOM_MODES: "off" }, { KRIYA_WORK_MODES: "on", KRIYA_CUSTOM_MODES: "on" }]) {
     assert.equal(customModes(a, env), undefined)
     assert.ok(!workNames(env, a).includes("docs"))
   }
   assert.ok(workNames(ON, lead(dir)).includes("docs"))
+  // Part of modes3 since 4.0 (H4-19)
+  assert.ok(workNames({ KRIYA_WORK_MODES: "on", KRIYA_MODES3: "on" }, lead(dir)).includes("docs"))
 })
 
 test("HXT-CM-02: a custom mode hides more tools, never fewer than its base", () => {
@@ -230,11 +232,12 @@ test("HXT-SIL-custom-modes / HXT-SIL-commands: on but unable to act is unavailab
   const { featureMatrix } = await import("../src/features.js")
   const home = freshHome()
   const row = (env, name) => featureMatrix({ env, home }).find((r) => r.switch === name)
-  assert.equal(row({ KRIYA_CUSTOM_MODES: "on" }, "custom-modes").state, "unavailable")
-  assert.match(row({ KRIYA_CUSTOM_MODES: "on" }, "custom-modes").reason, /--modes3/)
+  // Custom modes have no row of their own since 4.0 (H4-19): modes3's says it for both
+  assert.equal(row({ KRIYA_MODES3: "on" }, "modes3").state, "unavailable")
+  assert.match(row({ KRIYA_MODES3: "on" }, "modes3").reason, /--work-modes/)
   // 3.1.x hardening Wave 2: both load in the kriya-work bundle row, which also needs the loop
-  assert.equal(row({ KRIYA_CUSTOM_MODES: "on", KRIYA_MODES3: "on", KRIYA_WORK_MODES: "on" }, "custom-modes").state, "unavailable")
-  assert.equal(row({ KRIYA_CUSTOM_MODES: "on", KRIYA_MODES3: "on", KRIYA_WORK_MODES: "on", KRIYA_LOOP: "on" }, "custom-modes").state, "on")
+  assert.equal(row({ KRIYA_MODES3: "on", KRIYA_WORK_MODES: "on" }, "modes3").state, "unavailable")
+  assert.equal(row({ KRIYA_MODES3: "on", KRIYA_WORK_MODES: "on", KRIYA_LOOP: "on" }, "modes3").state, "on")
   assert.equal(row({ KRIYA_COMMANDS: "on" }, "commands").state, "unavailable")
   assert.equal(row({ KRIYA_COMMANDS: "on", KRIYA_WORK_MODES: "on" }, "commands").state, "unavailable")
   assert.equal(row({ KRIYA_COMMANDS: "on", KRIYA_WORK_MODES: "on", KRIYA_LOOP: "on" }, "commands").state, "on")

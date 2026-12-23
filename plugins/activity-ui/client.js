@@ -748,7 +748,7 @@ window.__ModuleLoader__.load({
           }),
           h("span", { className: "kh-ac-title" }, headerLabel),
           isPlan && verdict?.status === "verified" && !verdict?.stale
-            ? h("span", { className: "kh-ac-pill pass" }, "Verified")
+            ? h("span", { className: "kh-ac-pill pass" }, verdict.starter ? `Starter check: ${verdict.starter}` : verdict.approved ? `Verified, ${verdict.approved} approved by you` : "Verified")
             : stepCounts.blocked > 0
               ? h("span", { className: "kh-ac-pill blocked" }, "Blocked")
               : stepCounts.failed > 0

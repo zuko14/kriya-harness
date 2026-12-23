@@ -182,6 +182,12 @@ export const SEAMS = [
     users: "plugins/loop, plugins/budget; 3.0 run record (HX2), mode application (HX3), Mission Control (HX9); HXS-5",
   },
   {
+    seam: "agent/request-error is a waterfall with the agent, step and failure; undefined leaves the failure terminal",
+    file: "dsh-agent/lib/types/runtime-types.d.ts",
+    must: [/`undefined` leaves the failure terminal/, /'agent\/request-error'\(this: Scoped<Agent>, payload: \{\s*agent: Agent;\s*turn: number;\s*step: number;\s*provider: string;\s*failure: LlmFailure;/],
+    users: "plugins/loop (4.0 R4-01: a rate-limited worker gives up after the relay's own round)",
+  },
+  {
     seam: "agent/request returns an LlmCallConfig (provider, model, controls; no headers)",
     file: "dsh-llm/lib/types/call-config.d.ts",
     must: [/export interface LlmCallConfig extends LlmCallControls \{\s*provider: string;\s*model: string;\s*\}/],
@@ -424,6 +430,19 @@ export const SEAMS = [
     must: [/'tool\.call\.toolview': \{/],
     users: "plugins/inline-ui/client.js",
   },
+  // Harness 4.0 H4-20: a connector's saved files under the finished turn's answer, read as DSH's plan cards read theirs
+  {
+    seam: "the conversation.chat.turnTail client slot, a list whose owner gives the turn",
+    file: "dsh-client-ui-chat/lib/types/client/contract/slots.d.ts",
+    must: [/'conversation\.chat\.turnTail': \{\s*kind: 'list';/, /interface TurnTailOwnerProps \{\s*turn: TurnLocation;/],
+    users: "plugins/inline-ui/client.js (MediaTail)",
+  },
+  {
+    seam: "one turn's tool calls, hidden ones too: nodes.turnDataSource(turn, \"tool-call\") gives { root }",
+    file: "dsh-client-ui-chat/lib/client.js",
+    must: [/turnDataSource\(turn, kind\) \{/, /kind: "tool-call"/],
+    users: "plugins/inline-ui/client.js (MediaTail)",
+  },
   // Harness 3.1 sidebar and /clear (Kriya-Tavi REAUDIT HXR-80)
   {
     seam: "the sidebar folds unpinned panels into More once sidebar.panellist.actions has an entry, and its registration's inject carries setPinned",
@@ -486,6 +505,21 @@ export const SEAMS = [
     must: [/this\.ctx\.sandbox\.confine\(/, /"danger-full-access"/],
     users: "plugins/shell-offline",
   },
+  // Harness 4.0 H4-16: a recipe's command is confined to its copy, and gets the variables it names whatever they are called
+  ...["bash", "pwsh"].flatMap((shell) => [
+    {
+      seam: `the ${shell} executor keeps the sandbox policy a caller passes`,
+      file: `dsh-${shell}-sandbox/lib/index.js`,
+      must: [/sandboxPolicy: request\.sandboxPolicy \?\? this\.ctx\.sandboxPolicy\.resolve\(\)/],
+      users: "src/ready.js",
+    },
+    {
+      seam: `the ${shell} executor passes a caller's own variables on`,
+      file: `dsh-${shell}-local/lib/index.js`,
+      must: [/request\.env !== void 0 \? \{ env: request\.env \}/, /\.\.\.spec\.env,/],
+      users: "src/ready.js, plugins/loop",
+    },
+  ]),
   {
     seam: "a code run confines through ctx.sandbox, except in full access",
     file: "dsh-ptc-runtime-node/lib/index.js",
@@ -559,6 +593,24 @@ export const SEAMS = [
     file: "dsh-compaction/lib/types/types.d.ts",
     must: [/'compaction\/end': \{[^}]*error\?: string;/],
     users: "src/late-text.js, src/decisions.js",
+  },
+  {
+    seam: "a sandbox gives back the command to spawn, and how fully it holds",
+    file: "dsh-sandbox/lib/types/index.d.ts",
+    must: [/abstract confine\(argv: readonly string\[\], policy: SandboxPolicy, signal\?: AbortSignal\): Promise<ConfinedArgv>;/, /enforcement: SandboxEnforcement;/],
+    users: "src/kept-job-runner.js",
+  },
+  {
+    seam: "the local sandbox mounts by itself",
+    file: "dsh-sandbox-local/lib/types/index.d.ts",
+    must: [/export declare class LocalSandboxProvider extends SandboxProvider/, /export default LocalSandboxProvider;/],
+    users: "src/kept-job-runner.js",
+  },
+  {
+    seam: "the environment without the shell's secrets",
+    file: "dsh-subprocess/lib/types/index.d.ts",
+    must: [/scrubbedParentEnv/],
+    users: "src/kept-jobs.js",
   },
 ]
 

@@ -1,5 +1,6 @@
 import { addAutomation, applyEntry, AutomationError, automationsBlocked, discardEntry, loadAutomations, overview, pauseAutomation, removeAutomation, showEntry, startRun, startTimer, stopRun } from "../../src/automations.js"
 import { kriyaHome } from "../../src/paths.js"
+import { useShell } from "../../src/ready.js"
 
 // Automations, node half (Harness 3.0 HX10, HXD-09; Kriya-Tavi docs/kriya-harness/upgrade_3.0/
 // AGENTS_AND_PARALLELISM.md §7). The timer runs while the Kriya host runs (no new service); the page's
@@ -52,5 +53,6 @@ export function apply(ctx) {
   if (process.env.KRIYA_AUTOMATION_CHILD === "1" || ctx.get?.("profileContext")?.name !== "kriya") return
   // The timer: one tick a minute, each occurrence once; engine and skip events in the project's run record
   ctx.effect(() => startTimer(), "kriya-automations: timer")
+  ctx.inject(["shell"], (host) => useShell(host))
   ctx.inject(["connection"], (web) => web.effect(() => web.connection.fetch.register({ path: ROUTE, methods: ["GET", "POST"], requestBody: "buffered", fetch: automationsRoute() })))
 }

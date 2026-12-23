@@ -61,7 +61,7 @@ export const catalogEntry = (server) =>
   CATALOG.find((c) => c.id === server?.preset) ?? (server?.transport === "http" ? CATALOG.find((c) => c.server?.url && new URL(c.server.url).host === new URL(server.url).host) : undefined)
 
 /** What a server can spend on the person's account ("fal balance"), or undefined. Money always asks (mayRun). */
-export const spends = (server) => catalogEntry(server)?.spends
+export const spends = (server) => catalogEntry(server)?.spends ?? server?.spends
 
 export const SECRET_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/
 // The bearer token's name in the secrets file
@@ -85,7 +85,12 @@ export function checkServer(raw) {
   const trust = raw.trust ?? "ask"
   if (!TRUST.includes(trust)) throw new ServersError("Trust is ask or allow.")
   const exclude = Array.isArray(raw.exclude) ? raw.exclude.filter((t) => typeof t === "string" && t.length <= 64).slice(0, 64) : []
-  const base = { id, name, trust, exclude, enabled: raw.enabled !== false, ...(raw.preset && (PRESETS[raw.preset] || CATALOG.some((c) => c.id === raw.preset)) && { preset: raw.preset }) }
+  // H4-20: the person's limit per session on paid calls (src/connector-spend.js); `spends`: their word that it costs money
+  const { limit } = raw
+  const whole = (n) => n === undefined || (Number.isSafeInteger(n) && n >= 0)
+  if (limit !== undefined && (!limit || typeof limit !== "object" || !whole(limit.calls) || !whole(limit.micros) || (limit.calls === undefined && limit.micros === undefined))) throw new ServersError("A limit is a whole number of calls, an amount, or both.")
+  const paid = { ...(text(raw.spends, 60) && { spends: text(raw.spends, 60) }), ...(limit && { limit: { ...(limit.calls !== undefined && { calls: limit.calls }), ...(limit.micros !== undefined && { micros: limit.micros }) } }) }
+  const base = { id, name, trust, exclude, enabled: raw.enabled !== false, ...(raw.preset && (PRESETS[raw.preset] || CATALOG.some((c) => c.id === raw.preset)) && { preset: raw.preset }), ...paid }
   if (raw.transport === "http") {
     try {
       // HX15: `oauth` signs in through the person's browser (src/mcp-oauth.js) instead of a pasted token
@@ -212,7 +217,7 @@ function mayTrust(server) {
   if (server.trust === "allow" && spends(server)) throw new ServersError(`${server.name} can spend ${spends(server)}, so its actions always ask you first.`)
 }
 
-/** Changes a server's `enabled` or `trust`; nothing else can change in place. */
+/** Changes a server's `enabled`, `trust` or `limit`; nothing else can change in place. */
 export function updateServer(id, change, home = kriyaHome()) {
   const list = readServers(home)
   const i = list.findIndex((s) => s.id === id)
@@ -223,6 +228,16 @@ export function updateServer(id, change, home = kriyaHome()) {
     if (!TRUST.includes(change.trust)) throw new ServersError("Trust is ask or allow.")
     next.trust = change.trust
     mayTrust(next)
+  }
+  // At most so many paid calls, or so much, per session; null takes the limit away (src/connector-spend.js)
+  if (change?.limit !== undefined) {
+    delete next.limit
+    if (change.limit !== null) next.limit = change.limit
+    // A server Kriya doesn't know as one that spends: a limit is the person's word that it does, so it always asks too
+    if (!catalogEntry(next)) {
+      delete next.spends
+      if (next.limit) Object.assign(next, { spends: "your credits", trust: "ask" })
+    }
   }
   // A key the person's own server needs, named after it was added (the MCP page's form names them first)
   if (change?.key !== undefined) {

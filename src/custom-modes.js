@@ -5,7 +5,7 @@ import { VERIFY_RANK } from "./mode-catalog.js"
 import { kriyaHome } from "./paths.js"
 import { projectRoot } from "./skill-switches.js"
 
-// Custom modes (Harness 3.0 HX5, MODES §6; KRIYA_CUSTOM_MODES=on, `--custom-modes`, needs modes3).
+// Custom modes (Harness 3.0 HX5, MODES §6; part of modes3).
 // A Markdown file with frontmatter in `.kriya/modes/<id>.md` (project) or `~/.kriya/modes/<id>.md`
 // (personal). `narrow(base, custom)` builds the mode from a built-in one and can only take away:
 // more hidden tools, a stricter verification, fewer engines, a path scope, and guidance. No field

@@ -1,7 +1,9 @@
 import { readdirSync, rmSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 
+import { dropSpend } from "../../src/connector-spend.js"
 import { dropNotes } from "../../src/decisions.js"
+import { dropSent } from "../../src/egress.js"
 import { kriyaHome } from "../../src/paths.js"
 import { running as remoteControl } from "../remote/index.js"
 
@@ -54,6 +56,8 @@ async function runDelete(id, host) {
   for (const one of ids) {
     for (const dir of sessionFolders(one, host.root)) rmSync(dir, { recursive: true, force: true })
     dropNotes(one, host.root ? dirname(host.root) : undefined)
+    dropSent(one, host.root ? dirname(host.root) : undefined)
+    dropSpend(one, host.root ? dirname(host.root) : undefined)
   }
   await host.unarchive(id)
   return { deleted: ids.length }

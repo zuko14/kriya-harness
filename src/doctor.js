@@ -7,6 +7,7 @@ import { chromeInstalled } from "./browser.js"
 import { call, models, me } from "./api.js"
 import { dumpConfig } from "./launch.js"
 import { CLIENT_VERSION } from "./paths.js"
+import { publicView } from "./own-models.js"
 import { PROFILES } from "./profiles.js"
 import { readDevice } from "./store.js"
 
@@ -79,7 +80,7 @@ export function rowStates(yaml) {
   return rows
 }
 
-/** @param {{ say?: (line: string) => void }} [io] */
+/** @param {{ say?: (line: string) => void, account?: boolean }} [io] account: signed out is a failure (`kriya doctor --account`) */
 export async function doctor(io = {}) {
   const say = io.say ?? ((line) => process.stdout.write(`${line}\n`))
   let ok = true
@@ -115,7 +116,13 @@ export async function doctor(io = {}) {
   await doctorMcp({ say })
 
   const device = readDevice()
-  check(!!device, device ? `signed in to ${device.url}` : "signed in", "run kriya login")
+  if (device || io.account) check(!!device, device ? `signed in to ${device.url}` : "signed in", "run kriya login")
+  else {
+    // Kriya works without an account (R4-04), so none of this is a failure
+    say("ok    signed out: Standalone Mode, on your own models (kriya login adds Kriya's)")
+    const own = publicView().models
+    say(own.length ? `ok    your own models: ${own.map((m) => m.name).join(", ")}` : "note  no model of your own is set up yet — add an API key and a model in the Developer tab, or start Ollama or LM Studio (kriya finds either by itself), or run kriya login")
+  }
   if (device) {
     try {
       const who = await me(device.url, device.token)
@@ -149,7 +156,7 @@ export async function doctor(io = {}) {
  * (`kriya doctor --tools`). Nothing is installed.
  */
 export async function doctorTools({ say = (line) => process.stdout.write(`${line}\n`), all = false, root = process.cwd(), look } = {}) {
-  const { DOMAINS, isExtra, toolchain, TOOLS } = await import("./toolchain.js")
+  const { DOMAINS, isExtra, pythonUnknown, toolchain, TOOLS } = await import("./toolchain.js")
   let seen
   try {
     seen = await (look ?? toolchain)(root, { all })
@@ -174,6 +181,8 @@ export async function doctorTools({ say = (line) => process.stdout.write(`${line
   } else return
   const { python, node } = seen.packages
   if (python) say(`ok    Python environment ${python.folder}${python.version ? ` (${python.version})` : ""}: ${python.packages.join(", ") || "no known data or web packages"}`)
+  const unknown = pythonUnknown(seen)
+  if (unknown) say(`note  ${unknown}`)
   if (node?.installed.length) say(`ok    packages: ${node.installed.join(", ")}`)
   if (node?.missing.length) say(`note  declared but not installed: ${node.missing.join(", ")} — run the project's install`)
   if (seen.gpu) say(`ok    accelerator: ${seen.gpu}`)

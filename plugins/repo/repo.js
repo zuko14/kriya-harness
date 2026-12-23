@@ -258,7 +258,7 @@ export function createRepo({ run = runner(), root }) {
   const push = async (branchName) => (await must(["push", "-u", "origin", branchName], "git push"), { pushed: branchName })
 
   /** Checks a draft pull request; the body is the proof receipt, then the branch and commits, then the agent's notes. */
-  async function planPr({ title, notes }, receipt) {
+  async function planPr({ title, notes }, receipt, look) {
     await needGit()
     await needGh(["pr", "create"], "--body-file")
     const current = await currentBranch()
@@ -277,6 +277,8 @@ export function createRepo({ run = runner(), root }) {
       ...commits.map((c) => `  - ${c}`),
       "- Checks on GitHub: watched by Kriya after opening, reported by GitHub",
       "",
+      // H4-04: the changed files a reviewer should see first; "" adds nothing
+      ...(look ? ["## Where to look first (computed by Kriya Harness, not written by the agent)", "", look, ""] : []),
       "## Agent's notes",
       "",
       typeof notes === "string" && notes.trim() ? notes.trim().slice(0, 4000) : "(none)",
@@ -371,5 +373,5 @@ export function createRepo({ run = runner(), root }) {
     return { number: pr.number, url: String(pr.url ?? ""), comments, reviews, text: foreign(JSON.stringify({ number: pr.number, reviews, comments: comments.map(({ id, url, ...c }) => c) }, null, 2)) }
   }
 
-  return { status, diff, log, planBranch, branch, planCommit, commit, planPush, push, planPr, pr, prView, prComments, checks, ciLogs, issue, defaultBranch }
+  return { status, diff, log, planBranch, branch, planCommit, commit, mergeBase, planPush, push, planPr, pr, prView, prComments, checks, ciLogs, issue, defaultBranch }
 }

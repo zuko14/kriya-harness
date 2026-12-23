@@ -17,7 +17,8 @@ import { usageOf } from "../../src/usage.js"
 import {
   formatInr, levelSplit, liveGates, missionRows, stepChips, stripState } from "../../src/runstrip.js"
 import { projectRoot } from "../../src/skill-switches.js"
-import { capFromEnv, spendGuard, usd } from "../../src/spend.js"
+import { ownFile } from "../../src/own-models.js"
+import { dailyCap, spendGuard, usd } from "../../src/spend.js"
 import { readProgress } from "../../src/verify.js"
 import { activeDevice as readDevice } from "../../src/store.js"
 import { createRepo } from "../repo/repo.js"
@@ -153,9 +154,9 @@ export function handlers(host) {
     }
   }
 
-  // The person's own paid models today, against KRIYA_DAILY_CAP_USD (src/spend.js); null with no limit set
+  // The person's own paid models today, against their daily limit (src/spend.js); null with no limit set
   const daily = () => {
-    const cap = capFromEnv(env)
+    const { microUsd: cap } = dailyCap({ env, file: ownFile(host.home) })
     if (cap === null) return null
     const used = spendGuard({
       file: join(host.home ?? kriyaHome(), "own-spend.json"),

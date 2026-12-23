@@ -47,14 +47,22 @@ const trustKey = (path) => {
   return process.platform === "win32" ? key.toLowerCase() : key
 }
 
-/** Whether the file's bytes right now are the ones the person trusted */
-export function isTrusted(path, home = kriyaHome()) {
-  const hash = fileHash(path)
-  if (!hash) return false
+/** The file's text when its bytes are the ones the person trusted, else null: what is used is what was compared */
+export function trustedText(path, home = kriyaHome()) {
+  let bytes
+  try {
+    bytes = readFileSync(path)
+  } catch {
+    return null
+  }
+  const hash = sha256(bytes)
   const files = readTrust(home).files
   const key = canonicalPath(path)
-  return files[key] === hash || (process.platform === "win32" && Object.entries(files).some(([k, v]) => v === hash && k.toLowerCase() === trustKey(path)))
+  return files[key] === hash || (process.platform === "win32" && Object.entries(files).some(([k, v]) => v === hash && k.toLowerCase() === trustKey(path))) ? bytes.toString("utf8") : null
 }
+
+/** Whether the file's bytes right now are the ones the person trusted */
+export const isTrusted = (path, home = kriyaHome()) => trustedText(path, home) !== null
 
 /** The person trusts the file as it is now (CLI or the Hooks page; no tool calls this) */
 export function trust(path, home = kriyaHome()) {

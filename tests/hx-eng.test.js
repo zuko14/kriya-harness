@@ -178,7 +178,8 @@ test("HXT-ENG-doctor: kriya doctor --features on a clean signed-out home: Standa
   const all = run()
   assert.equal(all.code, 0, all.out)
   assert.match(all.out, /on {10}local-memory {3}self-check passed/)
-  assert.equal((all.out.match(/self-check passed/g) ?? []).length, HARNESS3_SWITCHES.length)
+  // The 3.0 section only: Standalone starts the newer switches too, and those depend on this computer (R4-05)
+  assert.equal((all.out.split("Kriya Harness 3.1 features")[0].match(/self-check passed/g) ?? []).length, HARNESS3_SWITCHES.length)
   // The person's own value still wins
   const said = run({ KRIYA_STANDALONE: "off" })
   assert.equal(said.code, 1)

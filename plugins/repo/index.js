@@ -1,3 +1,5 @@
+import { relative, resolve } from "node:path"
+
 import { defineTool } from "@deepseek-ai/dsh-tools"
 
 import { lateText } from "../../src/late-text.js"
@@ -6,6 +8,9 @@ import { projectRoot } from "../../src/skill-switches.js"
 import { makeReceipt } from "../../src/receipts.js"
 import { createRepo, FOREIGN, redact, RepoError, runner } from "./repo.js"
 import { DECLINED, outwardGuard } from "../../src/outward.js"
+import { ciCovers, ciDiff, ciText as differences, contentOf, missingChecks, recordCiFailures, recordRan, typed } from "../../src/ci.js"
+import { lookFirst, lookText } from "../../src/look-first.js"
+import { confirmedCheck } from "../../src/verify.js"
 
 // Harness 2.0 W16, repository tools (Kriya-Tavi docs/kriya-harness/upgrade_2.0/
 // GROUNDING_AND_CONNECTORS.md §2, WD-19). Reads run freely; branch, commit,
@@ -79,8 +84,32 @@ export function ciText(failures) {
   ].join("\n")
 }
 
+const RUN_FIRST = "Run them first"
+/** The harness asks the person whether to run CI's missing checks before the push. False with no UI and on no answer */
+export async function askChecks(questions, exec, missing) {
+  const answer = await questions
+    ?.ask({
+      agent: exec.agent,
+      signal: AbortSignal.any([exec.signal, AbortSignal.timeout(120_000)]),
+      questions: [
+        {
+          id: "kriya-same-as-ci",
+          header: "Same as CI",
+          question: `CI runs ${missing.length} ${missing.length === 1 ? "command that hasn't" : "commands that haven't"} passed here on these files. Run ${missing.length === 1 ? "it" : "them"} before the push?`,
+          detail: `From the project's workflow files:\n${missing.map(typed).join("\n")}`,
+          options: [
+            { label: RUN_FIRST, description: "In this session's sandbox, one after another. If one fails, nothing is pushed." },
+            { label: "Push anyway", description: "CI runs them. You still approve the push itself." },
+          ],
+        },
+      ],
+    })
+    .catch(() => undefined)
+  return answer?.answers?.find((a) => a.id === "kriya-same-as-ci")?.selected?.[0] === RUN_FIRST
+}
+
 /**
- * @param {{ cwd: (exec: any) => Promise<string>, approve: (exec: any, reason: string) => Promise<boolean>, readOnly: (exec: any) => boolean, run?: any, started?: number, ci?: (root: string, repo: any) => void }} host
+ * @param {{ cwd: (exec: any) => Promise<string>, approve: (exec: any, reason: string) => Promise<boolean>, readOnly: (exec: any) => boolean, run?: any, started?: number, offerChecks?: (exec: any, missing: any[]) => Promise<boolean>, runCheck?: (exec: any, command: string, root: string) => Promise<{ exitCode: number | null, timedOut: boolean, output: string }>, ci?: (root: string, repo: any) => void }} host
  */
 export function repoTools(host) {
   const repoOf = async (exec) => {
@@ -99,6 +128,27 @@ export function repoTools(host) {
     const fresh = []
     for (const f of untracked) if ((await run("git", ["cat-file", "-e", `${tree}:${f}`], root)).code !== 0) fresh.push(f)
     return [...new Set([...changed, ...fresh])]
+  }
+  /** H4-10: how this push differs from what CI will do, after the checks the person chose to run. "" with no workflow files */
+  const sameAsCi = async (exec, root) => {
+    let diff
+    try {
+      diff = await ciDiff(root)
+    } catch (error) {
+      return `\n\nKriya couldn't compare this with CI: ${error.message}`
+    }
+    const missing = missingChecks(diff)
+    if (missing.length && host.runCheck && (await host.offerChecks?.(exec, missing))) {
+      for (const check of missing) {
+        const content = await contentOf(root)
+        const result = await host.runCheck(exec, typed(check), root)
+        await recordRan(root, typed(check), result.exitCode, { content })
+        if (result.exitCode !== 0) throw new RepoError(`Not pushed: CI's \`${typed(check)}\` failed here (${result.timedOut ? "it didn't finish in time" : `exit ${result.exitCode}`}).\n${redact(result.output).slice(-3000)}\nFix it and push again, or let the person choose "Push anyway".`)
+      }
+      diff = await ciDiff(root)
+    }
+    const said = differences(diff)
+    return said && `\n\n${said}`
   }
   const read = (name, description, parameters, fn, title) =>
     defineTool({
@@ -157,10 +207,11 @@ export function repoTools(host) {
       parameters: {},
       output: { ...OBJECT, render: (_a, v) => [{ type: "text", text: `Pushed ${v.pushed}.` }] },
       async execute(_args, exec) {
-        const { repo } = await repoOf(exec)
+        const { root, repo } = await repoOf(exec)
         if (host.readOnly(exec)) throw new RepoError("Read only mode pushes nothing.")
         const plan = await repo.planPush()
-        if (!(await host.approve(exec, `Push ${plan.branch} to origin with ${plan.commits.length} commit(s):\n${plan.commits.join("\n")}`))) throw new RepoError(DECLINED)
+        const differs = await sameAsCi(exec, root)
+        if (!(await host.approve(exec, `Push ${plan.branch} to origin with ${plan.commits.length} commit(s):\n${plan.commits.join("\n")}${differs}`))) throw new RepoError(DECLINED)
         return repo.push(plan.branch)
       },
       presentCall: () => ({ card: "generic", title: "Push", kind: "execute", rawInput: "" }),
@@ -183,7 +234,9 @@ export function repoTools(host) {
         } catch {
           receipt = "## Proof receipt\n\nNo Kriya check records for this session, so there is no receipt."
         }
-        const plan = await repo.planPr(args ?? {}, receipt)
+        // The map orders the review; without it the pull request is as good as before
+        const look = await repo.mergeBase().then((from) => lookFirst(root, { from, to: "HEAD" })).then(lookText, () => "")
+        const plan = await repo.planPr(args ?? {}, receipt, look)
         if (!(await host.approve(exec, `Open a draft pull request "${plan.title}" from ${plan.head} to ${plan.base}`))) throw new RepoError(DECLINED)
         const made = await repo.pr(plan)
         host.ci?.(root, repo)
@@ -221,6 +274,16 @@ export function apply(ctx) {
       if (!approval) throw new RepoError("Repository changes need DSH's approvals, which aren't loaded here, so Kriya can't ask you.")
       return (await approval.request({ agent: exec.agent, toolName: exec.name ?? "kriya_repo", callId: exec.callId, reason, signal: exec.signal })) === "allowed-once"
     },
+    // Only where the person is asked: elsewhere the push itself is refused
+    offerChecks: async (exec, missing) => ctx.get("approval")?.effectivePolicy(exec.agent.session) === "ask" && askChecks(ctx.get("userQuestions"), exec, missing),
+    // Under the session's sandbox, the way the person's own check runs
+    async runCheck(exec, command, workdir) {
+      const policy = sandboxPolicy?.resolve({ session: exec.agent.session })
+      const shell = ctx.get("shell")
+      const spec = shell.resolve({ command, workdir, timeoutMs: 15 * 60_000, dshEnv: ctx.get("shellEnv").collect(exec), ...(policy !== undefined && { sandboxPolicy: policy }), signal: exec.signal })
+      const result = await (await shell.execute(spec)).result()
+      return { exitCode: result.exitCode, timedOut: result.timedOut, output: [result.stdout.text, result.stderr.text].filter(Boolean).join("\n") }
+    },
     ci(root, repo) {
       // A new draft pull request starts its own list: an earlier one's failures aren't this one's
       failures.delete(root)
@@ -233,12 +296,40 @@ export function apply(ctx) {
           failures.set(root, list)
           if (failures.size > 50) failures.delete(failures.keys().next().value)
         },
-        onDone: () => pollers.delete(poller),
+        onDone: ({ finished, checks }) => {
+          pollers.delete(poller)
+          // H4-10: the next push says which jobs failed only there
+          if (finished) recordCiFailures(root, checks.filter((c) => FAILED.has(String(c.state).toUpperCase())).map((c) => c.name))
+        },
       })
       pollers.add(poller)
     },
   }
   for (const tool of repoTools(host)) ctx.tools.register(tool)
+  // H4-10: what the agent and Kriya's own check ran here, if CI runs it too; the files as they were before it began
+  const before = new WeakMap()
+  const ranBy = async (exec) => {
+    if (!exec?.agent || !["bash", "pwsh", "kriya_verify"].includes(exec.name)) return undefined
+    const cwd = await host.cwd(exec)
+    const root = projectRoot(cwd)
+    const check = exec.name === "kriya_verify" ? confirmedCheck(cwd) : undefined
+    const command = check ? check.command : exec.arguments?.command
+    const dir = relative(root, check?.auto ? root : resolve(cwd, String(exec.arguments?.workdir ?? ""))).replaceAll("\\", "/")
+    return command && !dir.startsWith("..") && ciCovers(root, command, dir).length ? { root, command, dir, content: await contentOf(root) } : undefined
+  }
+  ctx.on("tools/pre-execute", async (exec, next) => {
+    const ran = await ranBy(exec).catch(() => undefined)
+    if (ran) before.set(exec, ran)
+    return next()
+  })
+  ctx.on("tools/result", (exec, result) => {
+    const ran = before.get(exec)
+    const v = result?.value ?? {}
+    // A command still running in the background has no exit code yet
+    const code = exec?.name === "kriya_verify" ? { pass: 0, fail: 1 }[v.status] : v.exitCode
+    // A check that ran only the tests near the change isn't the whole command
+    if (ran && Number.isInteger(code) && (v.command ?? ran.command) === ran.command) recordRan(ran.root, ran.command, code, ran).catch(() => {})
+  })
   lateText(ctx, {
     name: "kriya:ci",
     order: 10264,

@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { kriyaHome, PACKAGE_ROOT } from "./paths.js"
 import { record, redact } from "./runrecord.js"
 import { isLocalModel } from "./lean.js"
-import { addWorktree, claimRunDir, followChild, git, governorEnv, pidAlive, removeWorktrees, slots, sweepRunDirs, worktreeBase, worktreeDiff } from "./swarm.js"
+import { addWorktree, claimRunDir, followChild, git, governorEnv, pidAlive, prepareWorktree, removeWorktrees, slots, sweepRunDirs, worktreeBase, worktreeDiff } from "./swarm.js"
 
 // Automations (Harness 3.0 HX10; Kriya-Tavi docs/kriya-harness/upgrade_3.0/AGENTS_AND_PARALLELISM.md §7,
 // HXD-09 approved by the owner 2026-12-19). A definition runs a prompt on a daily or weekly local-time
@@ -216,8 +216,9 @@ export async function runAutomation(def, { home = kriyaHome(), env = process.env
   try {
     // From HEAD: the person's uncommitted changes stay theirs and out of the run
     await addWorktree(def.project, tree, head)
-    const child = await run({ def, cwd: tree, env, signal })
-    const { changed, patch } = await worktreeDiff(tree, head, () => true)
+    const ready = await prepareWorktree(def.project, tree, head, { dir, home, env, signal, readOnly: def.mode === "read" })
+    const child = await run({ def: ready.words ? { ...def, prompt: `${def.prompt}${ready.words}` } : def, cwd: tree, env: ready.env, signal })
+    const { changed, patch } = await worktreeDiff(tree, ready.base, () => true)
     const big = Buffer.byteLength(patch) > PATCH_BYTES
     const verdict = child.budget ? "stopped: budget" : child.stopped ? "stopped" : child.code === 0 ? "finished" : "failed"
     const entry = {
@@ -233,7 +234,7 @@ export async function runAutomation(def, { home = kriyaHome(), env = process.env
       exit: child.code,
       report: redact(String(child.output ?? "").slice(-REPORT_CHARS)),
       files: changed.slice(0, 200),
-      ...(big && { note: `The change is over ${PATCH_BYTES / 1024 / 1024} MB, so it wasn't kept; rerun it by hand.` }),
+      ...((big || ready.note) && { note: [big && `The change is over ${PATCH_BYTES / 1024 / 1024} MB, so it wasn't kept; rerun it by hand.`, ready.note].filter(Boolean).join(" ") }),
       status: changed.length && !big ? "review" : "nothing to apply",
       base: head,
     }

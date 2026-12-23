@@ -1,5 +1,6 @@
 import { createMcpToolDefinition } from "@deepseek-ai/dsh-mcp-client"
 
+import { noteConnector } from "../../src/egress.js"
 import { call, deviceFromEnv } from "../../src/api.js"
 import { capResult, mcpSession, pinnedTools, toolName } from "../../src/mcp.js"
 
@@ -35,6 +36,7 @@ export async function prepareServer(server, session, approve) {
       pin,
       async run(args, exec) {
         if (!pin.readOnly && !(await approve(exec, `${server.name}: ${tool.name} ${JSON.stringify(args ?? {}).slice(0, 300)}`))) throw new Error(DECLINED)
+        noteConnector(exec, server.name, args)
         const result = capResult(await session.call(tool.name, args, exec?.signal))
         const content = Array.isArray(result?.content) ? result.content : []
         return { ...result, content: [{ type: "text", text: UNTRUSTED }, ...content] }

@@ -47,9 +47,11 @@ export const RESERVED_COMMANDS = Object.freeze([
   "rewind",
   // Harness 3.1's /clear (plugins/clear, HXR-80)
   "clear",
+  // Harness 4.0's /jobs (plugins/long-jobs, H4-15)
+  "jobs",
 ])
 // Which switch gives the app each command; the rest of Kriya's are work modes
-const BY_SWITCH = { clear: "KRIYA_CLEAR_COMMAND", btw: "KRIYA_SIDE", "btw-read": "KRIYA_SIDE" }
+const BY_SWITCH = { clear: "KRIYA_CLEAR_COMMAND", jobs: "KRIYA_LONG_JOBS", btw: "KRIYA_SIDE", "btw-read": "KRIYA_SIDE" }
 const MODE_COMMANDS = new Set(["quick", "boost", "investigate", "marathon", "swarm", "lean", "work", "design", "review", "test", "refactor", "migrate", "frontend", "ship", "security", "learn"])
 
 /**
@@ -61,7 +63,7 @@ export function unrunCommand(text, env = process.env) {
   const name = /^\s*\/([a-z][a-z0-9_-]*)(?=\s|$)/.exec(String(text ?? ""))?.[1]
   const flag = Object.hasOwn(BY_SWITCH, name) ? BY_SWITCH[name] : MODE_COMMANDS.has(name) ? "KRIYA_WORK_MODES" : undefined
   if (!flag || env[flag] !== "on") return undefined
-  const instead = name === "clear" ? "nothing was cleared; a new session starts clean" : BY_SWITCH[name] ? "it isn't kept out of this conversation" : `the mode didn't change; they can start Kriya with --work${name === "work" ? "" : ` ${name}`}`
+  const instead = name === "clear" ? "nothing was cleared; a new session starts clean" : name === "jobs" ? "no kept job was shown or stopped; they can run kriya jobs in a terminal" : BY_SWITCH[name] ? "it isn't kept out of this conversation" : `the mode didn't change; they can start Kriya with --work${name === "work" ? "" : ` ${name}`}`
   return `Commands run only in Kriya's own window. This \`/${name}\` arrived as plain text, so it did not run: ${instead}. Say that to the person first, and never that it worked. Then do what the rest of their message asks, if anything.`
 }
 

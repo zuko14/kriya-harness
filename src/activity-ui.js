@@ -532,7 +532,7 @@ export function buildActivitySnapshot(sessionId, state, { planRows, plan, progre
     attention,
     steps,
     stepCounts,
-    verdict: verdict?.status ? { status: verdict.status, ...(verdict.stale && { stale: true }) } : null,
+    verdict: verdict?.status ? { status: verdict.status, ...(verdict.stale && { stale: true }), ...(verdict.starter && { starter: verdict.starter }), ...(verdict.approved && { approved: verdict.approved }) } : null,
     activities,
     subagents,
     telemetry: telemetrySummary(s),

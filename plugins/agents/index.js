@@ -6,9 +6,10 @@ import { defineTool } from "@deepseek-ai/dsh-tools"
 
 import { agentLocks, AgentError, agentPrompt, allowedTools, capResult, loadAgents, parallelSafe, pathAllowed, resolveModel } from "../../src/agents.js"
 import { kriyaHome } from "../../src/paths.js"
+import { useShell } from "../../src/ready.js"
 import { record } from "../../src/runrecord.js"
 import { projectRoot } from "../../src/skill-switches.js"
-import { addWorktree, applyPatch, removeWorktrees, runChild, SwarmError, worktreeBase, worktreeDiff } from "../../src/swarm.js"
+import { addWorktree, applyPatch, claimRunDir, prepareWorktree, removeWorktrees, runChild, SwarmError, worktreeBase, worktreeDiff } from "../../src/swarm.js"
 
 // Named subagents and the Agents panel, node half (Harness 3.0 HX7, HXD-07; Kriya-Tavi
 // docs/kriya-harness/upgrade_3.0/AGENTS_AND_PARALLELISM.md §3). `kriya_agent` starts a named
@@ -189,12 +190,14 @@ export function agentsEngine(ctx, { env = process.env, home = kriyaHome(), runPr
     }
     const dir = join(home, "agents-runs", createHash("sha256").update(root).digest("hex").slice(0, 16), record_.id)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
+    claimRunDir(dir)
     const tree = join(dir, "tree")
     record_.state = "running"
     try {
       await addWorktree(root, tree, base)
-      const child = await runProcess({ cwd: tree, prompt, env })
-      const { changed, outside, patch } = await worktreeDiff(tree, base, (f) => pathAllowed(f, globs))
+      const ready = await prepareWorktree(root, tree, base, { dir, home, env })
+      const child = await runProcess({ cwd: tree, prompt: `${prompt}${ready.words}`, env: ready.env })
+      const { changed, outside, patch } = await worktreeDiff(tree, ready.base, (f) => pathAllowed(f, globs))
       let status = child.stopped ? "stopped" : child.code !== 0 ? "failed" : outside.length ? "out of scope" : !changed.length ? "no change" : "applied"
       if (status === "applied")
         try {
@@ -204,7 +207,7 @@ export function agentsEngine(ctx, { env = process.env, home = kriyaHome(), runPr
           child.output = `${child.output ?? ""}\n${error.message}`
         }
       record_.state = status === "applied" || status === "no change" ? "done" : "failed"
-      record_.full = `${status}: ${changed.length} file(s)${outside.length ? `; outside its paths: ${outside.slice(0, 8).join(", ")} (not applied)` : ""}\n${String(child.output ?? "").slice(-1500)}`
+      record_.full = `${status}: ${changed.length} file(s)${outside.length ? `; outside its paths: ${outside.slice(0, 8).join(", ")} (not applied)` : ""}${ready.note ? `\n${ready.note}` : ""}\n${String(child.output ?? "").slice(-1500)}`
       return { text: capResult(record_.full), full: record_.full, status }
     } finally {
       record_.ended = now()
@@ -292,6 +295,8 @@ export function agentsRoute(engine) {
 export function apply(ctx) {
   for (const seam of ["tools", "commands", "on"]) if (!ctx?.[seam]) throw new Error(`kriya-agents: the DSH seam ctx.${seam} is missing; named agents can't load.`)
   const engine = agentsEngine(ctx)
+  // A worktree agent's copy is set up through DSH's shell (H4-16)
+  ctx.inject?.(["shell"], (host) => useShell(host))
   ctx.tools.register(agentTool(engine))
   ctx.commands.register({
     name: "agent",

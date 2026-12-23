@@ -4,7 +4,7 @@ import nodePath, { basename, dirname, extname, isAbsolute, join, normalize, rela
 
 import { safeRealpath } from "./skill-switches.js"
 
-// Code reconnaissance (KRIYA_RECON=on, `--recon`): look before reading. The
+// Code reconnaissance (on; KRIYA_RECON=off until 5.0): look before reading. The
 // outline lists a file's symbols with their line numbers; impact lists the
 // files that import a file. shortcut: both read source with fixed patterns,
 // not a parser, so a symbol built at run time or an import through an alias

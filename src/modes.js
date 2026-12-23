@@ -98,35 +98,18 @@ export const SWITCHES = [
   ["loop-v2", "KRIYA_LOOP_V2", false],
   // The loop guard (KRIYA_LOOP.md): on (owner, 2026-11-05); needs the loop
   ["loop-guard", "KRIYA_LOOP_GUARD", true],
-  // The strict coding loop, reconnaissance and just-in-time tools
-  // (KRIYA_CODING_HARNESS_REPORT.md): on (owner, 2026-11-05, unmeasured on a real model); they need the loop
-  ["strict-loop", "KRIYA_STRICT_LOOP", true],
   // The defensive engine (KRIYA_DEFENSIVE_ENGINE_REPORT.md): turns the strict loop on too
   ["defensive", "KRIYA_DEFENSIVE", true],
-  ["recon", "KRIYA_RECON", true],
-  ["jit-tools", "KRIYA_JIT_TOOLS", true],
   // The agent's localhost browser (plugins/browser): on (owner, 2026-11-04:
   // the agent must use the browser we built, shown live in Preview, not its
   // own scripts); offered only where Google Chrome is installed
   ["browser-tools", "KRIYA_BROWSER", true],
-  // The intent router (plugins/router): on (owner, 2026-11-05, unmeasured)
-  ["router", "KRIYA_ROUTER", true],
-  // Local environment guidance (plugins/loop GUIDANCE_DEVENV): start Docker itself, run Node versions
-  // through `fnm exec`, never fake HOME around the folder sandbox. On (owner, 2026-12-03: a real run
-  // asked the person to start Docker Desktop and broke the project's tests with HOME=/tmp); needs the loop
-  ["devenv", "KRIYA_DEVENV", true],
-  // DSH's tool-result pruner (bundle row tool-result-pruner): a long tool result keeps its head and tail
-  // when compaction runs. On (owner, 2026-12-03: one real run resent 3.9M tokens, mostly tool output)
-  ["pruner", "KRIYA_PRUNER", true],
   // Tiered tests (src/recon.js targetedTests, src/verify.js): a plan's step that isn't its last open one
   // passes on its targeted tests; the last always runs the whole confirmed check. Opt-in; needs the strict loop
   ["tiered-tests", "KRIYA_TIERED_TESTS", false],
   // Auto-continue (src/continue.js): when the turn budget stops a lead whose plan still has open steps,
   // the run goes on in a new turn, at most KRIYA_AUTO_CONTINUE_MAX times, never past the daily limit. Opt-in
   ["auto-continue", "KRIYA_AUTO_CONTINUE", false],
-  // Plan todos (plugins/loop todoHook): the plan's steps as DSH's task list, ticked off from the ledger
-  // as steps pass. On (owner, 2026-12-05: progress shown as sections marked done); needs the loop
-  ["plan-todos", "KRIYA_PLAN_TODOS", true],
   // Auto-check (src/verify.js autoCheck): with no check of the person's, Kriya picks the project's own
   // check scripts by code and keeps it; the person's choice replaces it. On in Standalone
   ["auto-check", "KRIYA_AUTO_CHECK", false],
@@ -170,7 +153,8 @@ export const SWITCHES = [
   // under src/edit/ loads
   ["edit", "KRIYA_EDIT", false],
   // The Developer tab (plugins/cockpit, Kriya-Tavi docs/kriya-harness/DEVELOPER_COCKPIT.md):
-  // GitHub, connections, running servers, project health; on from the owner's harness.cockpit
+  // GitHub, connections, running servers, project health; on from the owner's harness.cockpit, and always in
+  // Standalone Mode, where the person adds their models in it (both in src/launch.js, so not in STANDALONE_SWITCHES)
   ["cockpit", "KRIYA_COCKPIT", false],
   // Supabase and Render tools through the person's own CLIs (plugins/providers): reads free,
   // writes approved; the person's per computer, like repo-tools
@@ -186,17 +170,15 @@ export const SWITCHES = [
   ["work-modes", "KRIYA_WORK_MODES", false],
   // Harness 3.0 (Kriya-Tavi docs/kriya-harness/upgrade_3.0/ARCHITECTURE.md §4): every switch
   // off by default and in no default list until the owner decides per switch (HXD-15)
-  // Run record v3 (HX2, src/runrecord.js, plugins/features): what happened, in ~/.kriya/runs
+  // Run record v3 (HX2, src/runrecord.js, plugins/features): what happened, in ~/.kriya/runs, and which instructions file was used
   ["run-record", "KRIYA_RUN_RECORD", false],
-  // Kriya modes (HX3, src/mode-catalog.js, MODES §3): Design, Review, Test, Refactor, Migrate, Frontend,
+  // Kriya modes (HX3, src/mode-catalog.js, MODES §3), with the person's own (src/custom-modes.js): Design, Review, Test, Refactor, Migrate, Frontend,
   // Ship, Security and Learn beside the six work modes, each with turn-end verification; needs work-modes
   ["modes3", "KRIYA_MODES3", false],
   // Turn-end verification for the six existing work modes too (HX3, HXD-05): only after KriyaBench v3
   ["verify-at-end", "KRIYA_VERIFY_AT_END", false],
   // Kriya presets (HX4, src/presets.js, MODES §5): Kriya Standard (the default) and Kriya Turbo for qualified models
   ["kriya-presets", "KRIYA_PRESETS", false],
-  // Custom modes (HX5, src/custom-modes.js, MODES §6): the person's .kriya/modes/*.md, narrow-only; needs modes3
-  ["custom-modes", "KRIYA_CUSTOM_MODES", false],
   // Custom slash commands (HX5, src/commands.js, MODES §8): .kriya/commands/*.md prompt templates
   ["commands", "KRIYA_COMMANDS", false],
   // Side questions (HX6, src/side.js, plugins/side, AGENTS §1–2): /btw and the Side tab, a forked zero-tool child
@@ -229,14 +211,10 @@ export const SWITCHES = [
   ["local-memory", "KRIYA_LOCAL_MEMORY", false],
   // Session recall (src/recall.js, HXD-24): DSH's session-search tools on this folder's earlier sessions
   ["recall", "KRIYA_RECALL", false],
-  // Skill drafts (src/skill-drafts.js): verified runs proposed as SKILL.md drafts the person approves
-  ["skill-drafts", "KRIYA_SKILL_DRAFTS", false],
-  // Learned rules v2 (src/rules.js): rules from verified fixes, project or personal scope, ≤ 12 in a prompt, 60-day review
+  // Learned rules v2 (src/rules.js) and skill drafts (src/skill-drafts.js): rules from verified fixes, project or personal scope, ≤ 12 in a prompt, 60-day review
   ["rules2", "KRIYA_RULES2", false],
   // Hooks (src/hooks.js, plugins/hooks, HXD-12): the person's commands at lifecycle events, only while trusted by hash
   ["hooks", "KRIYA_HOOKS", false],
-  // Claude Code compatibility (src/plugins-compat.js): kriya plugins, and which instructions file was used
-  ["cc-compat", "KRIYA_CC_COMPAT", false],
   // MCP v2 (src/my-mcp.js, plugins/my-mcp): OAuth for the person's remote servers, resources and /mcp-prompt; needs my-mcp
   ["mcp-oauth", "KRIYA_MCP_OAUTH", false],
   // The GitHub review loop (plugins/repo pr_comments, plugins/review): PR review comments as untrusted data, the
@@ -284,8 +262,49 @@ export const SWITCHES = [
   ["long-jobs", "KRIYA_LONG_JOBS", false],
 ]
 
+/**
+ * Switches that are no longer switches (Harness 4.0 H4-19, HXD-30): [flag, variable, the switch it is part of now].
+ * Without a third entry it is always on, as it was by default for everyone. An old name still does what it did, off
+ * included, and Kriya says once per start that it is going. tests/hx-r4-wave4-switches.test.js holds the count down.
+ */
+export const RETIRED = Object.freeze([
+  // The strict coding loop, reconnaissance and just-in-time tools (KRIYA_CODING_HARNESS_REPORT.md)
+  ["strict-loop", "KRIYA_STRICT_LOOP"],
+  ["recon", "KRIYA_RECON"],
+  ["jit-tools", "KRIYA_JIT_TOOLS"],
+  // The intent router (plugins/router)
+  ["router", "KRIYA_ROUTER"],
+  // Local environment guidance (plugins/loop GUIDANCE_DEVENV)
+  ["devenv", "KRIYA_DEVENV"],
+  // DSH's tool-result pruner (bundle row tool-result-pruner)
+  ["pruner", "KRIYA_PRUNER"],
+  // The plan's steps as DSH's task list (plugins/loop todoHook)
+  ["plan-todos", "KRIYA_PLAN_TODOS"],
+  // The person's .kriya/modes/*.md, narrow-only (src/custom-modes.js)
+  ["custom-modes", "KRIYA_CUSTOM_MODES", "modes3"],
+  // Verified runs proposed as SKILL.md drafts the person approves (src/skill-drafts.js)
+  ["skill-drafts", "KRIYA_SKILL_DRAFTS", "rules2"],
+  // Which instructions file a session used, in its run record (plugins/features)
+  ["cc-compat", "KRIYA_CC_COMPAT", "run-record"],
+])
+/** The release that stops reading the old names; all of 4.x still does */
+const RETIRED_UNTIL = "5.0"
+
+/** Whether a merged switch's part is on: with the switch it belongs to, unless its old name says otherwise */
+export function mergedOn(variable, env = process.env) {
+  const into = RETIRED.find(([, name]) => name === variable)[2]
+  const parent = SWITCHES.find(([flag]) => flag === into)[1]
+  return env[variable] === "on" || (env[variable] !== "off" && env[parent] === "on")
+}
+
+/** The one line about an old name the person used */
+export function retiredText(flag) {
+  const [, variable, into] = RETIRED.find(([f]) => f === flag)
+  return `${flag} is ${into ? `part of ${into} now` : "always on now"}: --${flag}, --no-${flag} and ${variable} still work, and stop working in Kriya Harness ${RETIRED_UNTIL}.`
+}
+
 /** The Harness 3.0 switches (`--harness3` turns on the ones the person didn't set); in neither default list */
-export const HARNESS3_SWITCHES = Object.freeze(["run-record", "modes3", "verify-at-end", "kriya-presets", "custom-modes", "commands", "side", "agents", "best-of-n", "swarm2", "governor", "mission", "context-engine", "tool-search", "tool-repair", "route-policy", "diagnostics", "automations", "local-memory", "recall", "skill-drafts", "rules2", "hooks", "cc-compat", "mcp-oauth", "review-loop", "steer", "activity-ui"])
+export const HARNESS3_SWITCHES = Object.freeze(["run-record", "modes3", "verify-at-end", "kriya-presets", "commands", "side", "agents", "best-of-n", "swarm2", "governor", "mission", "context-engine", "tool-search", "tool-repair", "route-policy", "diagnostics", "automations", "local-memory", "recall", "rules2", "hooks", "mcp-oauth", "review-loop", "steer", "activity-ui"])
 
 /** The Harness 3.1 switches: off in SWITCHES/WORKFORCE_SWITCHES and not turned on by `--harness3`; on in STANDALONE_SWITCHES */
 export const HARNESS31_SWITCHES = Object.freeze(["compact-controls", "settings-panel", "hooks-v2", "web-browse", "inline-ui", "github-write", "sidebar-more", "clear-command"])
@@ -351,8 +370,12 @@ export function saveSwitch(flag, on, file = savedFile()) {
 /** The launch variable naming the switches the person set themself (a flag, or the variable in their shell) */
 export const SET_BY_PERSON = "KRIYA_SWITCHES_SET"
 
-/** Takes the switch flags out of `args` and sets each switch to "on" or "off" in `env`. */
+/**
+ * Takes the switch flags out of `args` and sets each switch to "on" or "off" in `env`.
+ * @returns {string[]} the retired names the person used (`retiredText` says what becomes of each)
+ */
 export function switchEnv(args, env = process.env, saved = savedSwitches()) {
+  const first = env[SET_BY_PERSON] === undefined
   const chosen = new Set((env[SET_BY_PERSON] ?? "").split(",").filter(Boolean))
   for (const [flag, name, byDefault] of SWITCHES) {
     // The person's choice from the Developer tab, under any flag or variable of theirs
@@ -368,8 +391,26 @@ export function switchEnv(args, env = process.env, saved = savedSwitches()) {
     }
     env[name] = value ? "on" : "off"
   }
+  const retired = []
+  for (const [flag, name, into] of RETIRED) {
+    let value = env[name] === "on" || env[name] === "off" ? env[name] : undefined
+    // In a process Kriya started, the variable is Kriya's own word, not something the person typed
+    let used = value !== undefined && first
+    for (const [form, on] of [[`--${flag}`, "on"], [`--no-${flag}`, "off"]]) {
+      const at = args.indexOf(form)
+      if (at === -1) continue
+      args.splice(at, 1)
+      value = on
+      used = true
+    }
+    if (used) retired.push(flag)
+    if (value !== undefined) chosen.add(flag)
+    // A merged one stays unset: its part follows the switch it belongs to, which may be turned on later
+    if (value !== undefined || !into) env[name] = value ?? "on"
+  }
   // Recorded once, from the first call: later calls see the defaults written above, not the person's choice
   env[SET_BY_PERSON] ??= [...chosen].join(",")
+  return retired
 }
 
 /**

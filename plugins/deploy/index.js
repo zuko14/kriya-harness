@@ -1,9 +1,17 @@
 import { defineTool } from "@deepseek-ai/dsh-tools"
 
+import { isAbsolute, relative, resolve } from "node:path"
+
 import { runner } from "../repo/repo.js"
-import { forPerson, gDeployed, gRelease, personsOnly, productionAllowed, readRelease, readState, recordReady, recordSmoke, ReleaseError } from "../../src/release.js"
-import { projectRoot } from "../../src/skill-switches.js"
+import { runner as cliRunner } from "../../src/cockpit.js"
+import { lateText } from "../../src/late-text.js"
+import { checkSteps, forPerson, gDeployed, gRelease, openStepsText, personsOnly, prepareStep, productionAllowed, ranStep, readRelease, readState, recordReady, recordSmoke, ReleaseError, waitingText } from "../../src/release.js"
+import { startRechecks, stillWorking, stillWorkingText } from "../../src/recheck.js"
+import { projectRoot, safeRealpath } from "../../src/skill-switches.js"
+import { changedText, TimelineError, whatChanged } from "../../src/timeline.js"
 import { DECLINED } from "../../src/outward.js"
+import { ciDiff, ciText } from "../../src/ci.js"
+import { split } from "../../src/steps.js"
 
 // Harness 2.0 W17, deploy (Kriya-Tavi docs/kriya-harness/upgrade_2.0/
 // DELIVERY_AND_STABILITY.md; WD-21, WD-22). release_check runs G-RELEASE;
@@ -18,7 +26,15 @@ import { DECLINED } from "../../src/outward.js"
 // Off unless kriya was started with --deploy (KRIYA_DEPLOY=on).
 
 export const name = "kriya-deploy"
-export const inject = ["tools", "workingDirectory", "shell", "shellEnv"]
+export const inject = ["tools", "workingDirectory", "shell", "shellEnv", "systemPrompt"]
+
+/** A log the agent names, with every link followed: only one of this project's own files */
+function inside(root, path) {
+  const file = safeRealpath(resolve(root, path))
+  const at = relative(safeRealpath(root), file)
+  if (!at || at.startsWith("..") || isAbsolute(at)) throw new TimelineError("Only a log file inside this project is read.")
+  return at
+}
 
 const OBJECT = { schema: { type: "object", additionalProperties: true, properties: {} } }
 
@@ -63,9 +79,22 @@ export function personsOnlyGuard(record) {
     const command = [args.command, args.code, args.input].find((v) => typeof v === "string")
     const why = personsOnly(command)
     if (!why) return undefined
-    record?.(command, why, exec)
+    for (const [one, reason] of split(command, personsOnly)) record?.(one, reason, exec)
     return `Kriya never runs this: it ${why}. That's the person's to do; it was written down for them (kriya receipt, the release notes for this project). Tell them, and go on with the rest.`
   }
+}
+
+/** The person's own commands a plan names in backquotes (H4-09): they're steps too. Not one it says never to run. */
+export function planSteps(plan) {
+  const found = []
+  const walk = (value) => {
+    if (typeof value === "string") {
+      for (const m of value.matchAll(/`([^`\n]{3,300})`/g))
+        if (personsOnly(m[1]) && !/\b(?:never|not|n't|don't|without|avoid|instead of)\b[^.;]*$/i.test(value.slice(0, m.index)) && !found.includes(m[1].trim())) found.push(m[1].trim())
+    } else if (value && typeof value === "object") Object.values(value).forEach(walk)
+  }
+  walk(plan)
+  return found
 }
 
 // A provider's deploy builds and uploads: minutes, not the 60 s a git command gets
@@ -73,6 +102,7 @@ export const DEPLOY_TIMEOUT_MS = 10 * 60_000
 
 export function deployTools(host) {
   const run = host.runCli ?? runner()
+  const look = host.runCli ?? cliRunner({ timeoutMs: 60_000 })
   const runDeploy = host.runCli ?? runner({ timeoutMs: DEPLOY_TIMEOUT_MS })
   const git = async (root, args) => (await run("git", args, root)).stdout.trim()
   const rootOf = async (exec) => {
@@ -127,14 +157,17 @@ export function deployTools(host) {
       return { target, commit, url: null, smoke: "not run: no deployment URL on the provider's host was printed, so nothing was checked" }
     }
     const smoke = await gDeployed(url, release, { fetchImpl: host.fetch })
-    recordSmoke(root, { target, commit, ok: smoke.status === "pass", host: smoke.host, requests: smoke.requests })
+    // What was looked at is kept with a production deploy, so the same can be asked again later (H4-11)
+    const checks = target === "production" && { checks: { routes: release?.routes ?? ["/"], ...(release?.marker && { marker: release.marker }), ...(release?.headers && { headers: release.headers }) } }
+    recordSmoke(root, { target, commit, ok: smoke.status === "pass", host: smoke.host, requests: smoke.requests, ...checks })
     const result = { target, commit, url, smoke }
     if (target === "production" && smoke.status !== "pass") {
       // Offered, never automatic: the person approves the rollback; it's always written down for them
       const rollback = `${adapter.cli} ${adapter.rollback.join(" ")}`
-      forPerson(root, rollback, "rolls production back after a failed smoke check")
+      const step = forPerson(root, rollback, "rolls production back after a failed smoke check")
       if (await host.approve(exec, `The production smoke check failed. Roll back with \`${rollback}\`?`)) {
         const back = await runDeploy(adapter.cli, adapter.rollback, root)
+        if (back.code === 0) ranStep(root, step)
         result.rollback = back.code === 0 ? "rolled back" : `rollback failed (${back.code}); the person runs ${rollback}`
       } else result.rollback = `not run; the person can run ${rollback}`
     }
@@ -145,13 +178,15 @@ export function deployTools(host) {
       name: "release_check",
       description: "Run G-RELEASE on the current commit: the confirmed production build, the confirmed production server's pages (G-UI, G-A11Y), environment variables named in .env.example, bundle budget, lockfile and licences, migrations and secrets. Ready only when every line passes.",
       parameters: {},
-      output: { ...OBJECT, render: (_a, v) => [{ type: "text", text: `${v.ready ? "Ready" : "Not ready"} (commit ${v.commit.slice(0, 12)}):\n${v.lines.map((l) => `${l.status === "pass" ? "✓" : l.status === "fail" ? "✗" : "–"} ${l.id}${l.detail ? `: ${l.detail}` : ""}`).join("\n")}` }] },
+      output: { ...OBJECT, render: (_a, v) => [{ type: "text", text: `${v.ready ? "Ready" : "Not ready"} (commit ${v.commit.slice(0, 12)}):\n${v.lines.map((l) => `${l.status === "pass" ? "✓" : l.status === "fail" ? "✗" : "–"} ${l.id}${l.detail ? `: ${l.detail}` : ""}`).join("\n")}${v.ci ? `\n\n${v.ci}` : ""}` }] },
       async execute(_args, exec) {
         const root = await rootOf(exec)
         const commit = await cleanCommit(root)
         const result = await gRelease(root, { run: (command) => host.runCheck(exec, command, root), files: () => releaseFiles(root), commit: async () => commit, ...(host.rendered && { rendered: host.rendered }) })
         recordReady(root, result.commit, result.ready, result.lines)
-        return result
+        // H4-10: said beside the lines, and never one of them: CI's setup doesn't decide whether this commit is ready
+        const ci = await ciDiff(root).then(ciText, (error) => `Kriya couldn't compare this with CI: ${error.message}`)
+        return { ...result, ...(ci && { ci }) }
       },
       presentCall: () => ({ card: "generic", title: "Release check", kind: "execute", rawInput: "" }),
     }),
@@ -173,14 +208,31 @@ export function deployTools(host) {
     }),
     defineTool({
       name: "release_status",
-      description: "The project's release records: the latest release check and smoke checks per commit, and the commands left for the person.",
+      description: "The project's release records: the latest release check and smoke checks per commit, whether production still worked an hour, a day and a week later, and the person's own steps, each looked at again by a read-only check where there is one.",
       parameters: {},
       output: { ...OBJECT, render: (_a, v) => [{ type: "text", text: JSON.stringify(v, null, 2) }] },
       async execute(_args, exec) {
-        const state = readState(await rootOf(exec))
-        return { records: state.records.slice(-10), forPerson: state.forPerson ?? [] }
+        const root = await rootOf(exec)
+        const steps = await checkSteps(root, { run: look, resolve: host.resolve })
+        const still = stillWorking(root)
+        return { records: readState(root).records.slice(-10), ...(still && { stillWorking: stillWorkingText(root) }), ...(steps.length && { waiting: waitingText(steps) }), forPerson: steps.map(({ command, why, state, before, after, note }) => ({ command, why, state, before, after, ...(note && { note }) })) }
       },
       presentCall: () => ({ card: "generic", title: "Release status", kind: "read", rawInput: "" }),
+    }),
+    defineTool({
+      name: "what_changed",
+      description: "When something that worked is broken: what happened in this project, in order, read by code: commits, merges, migrations, package versions, environment variable names, deploys and a log's first error. It gives the order, not the cause: check a suspicion before you call it one. Sources it couldn't read are named; tell the person which.",
+      parameters: {
+        since: { type: "string", description: "How far back: 12h, 3d, 2w or a date. 7d when left out." },
+        log: { type: "string", description: "A log file in this project, to find its first error." },
+      },
+      output: { ...OBJECT, render: (_a, v) => [{ type: "text", text: changedText(v) }] },
+      async execute(args, exec) {
+        const root = await rootOf(exec)
+        const log = args.log && inside(root, args.log)
+        return whatChanged(root, { ...(args.since && { since: args.since }), ...(log && { log }), run })
+      },
+      presentCall: () => ({ card: "generic", title: "What changed", kind: "read", rawInput: "" }),
     }),
   ]
 }
@@ -209,14 +261,29 @@ export function apply(ctx) {
     },
   }
   for (const tool of deployTools(host)) ctx.tools.register(tool)
-  ctx.tools.guard(
-    personsOnlyGuard((command, why, exec) => {
-      try {
-        const cwd = folders.get(exec.agent) ?? exec.agent?.session?.header?.cwd ?? process.cwd()
-        forPerson(projectRoot(cwd), command, why)
-      } catch {
-        // Writing it down is best effort; the refusal stands either way
-      }
-    })
-  )
+  // Is production still working (H4-11): while the app is open, never in a headless run or an automation's child
+  if (process.env.KRIYA_AUTOMATION_CHILD !== "1" && ctx.get("profileContext")?.name === "kriya") ctx.effect(() => startRechecks({ log: (error) => ctx.logger("kriya-deploy").warn(error) }), "kriya-deploy: still working")
+  const folderOf = (agent) => folders.get(agent) ?? agent?.session?.header?.cwd
+  const run = cliRunner({ timeoutMs: 60_000 })
+  const note = (command, why, exec) => {
+    try {
+      const root = projectRoot(folderOf(exec.agent) ?? process.cwd())
+      // What the check compares with later is read now, before the person acts; best effort like the rest
+      prepareStep(root, forPerson(root, command, why).id, { run }).catch(() => {})
+    } catch {
+      // Writing it down is best effort; the refusal stands either way
+    }
+  }
+  ctx.tools.guard(personsOnlyGuard(note))
+  ctx.on("tools/result", (exec, result) => {
+    if (exec?.name === "kriya_plan" && !result?.isError) for (const command of planSteps(exec.arguments)) note(command, personsOnly(command), exec)
+  })
+  lateText(ctx, {
+    name: "kriya:your-steps",
+    order: 10266,
+    text: ({ scope }) => {
+      const cwd = scope && folderOf(scope)
+      return cwd ? openStepsText(projectRoot(cwd)) : ""
+    },
+  })
 }

@@ -2,8 +2,13 @@ import { createHash } from "node:crypto"
 import { readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 
+import { createLedger, shareLedger } from "../../src/egress.js"
+import { isNever, NEVER_NOTE, neverGuard, neverSource, readNever, wallAround } from "../../src/never-send.js"
+import { KEPT, keepsJob } from "../../src/long-jobs.js"
 import { kriyaHome } from "../../src/paths.js"
 import { HIDDEN, hideDeep, namedFiles, NOTE, projectSecrets } from "../../src/project-secrets.js"
+import { passedSecrets } from "../../src/ready.js"
+import { HIDDEN_SESSION, hidesSession } from "../../src/session-shell.js"
 import { safeRealpath } from "../../src/skill-switches.js"
 
 // Own models (Kriya-Tavi docs/kriya-harness/OWN_MODELS.md): the person's API
@@ -96,7 +101,7 @@ export function redactHook(source) {
  * never enter the conversation, and again in each request, for what comes in another way (a file the person
  * mentions, a hook's text, a reviewer's prompt). Every model call of this process goes through `llm/stream`.
  */
-export function projectGuard(project = projectSecrets()) {
+export function projectGuard(project = projectSecrets(), { note: says = NOTE } = {}) {
   const cwdOf = (agent) => agent?.session?.header?.cwd
   const told = new WeakSet()
   let clean = new WeakMap()
@@ -108,9 +113,10 @@ export function projectGuard(project = projectSecrets()) {
       (exec) => {
         project.add(cwdOf(exec.agent))
         project.refresh(namedFiles(exec.arguments, cwdOf(exec.agent)))
-        return project.hide
+        // The never-send list also reads a result by the paths it names (H4-07)
+        return project.results ? (text) => project.results(text, cwdOf(exec.agent)) : project.hide
       },
-      { each: true, note: ({ agent }) => (!agent || told.has(agent) ? undefined : (told.add(agent), NOTE)) }
+      { each: true, note: ({ agent }) => (!agent || told.has(agent) ? undefined : (told.add(agent), says)) }
     ),
     // A request is read-only here, so a cleaned one is sent in its place, as a call of its own: it comes through here
     // again with nothing left to hide. First in line, so every other listener sees each request once, and clean
@@ -156,7 +162,10 @@ export function fileGuard(exec, home = kriyaHome(), platform = process.platform)
 // reads or writes: local memory (confirmed only by the person), hook trust (an agent edit must never trust
 // its own hooks) and side answers (never in the main history)
 // Harness 3.1 (add-only): the isolated web browser's profile (cookies of the sites the person approved)
-export const PROTECTED_DIRS = Object.freeze(["memory", "trust", "side", "web-browse"])
+// Harness 4.0 (add-only, H4-07): what left this computer, and the person's never-send list
+// Harness 4.0 (add-only, H4-13, H4-15): which repositories the person linked, and the jobs they keep running
+// Harness 4.0 (add-only, H4-14, H4-20): the project journal, which only the person writes, and the count of paid calls
+export const PROTECTED_DIRS = Object.freeze(["memory", "trust", "side", "web-browse", "egress", "journal", "connectors", "linked", "jobs", "scenarios"])
 const STORE = new RegExp(`\\.kriya(?:\\\\|/)+(?:${PROTECTED_DIRS.join("|")})(?![\\w.-])`)
 const STORE_ANY_CASE = new RegExp(STORE.source, "i")
 
@@ -166,7 +175,7 @@ export function storeGuard(exec, home = kriyaHome(), platform = process.platform
   const raw = JSON.stringify(exec?.arguments ?? "")
   const args = fold(raw)
   const named = (foldsCase(platform) ? STORE_ANY_CASE : STORE).test(raw) || homesOf(home, fold).some((at) => PROTECTED_DIRS.some((d) => args.includes(`${at}/${d}`) || args.includes(`${at}\\\\${d}`)))
-  return named ? "Kriya keeps its memory, hook trust, side answers and web browser profile out of the agent's reach: no tool reads or changes them." : undefined
+  return named ? "Kriya keeps its memory, hook trust, side answers, web browser profile, project journal, linked repositories, kept jobs, replayed scenarios and records of what was sent and spent out of the agent's reach: no tool reads or changes them." : undefined
 }
 
 // Where each secret file keeps its values
@@ -212,9 +221,32 @@ export function apply(ctx) {
   const base = String(process.env.KRIYA_KEY_HASHES ?? "").split(",").filter((h) => /^[0-9a-f]{64}$/.test(h))
   // First in line, so it wraps every other listener and sees the final result
   ctx.on("tools/post-execute", redactHook(secretHashes(kriyaHome(), base)), true)
-  const project = projectGuard()
+  const project = projectGuard(projectSecrets({ passed: passedSecrets() }))
   ctx.on("agent/created", project.created)
   ctx.on("tools/post-execute", project.results, true)
   ctx.on("llm/stream", project.request, true)
-  ctx.tools.guard((exec) => fileGuard(exec) ?? storeGuard(exec) ?? project.guard(exec))
+  // H4-15: here, not in plugins/long-jobs, so it holds with that switch off too
+  // HXR-161: nor is the shell's marker taken away, which would make the person's commands the agent's
+  const shellGuard = ({ name, arguments: given }) => (!["bash", "pwsh"].includes(name) ? undefined : keepsJob(given?.command) ? KEPT : hidesSession(given?.command) ? HIDDEN_SESSION : undefined)
+  ctx.tools.guard((exec) => fileGuard(exec) ?? storeGuard(exec) ?? shellGuard(exec) ?? project.guard(exec))
+
+  // Harness 4.0 H4-07. The never-send list: refused by name, closed to the shell, taken out of results and requests.
+  // With an empty list none of the three changes anything
+  const never = neverSource()
+  const held = projectGuard(never, { note: NEVER_NOTE })
+  ctx.on("agent/created", held.created)
+  ctx.on("tools/post-execute", held.results, true)
+  ctx.on("llm/stream", held.request, true)
+  ctx.tools.guard((exec) => neverGuard(exec, exec?.agent?.session?.header?.cwd ?? process.cwd(), readNever()))
+  ctx.inject?.(["sandbox"], ({ sandbox }) => {
+    const { confine } = sandbox
+    sandbox.confine = async (...args) => wallAround(await confine.apply(sandbox, args), readNever())
+  })
+  // The record of what goes out: after both cleanings (they are first in line), so it sees what is really sent
+  const ledger = createLedger({ headerOf: (id) => ctx.get?.("sessions")?.get(id)?.header, skip: (path) => isNever(path, readNever()) })
+  shareLedger(ledger)
+  ctx.on("llm/stream", (options, next) => {
+    ledger.request(options)
+    return next()
+  })
 }

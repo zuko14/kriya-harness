@@ -290,6 +290,13 @@ const EXTRA = new Set(["conda", "jupyter", "nvidia-smi", "cloud CLI", "valgrind"
 export const isExtra = (id) => EXTRA.has(id)
 const shown = (id, t) => `${t.as ?? id}${t.version ? ` ${t.version}` : ""}`
 
+/** What wasn't looked at, said as such: a model that reads "Ready: python3" otherwise guesses that torch and pandas are there (R4-03) */
+export const pythonUnknown = ({ tools, packages }) => {
+  const python = tools.python3
+  if (python?.state !== "ready") return ""
+  return `Python packages${packages.python ? ` outside ${packages.python.folder}` : ""} weren't read: which ones ${python.as ?? "python3"} has is unknown, not missing. Before you say or assume one is there, look it up: ${python.as ?? "python3"} -c "import importlib.util as u; print(u.find_spec('torch'))".`
+}
+
 /** What the agent is told once, at the start of a session: at most 1,200 characters, or nothing for a folder with no project */
 export function toolchainText({ domains, tools, packages, gpu, docker, stack = {}, stackState: answering = {}, hosted = [], root }) {
   if (!domains.length) return ""
@@ -311,6 +318,7 @@ export function toolchainText({ domains, tools, packages, gpu, docker, stack = {
     hosted.length && `${[...new Set(hosted.map((h) => h.variable))].slice(0, 6).join(", ")} in ${[...new Set(hosted.map((h) => h.file))].join(" and ")} ${hosted.length > 1 ? "point" : "points"} off this computer: never run migrations, seeds or tests against ${hosted.length > 1 ? "them" : "it"}.`,
     of("ready").length && `Ready: ${of("ready").map(([id, t]) => `${shown(id, t)}${id === "docker" ? (docker ? " (running)" : " (not running)") : ""}`).join(", ")}.`,
     packages.python && `Python environment ${packages.python.folder}${packages.python.version ? ` (${packages.python.version})` : ""}: ${packages.python.packages.slice(0, 12).join(", ") || "no known data or web packages"}.`,
+    pythonUnknown({ tools, packages }),
     packages.node?.missing.length && `Declared in package.json but not installed: ${packages.node.missing.slice(0, 8).join(", ")}; run the project's install first.`,
     gpu && `Accelerator: ${gpu}.`,
     confirmed.length && `Confirmed on this computer: ${confirmed.join(", ")}.`,

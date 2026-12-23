@@ -13,7 +13,7 @@ const TAIL = { running: 15, completed: 15, failed: 40, killed: 15, stopping: 15 
 const QUIET_MS = 5 * 60_000
 
 export const GUIDANCE = `# Long commands
-Start anything likely to take over a minute (training, container, native or mobile builds, full end-to-end runs, renders, simulations) with run_in_background: true, never with nohup, setsid or a trailing &. Keep working; you're told when it ends. job_output gives elapsed time, progress, metrics, errors and the last lines, with the full log's path: read that file only for a detail you need. Only the exit code says it passed. Don't start a second copy of a running job, and job_kill one that stopped mattering. A job ends with this session.`
+Start anything likely to take over a minute (training, container, native or mobile builds, full end-to-end runs, renders, simulations) with run_in_background: true, never with nohup, setsid or a trailing &. Keep working; you're told when it ends. job_output gives elapsed time, progress, metrics, errors and the last lines, with the full log's path: read that file only for a detail you need. Only the exit code says it passed. Don't start a second copy of a running job, and job_kill one that stopped mattering. A job ends with this session; only the person can keep one running after it (kriya jobs), so suggest it, never start it.`
 
 // eslint-disable-next-line no-control-regex
 const ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g
@@ -210,6 +210,10 @@ export function logKeeper() {
 export const DETACHED = "This would leave a process running that Kriya can't watch or stop. Run the same command without nohup, setsid, disown or the trailing &, with run_in_background: true."
 
 export const LAUNCHED = "This starts an app or a service outside the sandbox, where Kriya can't confine or stop it, so it did not run. Do without it, or ask the person to start it themselves. To look at a page of this project, use the browser tools."
+
+export const KEPT = "A job that outlives the session is the person's to start, stop or forget (kriya jobs, in their own terminal). Tell them the command; in this session, use run_in_background: true."
+/** Whether a command starts, stops or forgets a kept job (src/kept-jobs.js): never the agent's */
+export const keepsJob = (command) => /\bkriya(?:\.js)?\b[^|;&\n]*\bjobs["']?\s+["']?(?:start|stop|forget)\b|\bkept-job-runner\b/.test(String(command ?? "").replace(/\\\n/g, " "))
 
 /**
  * Whether a command hands something to the system to start (LaunchServices, launchd, systemd, a desktop opener): that runs

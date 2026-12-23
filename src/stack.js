@@ -25,14 +25,15 @@ export const stackFile = () => join(kriyaHome(), "stack.json")
 
 const LOOPBACK = (host) => host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127(\.\d{1,3}){3}$/.test(host)
 
-/** A postgres URL's host, if it parses; "" for a socket path (local by definition) */
+/** The host a postgres URL really reaches, if it parses; "" for a socket path (local by definition) */
 export function databaseHost(url) {
   try {
     const u = new URL(url)
     if (!/^postgres(ql)?:$/.test(u.protocol)) return null
-    const fromQuery = u.searchParams.get("host")
-    if (!u.hostname && fromQuery?.startsWith("/")) return ""
-    return u.hostname.replace(/^\[|\]$/g, "") || (fromQuery ?? "")
+    // libpq lets these win over the host in front of them, and a service file can name any host
+    if (u.searchParams.has("service")) return null
+    const host = u.searchParams.get("hostaddr") ?? u.searchParams.get("host") ?? u.hostname
+    return host.startsWith("/") && !host.includes(",") ? "" : host.replace(/^\[|\]$/g, "")
   } catch {
     return null
   }
@@ -128,12 +129,10 @@ function device(name) {
   return name
 }
 
-/** Confirms what the project uses on this computer; refuses anything that isn't on it. */
-export function useStack(cwd, { app, db, services = [], cluster: context, data, artifacts, device: name } = {}, now = () => new Date(), { clusterServer = kubectlServer } = {}) {
+/** `entry` with what was given, checked: everything must be on this computer. Nothing is saved */
+export function checkStack(root, { app, db, services = [], cluster: context, data, artifacts, device: name } = {}, entry = {}, { clusterServer = kubectlServer } = {}) {
   if (!app && !db && !services.length && !context && !data && !artifacts && !name)
     throw new StackError("Give --app http://localhost:<port> and/or --db postgresql://…@127.0.0.1:<port>/<db>, --service <name>=<url>, --cluster <context>, --data <folder>, --artifacts <folder> or --device <name>.")
-  const root = projectRoot(cwd)
-  const entry = { ...(read()[root] ?? {}) }
   if (app) {
     const checked = localUrl(app)
     if (checked.error) throw new StackError(`--app: ${checked.error}`)
@@ -148,6 +147,13 @@ export function useStack(cwd, { app, db, services = [], cluster: context, data, 
   if (data) entry.data = dataFolder("--data", root, data)
   if (artifacts) entry.artifacts = dataFolder("--artifacts", root, artifacts)
   if (name) entry.device = device(name)
+  return entry
+}
+
+/** Confirms what the project uses on this computer; refuses anything that isn't on it. */
+export function useStack(cwd, given = {}, now = () => new Date(), tools = {}) {
+  const root = projectRoot(cwd)
+  const entry = checkStack(root, given, { ...(read()[root] ?? {}) }, tools)
   entry.confirmedAt = now().toISOString()
   const projects = read()
   projects[root] = entry
@@ -234,19 +240,26 @@ export function hostedTargets(root) {
 const ENV_FILES = [".env", ".env.local", ".env.development", ".env.development.local"]
 const DB_VARS = /^\s*(?:export\s+)?(DATABASE_URL|DIRECT_URL|POSTGRES_URL|POSTGRES_PRISMA_URL|SUPABASE_DB_URL|PG_URL|DB_URL)\s*=\s*["']?([^"'\s#]+)/
 
+/** The postgres addresses in the project's own env files: { variable, file, url }. The url is a secret: never shown or logged */
+export function databasesInEnv(root) {
+  const found = []
+  for (const file of ENV_FILES) {
+    const path = join(root, file)
+    if (!existsSync(path)) continue
+    for (const line of readFileSync(path, "utf8").split("\n")) {
+      const m = DB_VARS.exec(line)
+      if (m && /^postgres(ql)?:\/\//.test(m[2])) found.push({ variable: m[1], file, url: m[2] })
+    }
+  }
+  return found
+}
+
 /**
  * A database URL in the project's own env files that points off this computer
  * (operator rule 6's lesson: a project's .env may be the live database). Stack
  * gates refuse to run while one exists. Returns the variable and file, never the URL.
  */
 export function hostedDatabase(root) {
-  for (const name of ENV_FILES) {
-    const file = join(root, name)
-    if (!existsSync(file)) continue
-    for (const line of readFileSync(file, "utf8").split("\n")) {
-      const m = DB_VARS.exec(line)
-      if (m && /^postgres(ql)?:\/\//.test(m[2]) && !isLocalDatabase(m[2])) return { variable: m[1], file: name }
-    }
-  }
-  return null
+  const away = databasesInEnv(root).find((e) => !isLocalDatabase(e.url))
+  return away ? { variable: away.variable, file: away.file } : null
 }

@@ -26,6 +26,9 @@ export const PROVIDERS = [
 export const KEY = /^[\x21-\x7e]{8,400}$/
 export const MODEL = /^[\w.:\/@+-]{1,120}$/
 export const MAX_MODELS = 12
+// The highest daily limit a person can set (a typo of 5000 for 0.50 shouldn't read as a limit)
+export const MAX_CAP_MICRO_USD = 1_000_000_000
+const isCap = (n) => Number.isSafeInteger(n) && n > 0 && n <= MAX_CAP_MICRO_USD
 const TIERS = ["balanced", "budget", "escalation"]
 export const DEFAULT_CONTEXT = 131_072
 const clampContext = (n) => Math.min(2_000_000, Math.max(16_384, Number.isSafeInteger(n) ? n : DEFAULT_CONTEXT))
@@ -48,6 +51,7 @@ export function readOwn(file = ownFile()) {
               ...(typeof v.orchestra.coder === "string" &&
                 v.orchestra.coder && { coder: v.orchestra.coder }),
             } : null,
+      ...(isCap(v.dailyCapMicroUsd) && { dailyCapMicroUsd: v.dailyCapMicroUsd }),
     }
   } catch {
     return empty()
@@ -85,6 +89,14 @@ export function saveKey(provider, key, url, file = ownFile()) {
   const state = readOwn(file)
   state.keys[provider] = { key: k, ...(provider === "custom" && { url: customUrl(url) }) }
   return write(state, file)
+}
+
+/** The person's daily limit on their own paid models (src/spend.js), in micro-USD; null takes it away */
+export function setDailyCap(microUsd, file = ownFile()) {
+  const { dailyCapMicroUsd, ...state } = readOwn(file)
+  if (microUsd === null) return write(state, file)
+  if (!isCap(microUsd)) throw new OwnModelsError("A daily limit is an amount in US dollars, up to 1000, e.g. 2 or 0.50.")
+  return write({ ...state, dailyCapMicroUsd: microUsd }, file)
 }
 
 /** Removes a provider's key, its models, and an orchestration that used them */

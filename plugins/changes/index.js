@@ -1,5 +1,6 @@
 import { ChangesError, fileDiff, listChanges } from "../../src/changes.js"
-import { listCheckpoints, restoreTree, snapshot, trackedRoot, treeChanges } from "../../src/checkpoints.js"
+import { listCheckpoints, restoreTree, sessionBase, snapshot, trackedRoot, treeChanges } from "../../src/checkpoints.js"
+import { limitsText, lookFirst, reasonText } from "../../src/look-first.js"
 import { checkpointBefore, forkPoint, rewindTimeline, turnsFromEvents } from "../../src/ux.js"
 
 // The Changes tab, node half: routes on DSH's shared /api channel, inside
@@ -92,6 +93,36 @@ export function rewindHandler(folderOf, startOf = async () => undefined) {
   }
 }
 
+// Harness 4.0 H4-04, only with KRIYA_STEER=on: the changed files a reviewer should see first, in order of facts.
+// Paths, line numbers and reasons; never a line's text. Kept per tree, so an open tab doesn't have it computed again.
+export const LOOK_ROUTE = "/api/kriya.changes.look"
+
+export function lookHandler(folderOf, startOf = async () => undefined) {
+  const kept = new Map()
+  return async (request) => {
+    const id = new URL(request.url).searchParams.get("session")
+    if (!id || id.length > 200) throw new ChangesError("Which session?")
+    const cwd = await folderOf(id)
+    if (!cwd) throw new ChangesError("That session isn't known here.")
+    const tracked = await trackedRoot(cwd)
+    const nothing = { files: [], limits: [] }
+    if (!tracked) return nothing
+    const from = tracked.shadow ? await sessionBase(tracked.root, id, await startOf(id)) : "HEAD"
+    if (!from) return nothing
+    const to = await snapshot(tracked.root)
+    const key = `${tracked.root}\0${from}\0${to}`
+    // Coverage can be written without a file changing, so an answer lasts seconds, not for good
+    const seen = kept.get(tracked.root)
+    if (seen?.key === key && Date.now() - seen.at < 15_000) return seen.answer
+    const map = await lookFirst(tracked.root, { from, to })
+    const files = map.files.slice(0, 10).map((f) => ({ path: f.path, status: f.status, text: reasonText(f) }))
+    const answer = { files, limits: map.files.length || map.others ? limitsText(map, files.length) : [] }
+    if (kept.size > 20) kept.clear()
+    kept.set(tracked.root, { key, at: Date.now(), answer })
+    return answer
+  }
+}
+
 /** Runs one handler: a ChangesError is the person's to fix (400), anything else is ours (500). */
 export async function answer(handler, request, log = () => {}) {
   try {
@@ -125,5 +156,10 @@ export function apply(ctx, env = process.env) {
     async (id) => (await headerOf(id))?.cwd,
     async (id) => (await headerOf(id))?.createdAt
   )
+  const look = lookHandler(
+    async (id) => (await headerOf(id))?.cwd,
+    async (id) => (await headerOf(id))?.createdAt
+  )
+  ctx.effect(() => ctx.connection.fetch.register({ path: LOOK_ROUTE, methods: ["GET"], requestBody: "buffered", fetch: (request) => answer(look, request, log) }))
   ctx.effect(() => ctx.connection.fetch.register({ path: REWIND_ROUTE, methods: ["POST"], requestBody: "buffered", fetch: (request) => answer(rewind, request, log) }))
 }

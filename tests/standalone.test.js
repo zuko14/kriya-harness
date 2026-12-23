@@ -328,9 +328,15 @@ test("SA-WEB: plain `kriya` boots the real Web UI signed out, every plugin activ
     const shown = output.replace(/[A-Za-z0-9_-]{43}/g, "<token>").slice(0, 3000)
     assert.equal(status, 401, shown)
     assert.match(output, /Standalone Mode/, shown)
-    assert.match(output, /Harness 2\.0 \+ 3\.0 \+ 3\.1 are on: anchor, loop-v2, tiered-tests, auto-continue, auto-check, effort, cartridges, orchestra, gates, critic, milestones, grounding, repo-tools, deploy, explore, runstrip, provider-tools, work-modes, run-record, modes3, verify-at-end, kriya-presets, custom-modes, commands, side, agents, best-of-n, swarm2, governor, mission, context-engine, tool-search, tool-repair, route-policy, diagnostics, automations, local-memory, recall, skill-drafts, rules2, hooks, cc-compat, mcp-oauth, review-loop, steer, activity-ui, compact-controls, settings-panel, hooks-v2, web-browse, inline-ui, github-write, sidebar-more, clear-command/, shown)
+    assert.match(output, /Harness 2\.0 \+ 3\.0 \+ 3\.1 are on: anchor, loop-v2, tiered-tests, auto-continue, auto-check, effort, cartridges, orchestra, gates, critic, milestones, grounding, repo-tools, deploy, explore, runstrip, provider-tools, work-modes, run-record, modes3, verify-at-end, kriya-presets, commands, side, agents, best-of-n, swarm2, governor, mission, context-engine, tool-search, tool-repair, route-policy, diagnostics, automations, local-memory, recall, rules2, hooks, mcp-oauth, review-loop, steer, activity-ui, compact-controls, settings-panel, hooks-v2, web-browse, inline-ui, github-write, sidebar-more, clear-command/, shown)
     assert.match(output, /no model is set up yet: open the Developer tab/, shown)
     assert.doesNotMatch(output, /startup failed|did not activate|Unhandled|unhandled rejection/i, shown)
+    // The Developer tab (cockpit) is on in Standalone by src/launch.js, not by the list above: the app itself is asked
+    const token = /[A-Za-z0-9_-]{43}/.exec(output)[0]
+    const entered = await fetch(`http://127.0.0.1:${port}/?token=${token}`, { redirect: "manual" })
+    const cookie = entered.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ")
+    const tab = await fetch(`http://127.0.0.1:${port}/api/kriya.models`, { headers: { cookie } })
+    assert.deepEqual([tab.status, (await tab.json()).mode?.standalone], [200, true], shown)
   } finally {
     child.kill("SIGTERM")
     await new Promise((done) => child.on("exit", done))

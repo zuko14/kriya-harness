@@ -360,16 +360,16 @@ test("W2-07d: attempt 3's strict rollback is never undone by loop v2's restore",
   assert.equal(result.builders[2].setAside, undefined)
 })
 
-test("W2-07e: commands, swarm2 and custom-modes need the loop, as their bundle row does", () => {
+test("W2-07e: commands, swarm2 and modes3 (custom modes with it) need the loop, as their bundle row does", () => {
   const variable = (flag) => SWITCHES.find(([f]) => f === flag)[1]
-  const env = { KRIYA_WORK_MODES: "on", KRIYA_MODES3: "on", [variable("commands")]: "on", [variable("swarm2")]: "on", [variable("custom-modes")]: "on" }
+  const env = { KRIYA_WORK_MODES: "on", KRIYA_MODES3: "on", [variable("commands")]: "on", [variable("swarm2")]: "on" }
   const rows = Object.fromEntries(featureMatrix({ env, home: freshHome() }).map((r) => [r.switch, r]))
-  for (const flag of ["commands", "swarm2", "custom-modes"]) {
+  for (const flag of ["commands", "swarm2", "modes3"]) {
     assert.equal(rows[flag].state, "unavailable", flag)
     assert.match(rows[flag].reason, /--loop/, flag)
   }
   const on = Object.fromEntries(featureMatrix({ env: { ...env, KRIYA_LOOP: "on" }, home: freshHome() }).map((r) => [r.switch, r.state]))
-  for (const flag of ["commands", "swarm2", "custom-modes"]) assert.equal(on[flag], "on", flag)
+  for (const flag of ["commands", "swarm2", "modes3"]) assert.equal(on[flag], "on", flag)
 })
 
 test("W2-08a: milestones.json is never read as a session; an empty plan is never done", async () => {

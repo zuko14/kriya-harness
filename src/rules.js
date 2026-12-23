@@ -16,7 +16,7 @@ import { projectRoot } from "./skill-switches.js"
 
 export const SEEN_TWICE = 2
 const KEEP_SEEN = 200
-const RULE = 300
+export const RULE = 300
 export const PROMPT_LIMIT = 2000
 
 export class RulesError extends Error {}
@@ -112,6 +112,17 @@ export function confirmRule(cwd, n, text, now = () => new Date(), scope = "proje
   } else value.confirmed.push(kept)
   store(root, value)
   return words || rule.text
+}
+
+/** Rules from a project pack the person accepted (src/pack.js); one that is confirmed already isn't added twice. No tool calls this */
+export function adoptRules(cwd, texts, now = () => new Date()) {
+  const root = projectRoot(cwd)
+  const value = load(root)
+  const at = now().toISOString()
+  const fresh = texts.filter((text) => !value.confirmed.some((r) => r.text === text))
+  value.confirmed.push(...fresh.map((text) => ({ sig: `pack\0${text}`, kind: "unknown", from: "pack", text, at, confirmedAt: at })))
+  if (fresh.length) store(root, value)
+  return fresh
 }
 
 /** The person dismisses proposal n: that failure is never proposed again */

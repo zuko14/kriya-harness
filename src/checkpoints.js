@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join, parse, relative, resolve, sep } from "node:path"
 
@@ -179,7 +179,12 @@ async function takeSnapshot(root) {
     // Another Kriya process is staging this folder: work on a copy of the index
     const copy = `${index}.${process.pid}.${randomUUID()}`
     try {
-      if (statSync(index, { throwIfNoEntry: false })) copyFileSync(index, copy)
+      const kept = statSync(index, { throwIfNoEntry: false })
+      if (kept) {
+        copyFileSync(index, copy)
+        // Git trusts a file older than its index: a copy with a newer time would hide an edit made in the index's second
+        utimesSync(copy, kept.atime, kept.mtime)
+      }
       return await stage(root, copy)
     } finally {
       rmSync(copy, { force: true })
@@ -390,6 +395,22 @@ export async function treeChanges(root, from, to) {
 
 // A diff Kriya reads or applies looks the same whatever the person's git config says
 export const PLAIN_DIFF = ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-U3", "--submodule=short"]
+
+/** A file's text in a tree; undefined where the tree doesn't have it */
+export const treeFile = (root, tree, path) => git(root, ["cat-file", "blob", `${tree}:${path}`]).then((b) => b.toString(), () => undefined)
+
+/** Which of these files (relative to the root) no checkpoint holds, because git ignores them */
+export async function ignoredPaths(cwd, paths) {
+  const root = (await trackedRoot(cwd))?.root
+  if (!root) return paths
+  try {
+    const out = (await git(root, ["check-ignore", "-z", "--stdin"], { input: `${paths.join("\0")}\0` })).toString().split("\0")
+    return paths.filter((p) => out.includes(p))
+  } catch (error) {
+    // Exit 1 and no words: none of them is ignored. Anything else: unknown, so none counts as held
+    return error.said ? paths : []
+  }
+}
 
 /** One file's unified diff between two trees */
 export async function treeFileDiff(root, from, to, path, fromPath) {

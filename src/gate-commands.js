@@ -78,8 +78,8 @@ const relative = (value) => {
   return v
 }
 
-/** Confirms one gate's command (and its options) for this project. */
-export function useGateCommand(cwd, gate, command, options = {}, now = () => new Date()) {
+/** One gate's command and options as they would be saved, checked; nothing is saved */
+export function checkGateCommand(gate, command, options = {}, now = () => new Date()) {
   const spec = COMMAND_GATES[gate]
   if (!spec) throw new GateCommandError(`The gates that run a command are: ${Object.keys(COMMAND_GATES).join(", ")}.`)
   const text = typeof command === "string" ? command.trim() : ""
@@ -136,6 +136,12 @@ export function useGateCommand(cwd, gate, command, options = {}, now = () => new
     entry.frameBudgetMs = ms
   }
   number("frameP95Ms", (n) => n > 0, "a number above 0")
+  return entry
+}
+
+/** Confirms one gate's command (and its options) for this project. */
+export function useGateCommand(cwd, gate, command, options = {}, now = () => new Date()) {
+  const entry = checkGateCommand(gate, command, options, now)
   const root = projectRoot(cwd)
   const projects = read()
   projects[root] = { ...(projects[root] ?? {}), [gate]: entry }

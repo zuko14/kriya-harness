@@ -62,6 +62,17 @@ window.__ModuleLoader__.load({
 .kh-pg-btn { min-width: 44px; min-height: 44px; margin: -12px -10px -12px 0; border: 0; border-radius: 10px; background: transparent; color: inherit; cursor: pointer; display: grid; place-items: center; }
 .kh-pg-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .kh-pg-btn:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: -2px; }
+.kh-pg-exp { margin-top: 8px; padding: 10px 0; border-top: 1px dashed var(--dsw-alias-border-l2); display: grid; gap: 8px; min-width: 0; }
+.kh-pg-exp > .kh-pg-usebtn { justify-self: start; }
+.kh-pg-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 8px; }
+.kh-pg-pair > div { min-width: 0; }
+.kh-pg-old { margin: 2px 0 0; padding: 8px; border-radius: 8px; background: var(--dsw-alias-interactive-bg-hover); font: 12px/1.5 var(--dsw-font-code, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
+.kh-pg-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.kh-pg-cmd { display: block; overflow-wrap: anywhere; white-space: pre-wrap; user-select: all; }
+.kh-pg-sent > summary { min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; overflow-wrap: anywhere; }
+.kh-pg-sent > summary:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: -2px; border-radius: 8px; }
+.kh-pg-sent ul { list-style: none; margin: 0 0 8px; padding: 0; max-height: 320px; overflow: auto; }
+.kh-pg-sent li { padding: 4px 0; overflow-wrap: anywhere; }
 .kh-pg-note { padding: 14px; color: var(--dsw-alias-label-tertiary); line-height: 1.5; }
 .kh-pg-error { padding: 10px 14px; color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 `
@@ -115,7 +126,7 @@ window.__ModuleLoader__.load({
 
     function Verdict({ v }) {
       const cls = v.stale ? "stale" : v.status.replace(" ", "-")
-      return h("span", { className: `kh-pg-verdict ${cls}` }, v.stale ? "Changed since the last pass" : VERDICT[v.status] ?? v.status)
+      return h("span", { className: `kh-pg-verdict ${cls}` }, v.stale ? "Changed since the last pass" : v.status === "verified" && v.starter ? `Starter check: ${v.starter} behaviour${v.starter === 1 ? "" : "s"}` : v.status === "verified" && v.approved ? `Verified with ${v.approved} expectation${v.approved === 1 ? "" : "s"} you approved` : VERDICT[v.status] ?? v.status)
     }
 
     function Steps({ plan }) {
@@ -154,6 +165,160 @@ window.__ModuleLoader__.load({
       })
     }
 
+    // The exact names a request asks for, compared with the files by code (src/named.js). It never changes the verdict
+    const NAMED = { waiting: ["", "", "not compared yet"], found: ["pass", "✓", "found"], missing: ["fail", "!", "differs"], struck: ["skipped", "–", "struck"] }
+    function Named({ items, copies, busy, strike }) {
+      const row = (key, [cls, mark, state], text, why, button) =>
+        h("div", { key, className: "kh-pg-step" }, h("span", { className: `kh-pg-ico ${cls}`, "aria-hidden": true }, mark), h("div", { style: { minWidth: 0, overflowWrap: "anywhere" } }, text, h("div", { className: "kh-pg-sub" }, why ?? state)), button)
+      return h(
+        React.Fragment,
+        null,
+        ...items.map((i) =>
+          row(
+            `${i.kind} ${i.text}`,
+            i.kind === "untouched" && i.state === "found" ? ["pass", "✓", "left as it is"] : NAMED[i.state] ?? NAMED.waiting,
+            h("div", null, i.kind === "untouched" && "Leave as it is: ", h("span", { className: "kh-pg-mono" }, i.text), i.from === "plan" && h("span", { className: "kh-pg-dim" }, " · from the plan")),
+            i.why,
+            i.state === "struck" ? null : h("button", { type: "button", className: "kh-pg-usebtn", disabled: busy, onClick: () => strike(i.text), "aria-label": `Strike ${i.text}`, title: "Only an example: don't look for it" }, "Strike")
+          )
+        ),
+        ...copies.map((why) => row(why, NAMED.missing, h("div", null, "Written twice"), why))
+      )
+    }
+
+    // Tests the check passes only with: old beside new, and the person's Approve for exactly that change. What was
+    // deleted, skipped or weakened stands apart, with no button (src/expectations.js)
+    function Expectation({ e, busy, approve }) {
+      const lines = (list, label) => h("pre", { className: "kh-pg-old", tabIndex: 0, "aria-label": `${label}, ${e.path}` }, list.join("\n") || " ")
+      return h(
+        "div",
+        { className: "kh-pg-exp" },
+        h("div", { style: { overflowWrap: "anywhere" } }, h("span", { className: "kh-pg-mono" }, e.path), h("div", { className: "kh-pg-sub" }, e.kind === "apart" ? e.why : e.approved ? "Approved by you" : e.kind === "new" ? "A new file: approve it only if a changed test uses it" : `${e.n} expectation${e.n === 1 ? "" : "s"}`)),
+        ...(e.places ?? []).map((p) =>
+          h(
+            "div",
+            { key: `${p.at} ${p.old.length}` },
+            h("div", { className: "kh-pg-sub" }, `Line ${p.at}${p.test ? `, in ${p.test}` : ""}`),
+            h("div", { className: "kh-pg-pair" }, h("div", null, h("div", { className: "kh-pg-sub" }, "Before"), lines(p.old, "Before")), h("div", null, h("div", { className: "kh-pg-sub" }, "Now"), lines(p.now, "Now")))
+          )
+        ),
+        e.long ? h("div", { className: "kh-pg-sub" }, "Too long to read here: run kriya verify expectations in a terminal.") : null,
+        e.hash && !e.approved ? h("button", { type: "button", className: "kh-pg-usebtn", disabled: busy, onClick: () => approve(e.hash), "aria-label": `Approve exactly this change to ${e.path}` }, "Approve exactly this") : null
+      )
+    }
+    function Expectations({ list, busy, approve }) {
+      const apart = list.filter((e) => e.kind === "apart")
+      const open = list.filter((e) => e.kind !== "apart")
+      const all = (some) => some.map((e) => h(Expectation, { key: e.path, e, busy, approve }))
+      return h(
+        React.Fragment,
+        null,
+        open.length > 0 && h("div", { className: "kh-pg-check" }, open.every((e) => e.approved) ? apart.length > 0 ? "Approved. The files below still count as they were committed." : "Approved. Tell the agent to check again." : "The check passes only with these changed. Is this what you asked for? One more changed character needs your approval again."),
+        ...all(open),
+        apart.length > 0 && h("div", { className: "kh-pg-check" }, "Can't be approved here. Have the agent put these back, or commit them yourself if you want them:"),
+        ...all(apart)
+      )
+    }
+
+    // The person's own steps (src/steps.js): Kriya looks, and never runs one. "Checked" only where a look saw it
+    const WAITING = { open: ["next", "›"], verified: ["pass", "✓"], said: ["building", "○"], ran: ["pass", "✓"] }
+    function Waiting({ waiting, busy, act }) {
+      return h(
+        React.Fragment,
+        null,
+        ...waiting.steps.map((s, i) => {
+          const [cls, mark] = WAITING[s.state] ?? WAITING.open
+          const open = s.state === "open"
+          return h(
+            "div",
+            { key: s.id, className: "kh-pg-step", style: { gridTemplateColumns: "20px 1fr" } },
+            h("span", { className: `kh-pg-ico ${cls}`, "aria-hidden": true }, mark),
+            h(
+              "div",
+              { style: { minWidth: 0, overflowWrap: "anywhere" } },
+              h("code", { className: "kh-pg-mono kh-pg-cmd" }, s.command),
+              h("div", { className: "kh-pg-sub" }, `Step ${i + 1}: ${s.label}. It ${s.why}.`),
+              open && h("div", { className: "kh-pg-sub" }, `Before: ${s.before}`),
+              open && h("div", { className: "kh-pg-sub" }, `After: ${s.after}`),
+              open && s.note && h("div", { className: "kh-pg-sub", role: "status" }, `Last look: ${s.note}`),
+              open &&
+                h(
+                  "div",
+                  { className: "kh-pg-acts" },
+                  h("button", { type: "button", className: "kh-pg-usebtn", disabled: busy, onClick: () => act({ done: s.id }), "aria-label": `I did step ${i + 1}` }, "I did it"),
+                  h("button", { type: "button", className: "kh-pg-usebtn", disabled: busy, onClick: () => act({ drop: s.id }), "aria-label": `Step ${i + 1} isn't needed` }, "Not needed")
+                )
+            )
+          )
+        }),
+        waiting.steps.some((s) => s.state === "open") && h("div", { className: "kh-pg-acts" }, h("button", { type: "button", className: "kh-pg-usebtn", disabled: busy, onClick: () => act({ look: true }), title: "Read-only: Kriya never runs a step" }, "Look again"))
+      )
+    }
+
+    // Is production still working (src/recheck.js)? A check nobody ran is never shown as a pass
+    const STILL = { pass: ["pass", "✓"], fail: ["fail", "!"], waiting: ["skipped", "○"] }
+    const Still = ({ still }) =>
+      still.slots.map((s) => {
+        const [cls, mark] = STILL[s.state] ?? ["fail", "?"]
+        return h("div", { key: s.slot, className: "kh-pg-step", style: { gridTemplateColumns: "20px 1fr" } }, h("span", { className: `kh-pg-ico ${cls}`, "aria-hidden": true }, mark), h("div", { style: { minWidth: 0, overflowWrap: "anywhere" } }, `${s.slot[0].toUpperCase()}${s.slot.slice(1)} later: ${s.text}`))
+      })
+
+    // The project journal (src/journal.js): what this session decided, offered to the person, and what they kept
+    function Entry({ e, mark, children }) {
+      const [cls, sign] = mark
+      const about = e.files.map((f) => `${f.path}${f.symbols.length ? ` (${f.symbols.join(", ")})` : ""}`).join(", ")
+      return h(
+        "div",
+        { className: "kh-pg-step", style: { gridTemplateColumns: "20px 1fr" } },
+        h("span", { className: `kh-pg-ico ${cls}`, "aria-hidden": true }, sign),
+        h(
+          "div",
+          { style: { minWidth: 0, overflowWrap: "anywhere" } },
+          h("div", null, e.stale && h("span", { className: "kh-pg-tag" }, "Stale"), e.stale ? " " : null, e.what),
+          h("div", { className: "kh-pg-sub" }, `Why: ${e.why}`),
+          ...e.rejected.map((r, i) => h("div", { key: i, className: "kh-pg-sub" }, `Rejected: ${r}`)),
+          h("div", { className: "kh-pg-sub kh-pg-mono" }, about),
+          e.gone?.length > 0 && h("div", { className: "kh-pg-sub" }, `Gone since: ${e.gone.join(", ")}`),
+          e.untrusted && h("div", { className: "kh-pg-sub" }, "This session read text from outside (web pages, connectors): read this one with care."),
+          h("div", { className: "kh-pg-acts" }, children)
+        )
+      )
+    }
+    function Journal({ journal, busy, act }) {
+      const button = (label, what, e) => h("button", { type: "button", className: "kh-pg-usebtn", disabled: busy, onClick: () => act(what), "aria-label": `${label}: ${e.what}` }, label)
+      return h(
+        React.Fragment,
+        null,
+        journal.error && h("div", { className: "kh-pg-check kh-pg-refused", role: "alert" }, journal.error),
+        journal.offered.length > 0 && h("div", { className: "kh-pg-check" }, "Decided in this session. Keep one, and later sessions that work on these files are told. Nothing is kept until you say so."),
+        ...journal.offered.map((e) => h(Entry, { key: e.id, e, mark: ["next", "›"] }, button("Keep", { keep: e.id }, e), button("Drop", { decline: e.id }, e))),
+        journal.kept.length > 0 &&
+          h(
+            "details",
+            { className: "kh-pg-sent", open: journal.kept.some((e) => e.stale) || undefined },
+            h("summary", null, h("span", null, "Kept for this project"), h("span", { className: "kh-pg-tag" }, `${journal.kept.length}${journal.kept.some((e) => e.stale) ? `, ${journal.kept.filter((e) => e.stale).length} stale` : ""}`)),
+            ...journal.kept.map((e) => h(Entry, { key: e.id, e, mark: e.stale ? ["building", "○"] : ["pass", "✓"] }, button("Forget", { forget: e.id }, e)))
+          )
+      )
+    }
+
+    // Which project files went to which model or connector (src/egress.js): names and hashes, never their text
+    function Sent({ sent }) {
+      return h(
+        React.Fragment,
+        null,
+        ...sent.places.map((p) =>
+          h(
+            "details",
+            { key: p.to, className: "kh-pg-sent" },
+            h("summary", null, h("span", null, p.to), h("span", { className: "kh-pg-tag" }, `${p.count} file${p.count === 1 ? "" : "s"}`)),
+            h("ul", null, ...p.files.map((f) => h("li", { key: `${f.path} ${f.sha256}` }, h("span", { className: "kh-pg-mono" }, f.path), h("div", { className: "kh-pg-sub" }, `sha256 ${f.sha256.slice(0, 12)} · ${time(f.at)}${f.how === "named" ? " · named by a tool call" : ""}`))), p.count > p.files.length && h("li", { className: "kh-pg-sub" }, `and ${p.count - p.files.length} more: run kriya sent in a terminal`))
+          )
+        ),
+        h("div", { className: "kh-pg-sub" }, sent.note)
+      )
+    }
+
     const time = (iso) => {
       const d = new Date(iso)
       return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
@@ -179,6 +344,7 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState(null)
       const [busy, setBusy] = useState(false)
       const [refused, setRefused] = useState("") // why the last pick didn't take; polling never clears it
+      const [unapproved, setUnapproved] = useState("") // the same for an approval
 
       const load = useCallback(async () => {
         if (!sessionId) return
@@ -205,6 +371,64 @@ window.__ModuleLoader__.load({
             await load()
           } catch (e) {
             setRefused(e.message)
+          } finally {
+            setBusy(false)
+          }
+        },
+        [sessionId, load]
+      )
+
+      // An item Kriya read from the request that was only an example: never looked for again
+      const strike = useCallback(
+        async (text) => {
+          setBusy(true)
+          setRefused("")
+          try {
+            const response = await fetch(CHECK_API, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ session: sessionId, strike: text }) })
+            const body = await response.json().catch(() => ({}))
+            if (!response.ok) throw new Error(body.error || `Kriya answered ${response.status}.`)
+            await load()
+          } catch (e) {
+            setError(e.message)
+          } finally {
+            setBusy(false)
+          }
+        },
+        [sessionId, load]
+      )
+
+      // The person accepts one changed test, by the hash of what this page shows
+      const approve = useCallback(
+        async (hash) => {
+          setBusy(true)
+          setUnapproved("")
+          try {
+            const response = await fetch(CHECK_API, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ session: sessionId, approve: hash }) })
+            const body = await response.json().catch(() => ({}))
+            await load()
+            if (!response.ok) throw new Error(body.error || `Kriya answered ${response.status}.`)
+          } catch (e) {
+            setUnapproved(e.message)
+          } finally {
+            setBusy(false)
+          }
+        },
+        [sessionId, load]
+      )
+
+      // The person's own steps: look again, I did it, not needed
+      const [notDone, setNotDone] = useState("")
+      const act = useCallback(
+        async (what) => {
+          setBusy(true)
+          setNotDone("")
+          try {
+            const response = await fetch(CHECK_API, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ session: sessionId, ...what }) })
+            const body = await response.json().catch(() => ({}))
+            await load()
+            if (!response.ok) throw new Error(body.error || `Kriya answered ${response.status}.`)
+          } catch (e) {
+            setNotDone(e.message)
           } finally {
             setBusy(false)
           }
@@ -260,15 +484,43 @@ window.__ModuleLoader__.load({
           refused && h("div", { className: "kh-pg-check kh-pg-refused", role: "alert" }, `Couldn't use that check: ${refused}`),
           data.verdict.touched && h("div", { className: "kh-pg-check" }, `The passing work changed test or check files: ${data.verdict.touched.join(", ")}.`)
         ),
+        data.stillWorking &&
+          h("section", { className: "kh-pg-sec", "aria-label": "Still working?" }, h("h3", { className: "kh-pg-h" }, "Still working?"), h("div", { className: "kh-pg-sub" }, `${data.stillWorking.host}, commit ${data.stillWorking.commit.slice(0, 7)}`), h(Still, { still: data.stillWorking })),
+        data.waiting &&
+          h(
+            "section",
+            { className: "kh-pg-sec", "aria-label": "Your steps" },
+            h("h3", { className: "kh-pg-h" }, `${data.waiting.text[0].toUpperCase()}${data.waiting.text.slice(1)}`),
+            h(Waiting, { waiting: data.waiting, busy, act }),
+            notDone && h("div", { className: "kh-pg-check kh-pg-refused", role: "alert" }, notDone)
+          ),
+        data.journal &&
+          h(
+            "section",
+            { className: "kh-pg-sec", "aria-label": "Project journal" },
+            h("h3", { className: "kh-pg-h" }, "Project journal"),
+            h(Journal, { journal: data.journal, busy, act }),
+            !data.waiting && notDone && h("div", { className: "kh-pg-check kh-pg-refused", role: "alert" }, notDone)
+          ),
+        data.expectations?.length > 0 &&
+          h("section", { className: "kh-pg-sec", "aria-label": "Changed expectations" }, h("h3", { className: "kh-pg-h" }, "Changed expectations"), h(Expectations, { list: data.expectations, busy, approve }), unapproved && h("div", { className: "kh-pg-check kh-pg-refused", role: "alert" }, `Not approved: ${unapproved}`)),
         data.plan
           ? h("section", { className: "kh-pg-sec", "aria-label": "Plan" }, h("h3", { className: "kh-pg-h" }, `Plan · ${data.plan.steps.length} step${data.plan.steps.length === 1 ? "" : "s"}${data.earlierPlans ? ` · plan ${data.earlierPlans + 1}` : ""}`), h(Steps, { plan: data.plan }))
           : h("section", { className: "kh-pg-sec" }, h("h3", { className: "kh-pg-h" }, "Plan"), h("div", { className: "kh-pg-dim" }, "No plan: the agent plans with kriya_plan when a task has several parts.")),
+        (data.named?.length > 0 || data.copies?.length > 0) &&
+          h(
+            "section",
+            { className: "kh-pg-sec", "aria-label": "Named in your request" },
+            h("h3", { className: "kh-pg-h" }, "Named in your request"),
+            h(Named, { items: data.named ?? [], copies: data.copies ?? [], busy, strike })
+          ),
         h(
           "section",
           { className: "kh-pg-sec", "aria-label": "Check runs" },
           h("h3", { className: "kh-pg-h" }, `Check runs${data.runs.length ? ` · ${data.runs.length}` : ""}`),
           data.runs.length ? h(Runs, { runs: data.runs }) : h("div", { className: "kh-pg-dim" }, "None yet. Only these runs decide whether the work passes.")
         ),
+        data.sent && h("section", { className: "kh-pg-sec", "aria-label": "What left this computer" }, h("h3", { className: "kh-pg-h" }, "What left this computer"), h(Sent, { sent: data.sent })),
         tracks() && h(tracks().Proof, { sessionId })
       )
     }

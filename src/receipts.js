@@ -7,8 +7,8 @@ import { stepLabel } from "./loop.js"
 import { canonical } from "./mcp.js"
 import { CLIENT_VERSION, kriyaHome, writeAtomic } from "./paths.js"
 import { redact } from "../plugins/repo/repo.js"
-import { readState } from "./release.js"
-import { progressFiles, readProgress, verdict } from "./verify.js"
+import { personSteps, stateText, waitingText } from "./release.js"
+import { progressFiles, readProgress, verdict, verdictText } from "./verify.js"
 
 // Harness 2.0 W19, proof receipts (Kriya-Tavi docs/kriya-harness/upgrade_2.0/
 // DIFFERENTIATORS.md D1, WD-24). What Kriya Harness checked by code on this
@@ -67,7 +67,7 @@ export function receiptFrom(progress, meta) {
     ...(meta.commit && { commit: meta.commit }),
     ...(runs.at(-1)?.tree && { tree: runs.at(-1).tree }),
     client: meta.client,
-    verdict: v.status,
+    verdict: verdictText(v),
     ...(Object.keys(cartridges).length && { cartridges }),
     steps,
     runs: runs.length,
@@ -118,11 +118,11 @@ export function makeReceipt(root, sessionId) {
   const commit = headOf(root)
   const receipt = receiptFrom(progress, { project: projectKey(root), session: sessionId, ...(/^[0-9a-f]{40}$/.test(commit ?? "") && { commit }), client: CLIENT_VERSION })
   // WD-22: what Kriya refused to run is written down for the person (readable part only: the verified fields stay the ledger's)
-  const left = readState(root).forPerson ?? []
+  const left = personSteps(root)
   const markdown = [
     receiptMarkdown(receipt),
     ...(left.length
-      ? ["", "### For you to run (Kriya never runs these)", "", ...left.map((p) => `- \`${redact(p.command).replace(/`/g, "'").replace(/(https?:\/\/[^\s?#]+)[?#]\S*/g, "$1")}\`: it ${p.why}`)]
+      ? ["", "### For you to run (Kriya never runs these)", "", ...left.map((p) => `- \`${redact(p.command).replace(/`/g, "'").replace(/(https?:\/\/[^\s?#]+)[?#]\S*/g, "$1")}\`: it ${p.why} (${stateText(p)}${p.state === "open" ? `; before: ${p.before} After: ${p.after}` : ""})`), "", `**${waitingText(left)}**`]
       : []),
   ].join("\n")
   const files = receiptFiles(receipt.project, sessionId)

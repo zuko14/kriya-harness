@@ -1,5 +1,6 @@
 import { projectsOf } from "../mission/index.js"
 import { confirmAll, confirmMemory, editMemory, forgetMemory, listMemory, memorySection, MemoryError, promptNotes } from "../../src/memory-local.js"
+import { mergedOn } from "../../src/modes.js"
 import { labelRecall, RECALL_GUIDANCE, RECALL_TOOLS } from "../../src/recall.js"
 import { confirmRule, dismissRule, listRules, proposeFromProgress, reviewRules, RulesError } from "../../src/rules.js"
 import { record } from "../../src/runrecord.js"
@@ -69,7 +70,7 @@ export function memoryRoute({ projects = () => [], eligible = new Map(), env = p
       const id = url.searchParams.get("project") ?? list[0]?.id
       const dir = list.find((p) => p.id === id)?.directory
       return reply({
-        switches: { localMemory: on(env, "KRIYA_LOCAL_MEMORY"), standalone: on(env, "KRIYA_STANDALONE"), recall: on(env, "KRIYA_RECALL"), rules2: on(env, "KRIYA_RULES2"), skillDrafts: on(env, "KRIYA_SKILL_DRAFTS") },
+        switches: { localMemory: on(env, "KRIYA_LOCAL_MEMORY"), standalone: on(env, "KRIYA_STANDALONE"), recall: on(env, "KRIYA_RECALL"), rules2: on(env, "KRIYA_RULES2"), skillDrafts: mergedOn("KRIYA_SKILL_DRAFTS", env) },
         projects: list.map(({ directory, ...p }) => p),
         project: dir ? id : null,
         notes: dir ? listMemory(dir).map(({ session, ...n }) => n) : [],
@@ -108,7 +109,7 @@ export function apply(ctx, env = process.env) {
       record(cwd, id, has ? "engine" : "skip", { engine: "recall", ...(!has && { reason: "DSH's session-search tools aren't in this profile" }) })
     }
     if (on(env, "KRIYA_RULES2")) record(cwd, id, "engine", { engine: "rules2" })
-    if (on(env, "KRIYA_SKILL_DRAFTS")) record(cwd, id, "engine", { engine: "skill-drafts" })
+    if (mergedOn("KRIYA_SKILL_DRAFTS", env)) record(cwd, id, "engine", { engine: "skill-drafts" })
   })
   // The Memory section: confirmed notes only, read once per session so the prefix stays cached
   if (localMemory && standalone) {
@@ -136,7 +137,7 @@ export function apply(ctx, env = process.env) {
   }
   // Learning at a lead's turn end, from its ledger (code only; proposals wait for the person)
   const eligible = new Map()
-  const learning = on(env, "KRIYA_RULES2") || on(env, "KRIYA_SKILL_DRAFTS")
+  const learning = on(env, "KRIYA_RULES2") || mergedOn("KRIYA_SKILL_DRAFTS", env)
   if (learning)
     ctx.on("agent/status", (event) => {
       const agent = event?.agent
@@ -147,7 +148,7 @@ export function apply(ctx, env = process.env) {
         const progress = readProgress(root, String(agent.id))
         if (!progress.runs.length) return
         if (on(env, "KRIYA_RULES2")) for (const made of proposeFromProgress(root, progress)) rec && record(cwd, agent.session.id, "learn", { kind: "rule-proposed", chars: made.text.length })
-        if (on(env, "KRIYA_SKILL_DRAFTS") && verdict(progress).status === "verified") {
+        if (mergedOn("KRIYA_SKILL_DRAFTS", env) && verdict(progress).status === "verified") {
           const mode = workOf(agent) ?? null
           if ((progress.plan?.steps.length ?? 0) >= 3) {
             eligible.set(String(agent.id), { session: String(agent.id), root, mode, goal: String(progress.plan.goal).slice(0, 160), steps: progress.plan.steps.length, at: Date.now() })

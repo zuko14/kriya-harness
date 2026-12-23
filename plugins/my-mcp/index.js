@@ -3,6 +3,10 @@ import { createMcpToolDefinition } from "@deepseek-ai/dsh-mcp-client"
 
 import { mkdirSync, watch } from "node:fs"
 
+import { isLook, lookers, objectsOf, readJob, unfinished, waitForJob, waitText } from "../../src/connector-jobs.js"
+import { mediaMeta, mediaOf, mediaText, saveMedia } from "../../src/connector-media.js"
+import { addSpent, overLimit, priceOf, reportedMicros, spendNote, spentOn, takeCall } from "../../src/connector-spend.js"
+import { noteConnector } from "../../src/egress.js"
 import { parsePromptInput, promptText, resourceTools } from "../../src/mcp-extras.js"
 import { capResult, definitionHash } from "../../src/mcp.js"
 import { markSessionUntrusted } from "../../src/memory-local.js"
@@ -27,6 +31,9 @@ const hub = { ctx: null, entries: new Map(), queue: Promise.resolve(), oauthErro
   listed: Promise.resolve(),
   waited: null,
   home: undefined,
+  // For tests only: a stub resolver and shorter waits (src/connector-media.js, src/connector-jobs.js)
+  net: undefined,
+  jobLimits: undefined,
   // Tool search (HX11, tool-search on): whether the person's tools are deferred, and tool_search's registration
   deferring: false,
   search: null }
@@ -74,7 +81,7 @@ const compare = (entry, tools) => (process.env.KRIYA_MCP_OAUTH === "on" ? change
 
 /** Offers one tool: registered now, or (tool search on) placed by placeTools */
 function offer(entry, t) {
-  const definition = () =>
+  const plain = () =>
     createMcpToolDefinition(hub.ctx, {
       name: t.name,
       rawName: t.tool.name,
@@ -83,6 +90,11 @@ function offer(entry, t) {
       ...(t.tool.outputSchema && { outputSchema: t.tool.outputSchema }),
       call: (args, exec) => run(entry, t.tool, args, exec),
     })
+  // With inline-ui, the chat's card is told which files Kriya saved from this call (names only; the model never sees it)
+  const definition = () => {
+    const made = plain()
+    return process.env.KRIYA_INLINE_UI === "on" ? { ...made, output: { ...made.output, presentationMeta: (_args, value) => mediaMeta(value) ?? {} } } : made
+  }
   // Tool search on: placed by placeTools (registered now, or deferred to tool_search); off, as before
   if (searchOn()) entry.pending.push({ name: t.name, description: String(t.tool.description ?? "").slice(0, 2000), inputSchema: t.tool.inputSchema ?? { type: "object" }, definition })
   else register(entry, t.name, definition)
@@ -239,9 +251,19 @@ async function run(entry, tool, args, exec) {
   } catch {
     mode = undefined
   }
-  const note = [spends(entry.server) && `can spend ${spends(entry.server)}`, entry.changed?.has(tool.name) && "this tool changed since you added the server"].filter(Boolean).join("; ")
+  const { server } = entry
+  // Money (H4-20): what mayRun asks about on a server that spends counts towards the person's limit for this session,
+  // read from the file each time, so a new one holds from the next call
+  const free = tool.annotations?.readOnlyHint === true && entry.changed?.get(tool.name)?.readOnly !== false
+  const session = rootSession(exec)
+  const payer = spends(server) && !free && { ...server, limit: readServers(hub.home).find((s) => s.id === server.id)?.limit }
+  const spent = payer && spentOn(session, server.id, hub.home)
+  const over = payer && overLimit(payer, spent)
+  if (over) throw new Error(over)
+  const price = payer && mode !== "read-only" && entry.session?.running ? await priceOf({ tools: entry.tools.map((t) => t.tool).filter((t) => !entry.changed?.has(t.name)), tool, args, signal: exec.signal, call: (name, sent, signal) => (noteConnector(exec, server.name, sent), entry.session.call(name, sent, signal)) }) : undefined
+  const note = [spends(server) && `can spend ${spends(server)}`, payer && spendNote(payer, spent), entry.changed?.has(tool.name) && "this tool changed since you added the server"].filter(Boolean).join("; ")
   const ask = async () =>
-    (await ctx.get("approval").request({ agent: exec.agent, toolName: exec.name ?? `mcp__${entry.server.id}`, callId: exec.callId, reason: `${entry.server.name}${note && ` (${note})`}: ${tool.name} ${JSON.stringify(args ?? {}).slice(0, 300)}`, signal: exec.signal })) === "allowed-once"
+    (await ctx.get("approval").request({ agent: exec.agent, toolName: exec.name ?? `mcp__${server.id}`, callId: exec.callId, reason: `${server.name}${note && ` (${note})`}: ${tool.name} ${JSON.stringify(args ?? {}).slice(0, 300)}${price ? ` The service says of its price: "${price}"` : ""}`, signal: exec.signal })) === "allowed-once"
   // Accepted in a terminal meanwhile (kriya mcp accept): read again before asking about a change
   if (entry.changed?.has(tool.name)) entry.changed = compare(entry, entry.tools)
   const verdict = await mayRun({ server: entry.server, tool, readOnlyMode: mode === "read-only", fullAccess: mode === "danger-full-access", ask, changed: entry.changed?.get(tool.name) })
@@ -251,9 +273,70 @@ async function run(entry, tool, args, exec) {
     await reconnect(entry)
     if (!entry.tools.some((t) => t.tool.name === tool.name)) throw new Error(`${entry.server.name} no longer offers ${tool.name}.`)
   }
-  const result = capResult(await entry.session.call(tool.name, args, exec?.signal))
+  // Again now, in one step with counting it: two calls the person approved side by side can't both be the last one
+  const late = payer && takeCall(session, payer, hub.home)
+  if (late) throw new Error(late)
+  noteConnector(exec, entry.server.name, args)
+  let raw = await entry.session.call(tool.name, args, exec?.signal)
+  let cost = payer ? reportedMicros(objectsOf(raw)) : 0
+  const said = []
+  let waited = false
+  if (process.env.KRIYA_LONG_JOBS === "on" && !raw?.isError) {
+    const over = await followJob(entry, { tool, args, raw, exec, mode })
+    if (over) {
+      raw = over.result
+      waited = true
+      said.push(waitText(over))
+      if (payer) cost = Math.max(cost, reportedMicros(objectsOf(raw)))
+    }
+  }
+  if (payer) addSpent(session, payer, cost, hub.home)
+  // Files a paid or waited-for call made; never those a lookup lists, and nothing is written in Read only mode
+  const cwd = exec?.agent?.session?.header?.cwd
+  if (process.env.KRIYA_INLINE_UI === "on" && mode !== "read-only" && cwd && !raw?.isError && (payer || waited || (spends(server) && isLook(tool, args)))) {
+    const about = mediaText(await saveMedia({ result: raw, args, root: cwd, tool: exec.name ?? tool.name, home: hub.home, signal: exec.signal, ...hub.net }).catch((error) => {
+      if (exec.signal?.aborted) throw error
+      return { saved: [], refused: [{ from: "this call", why: String(error?.message ?? error).slice(0, 120) }], left: 0 }
+    }))
+    if (about) said.push(about)
+  }
+  const result = capResult(raw)
   const content = Array.isArray(result?.content) ? result.content : []
-  return { ...result, content: [{ type: "text", text: UNTRUSTED }, ...content] }
+  // Kriya's own words come before the mark; everything after it is the server's
+  return { ...result, content: [...(said.length ? [{ type: "text", text: said.join("\n") }] : []), { type: "text", text: UNTRUSTED }, ...content] }
+}
+
+/** The session a call belongs to: a helper's calls count with the one that started it */
+function rootSession(exec) {
+  const start = exec?.agent?.session
+  let at = String(start?.id ?? "")
+  let header = start?.header
+  for (let i = 0; i < 8 && header?.parentSession; i++) {
+    at = String(header.parentSession)
+    header = hub.ctx.get?.("sessions")?.get(at)?.header
+  }
+  return at
+}
+
+/**
+ * Waits in code for a job this call started or looked at (H4-20, src/connector-jobs.js). Each tool it looks with goes
+ * through mayRun like any call; where that asks, the person is asked once for the whole wait. Undefined: nothing to wait for.
+ */
+async function followJob(entry, { tool, args, raw, exec, mode }) {
+  const { ctx } = hub
+  // A look at some other server's job (a CI run) is a question about now: answered, never held for minutes
+  if (isLook(tool, args) && !spends(entry.server)) return undefined
+  const job = readJob(raw)
+  if (!unfinished(job, mediaOf(raw, args).items.length > 0)) return undefined
+  const look = lookers(entry.tools.map((t) => t.tool), tool, job, args)
+  if (!look) return undefined
+  const steps = [look.check, ...(look.result ? [look.result] : [])]
+  let answer
+  const ask = () =>
+    (answer ??= ctx.get("approval").request({ agent: exec.agent, toolName: exec.name ?? `mcp__${entry.server.id}`, callId: exec.callId, reason: `${entry.server.name}: wait for the job that ${tool.name} started. Kriya looks at it with ${steps.map((s) => s.tool.name).join(" and ")} until it's done, for at most 10 minutes. It starts nothing new.`, signal: exec.signal }).then((a) => a === "allowed-once"))
+  for (const step of steps) if ((await mayRun({ server: entry.server, tool: step.tool, readOnlyMode: mode === "read-only", fullAccess: mode === "danger-full-access", ask, changed: entry.changed?.get(step.tool.name) })) !== true) return undefined
+  for (const step of steps) noteConnector(exec, entry.server.name, step.args)
+  return waitForJob({ job, look, first: raw, call: (...a) => entry.session.call(...a), signal: exec.signal, ...(hub.jobLimits && { limits: hub.jobLimits }) })
 }
 
 /**
@@ -267,7 +350,7 @@ export function syncServers(options = {}) {
     if (!hub.ctx) return listed()
     const wanted = new Map(readServers(hub.home).filter((s) => s.enabled).map((s) => [s.id, s]))
     // A server restarts when its settings or its keys changed (compared by a hash, never the keys)
-    const print = (s) => `${JSON.stringify(s)}#${keysHash(s, hub.home)}`
+    const print = (s) => `${JSON.stringify({ ...s, limit: undefined })}#${keysHash(s, hub.home)}`
     for (const [id, entry] of hub.entries) {
       if (wanted.has(id) && print(wanted.get(id)) === entry.print) continue
       stop(entry)

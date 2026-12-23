@@ -1,5 +1,6 @@
 // The person's daily limit on their own paid models (owner, 2026-12-03: one real run spent over a
-// dollar on OpenRouter before anything was built). KRIYA_DAILY_CAP_USD, e.g. 0.50; unset, no limit.
+// dollar on OpenRouter before anything was built). KRIYA_DAILY_CAP_USD, e.g. 0.50, or the limit saved with their
+// keys in the Developer tab (R4-10), read before each request; neither, no limit.
 // Counted from the cost the provider itself reports with each answer (OpenRouter does), in integer
 // micro-USD; Kriya never prices a model itself. Local models cost nothing and are never counted.
 // Checked before each request, so the day can end at most one request past the limit.
@@ -7,18 +8,29 @@
 import { mkdirSync, readFileSync } from "node:fs"
 import { dirname } from "node:path"
 
+import { MAX_CAP_MICRO_USD, readOwn } from "./own-models.js"
 import { writeAtomic } from "./paths.js"
 
-// The most a person can set (a typo of 5000 for 0.50 shouldn't read as a limit)
-export const MAX_CAP_MICRO_USD = 1_000_000_000
-
-/** The limit in micro-USD from "0.50" / "2" (at most 6 decimals), or null when unset or unusable */
-export function capFromEnv(env = process.env) {
-  const raw = String(env.KRIYA_DAILY_CAP_USD ?? "").trim()
-  const m = /^(\d{1,4})(?:\.(\d{1,6}))?$/.exec(raw)
+/** Micro-USD from "0.50", "2" or "$2" (at most 6 decimals), or null when it is none of these */
+export function parseCap(raw) {
+  const m = /^\$?(\d{1,4})(?:\.(\d{1,6}))?$/.exec(String(raw ?? "").trim())
   if (!m) return null
   const micro = Number(m[1]) * 1_000_000 + Number((m[2] ?? "").padEnd(6, "0"))
   return micro > 0 && micro <= MAX_CAP_MICRO_USD ? micro : null
+}
+
+/** The limit from KRIYA_DAILY_CAP_USD alone, or null when unset or unusable */
+export const capFromEnv = (env = process.env) => parseCap(env.KRIYA_DAILY_CAP_USD)
+
+/**
+ * The limit that applies now and where it is from: the shell's wins over the saved one.
+ * @returns {{ microUsd: number | null, from: "shell" | "saved" | null, unusable?: true }} unusable: the shell's isn't an amount
+ */
+export function dailyCap({ env = process.env, file } = {}) {
+  const shell = capFromEnv(env)
+  if (shell !== null) return { microUsd: shell, from: "shell" }
+  const saved = readOwn(file).dailyCapMicroUsd ?? null
+  return { microUsd: saved, from: saved === null ? null : "saved", ...(String(env.KRIYA_DAILY_CAP_USD ?? "").trim() && { unusable: true }) }
 }
 
 const localDay = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
@@ -27,11 +39,14 @@ const localDay = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).
 export const usd = (micro) => `$${Math.floor(micro / 1_000_000)}.${String(Math.floor((micro % 1_000_000) / 10_000)).padStart(2, "0")}`
 
 /**
- * @param {{ file: string, capMicroUsd: number | null, now?: () => Date }} options
+ * @param {{ file: string, capMicroUsd?: number | null, cap?: () => ReturnType<typeof dailyCap>, now?: () => Date }} options
  */
-export function spendGuard({ file, capMicroUsd, now = () => new Date() }) {
+export function spendGuard({ file, capMicroUsd = null, cap = () => ({ microUsd: capMicroUsd, from: "shell" }), now = () => new Date() }) {
+  // A total that couldn't be written: spent all the same
+  let unsaved
   const read = () => {
     const day = localDay(now())
+    if (unsaved?.day === day) return { ...unsaved }
     try {
       const saved = JSON.parse(readFileSync(file, "utf8"))
       if (saved?.day === day && Number.isSafeInteger(saved.microUsd) && saved.microUsd >= 0) return { day, microUsd: saved.microUsd, unpriced: Number.isSafeInteger(saved.unpriced) ? saved.unpriced : 0 }
@@ -41,7 +56,6 @@ export function spendGuard({ file, capMicroUsd, now = () => new Date() }) {
     return { day, microUsd: 0, unpriced: 0 }
   }
   return {
-    capMicroUsd,
     today: read,
     /** One answer's usage from the relay; local models are free */
     add(u) {
@@ -52,16 +66,19 @@ export function spendGuard({ file, capMicroUsd, now = () => new Date() }) {
       try {
         mkdirSync(dirname(file), { recursive: true })
         writeAtomic(file, JSON.stringify(day))
+        unsaved = undefined
       } catch {
-        // Counting goes on in the next answer's read
+        unsaved = day
       }
     },
     /** Why the next paid request is refused, or null */
     refusal() {
-      if (capMicroUsd === null) return null
+      const { microUsd: most, from } = cap()
+      if (most === null) return null
       const { microUsd } = read()
-      if (microUsd < capMicroUsd) return null
-      return `Your daily limit for your own paid models (${usd(capMicroUsd)}, KRIYA_DAILY_CAP_USD) is used up: ${usd(microUsd)} today, as your provider reported. Switch to your local model in the picker, or raise the limit and restart kriya.`
+      if (microUsd < most) return null
+      const saved = from === "saved"
+      return `Your daily limit for your own paid models (${usd(most)}${saved ? "" : ", KRIYA_DAILY_CAP_USD"}) is used up: ${usd(microUsd)} today, as your provider reported. Switch to your local model in the picker, or raise the limit ${saved ? "in the Developer tab under Models & API keys" : "and restart kriya"}.`
     },
   }
 }

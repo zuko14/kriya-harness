@@ -7,6 +7,7 @@ import { DETECTORS, findSecrets } from "./gates/detectors.js"
 import { judgeA11y, judgeUi, uiReports } from "./gates/ui.js"
 import { kriyaHome } from "./paths.js"
 import { projectRoot } from "./skill-switches.js"
+import { looked, prepared, SAID, stateText, stepOf, waitingText, withStep } from "./steps.js"
 
 // Harness 2.0 W17, production delivery (Kriya-Tavi docs/kriya-harness/
 // upgrade_2.0/DELIVERY_AND_STABILITY.md §1–4; WD-21, WD-22).
@@ -23,9 +24,10 @@ import { projectRoot } from "./skill-switches.js"
 export class ReleaseError extends Error {}
 
 const sha = (text) => createHash("sha256").update(text).digest("hex")
-const projectKey = (root) => sha(root).slice(0, 16)
+export const projectKey = (root) => sha(root).slice(0, 16)
 const releaseFile = () => join(kriyaHome(), "release.json")
-const stateFile = (root) => join(kriyaHome(), "releases", `${projectKey(root)}.json`)
+export const releasesDir = () => join(kriyaHome(), "releases")
+const stateFile = (key) => join(releasesDir(), `${key}.json`)
 
 function readJson(file, fallback) {
   try {
@@ -109,9 +111,9 @@ export const readRelease = (cwd) => readJson(releaseFile(), {})[projectRoot(cwd)
 /* ───────────────────────────── G-RELEASE ───────────────────────────── */
 
 const line = (id, status, detail) => ({ id, status, ...(detail && { detail: String(detail).slice(0, 1500) }) })
-const SOURCE = /\.(m?[jt]sx?|cjs|py|svelte|vue|astro)$/
+export const SOURCE = /\.(m?[jt]sx?|cjs|py|svelte|vue|astro)$/
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "out", "coverage", ".venv", "venv", "__pycache__"])
-const ENV_READ = [/process\.env\.([A-Z][A-Z0-9_]*)/g, /process\.env\[["']([A-Z][A-Z0-9_]*)["']\]/g, /import\.meta\.env\.([A-Z][A-Z0-9_]*)/g, /os\.environ\[["']([A-Z][A-Z0-9_]*)["']\]/g, /os\.environ\.get\(["']([A-Z][A-Z0-9_]*)["']/g, /os\.getenv\(["']([A-Z][A-Z0-9_]*)["']/g]
+export const ENV_READ = [/process\.env\.([A-Z][A-Z0-9_]*)/g, /process\.env\[["']([A-Z][A-Z0-9_]*)["']\]/g, /import\.meta\.env\.([A-Z][A-Z0-9_]*)/g, /os\.environ\[["']([A-Z][A-Z0-9_]*)["']\]/g, /os\.environ\.get\(["']([A-Z][A-Z0-9_]*)["']/g, /os\.getenv\(["']([A-Z][A-Z0-9_]*)["']/g]
 // Set by platforms and runtimes themselves, never by the person's deployment
 const PLATFORM_ENV = new Set(["NODE_ENV", "CI", "PORT", "HOME", "PATH", "PWD", "TZ", "LANG", "VERCEL", "VERCEL_ENV", "VERCEL_URL"])
 
@@ -169,6 +171,10 @@ export function bundleBudget(root, release) {
   return kb > release.budgetKb ? line("BUNDLE", "fail", `${kb} KB of JS and CSS, over the ${release.budgetKb} KB budget`) : line("BUNDLE", "pass", `${kb} KB of ${release.budgetKb} KB`)
 }
 
+const OPEN = /^(MIT|ISC|0BSD|BSD-2-Clause|BSD-3-Clause|Apache-2\.0|MPL-2\.0|Unlicense|CC0-1\.0|BlueOak-1\.0\.0)$/
+/** One of the usual open licences, or a choice that has one */
+export const usableLicence = (licence) => typeof licence === "string" && licence.replace(/[()]/g, "").split(/\s+OR\s+/).some((l) => OPEN.test(l.trim()))
+
 /** Lockfile present and in step with package.json; production dependencies' licences on the allow-list. */
 export function dependencies(root) {
   const pkg = readJson(join(root, "package.json"), undefined)
@@ -183,13 +189,11 @@ export function dependencies(root) {
       for (const [name, range] of Object.entries(pkg[field] ?? {}))
         if (locked[field]?.[name] !== range) problems.push(`${name} ${range} isn't in package-lock.json as declared (run the install again)`)
   }
-  const ALLOWED = /^(MIT|ISC|0BSD|BSD-2-Clause|BSD-3-Clause|Apache-2\.0|MPL-2\.0|Unlicense|CC0-1\.0|BlueOak-1\.0\.0)$/
   for (const name of Object.keys(pkg.dependencies ?? {})) {
     const dep = readJson(join(root, "node_modules", name, "package.json"), undefined)
     if (!dep) continue
     const lic = typeof dep.license === "string" ? dep.license : dep.license?.type
-    const ok = typeof lic === "string" && lic.replace(/[()]/g, "").split(/\s+OR\s+/).some((l) => ALLOWED.test(l.trim()))
-    if (!ok) problems.push(`${name}: licence ${lic ?? "not stated"} isn't on the allow-list`)
+    if (!usableLicence(lic)) problems.push(`${name}: licence ${lic ?? "not stated"} isn't on the allow-list`)
   }
   return problems.length ? line("DEPS", "fail", problems.slice(0, 12).join("\n")) : line("DEPS", "pass")
 }
@@ -238,11 +242,12 @@ const defaultRendered = (root) => async (app) => {
 
 /* ─────────────────────────── ready and smoked ─────────────────────────── */
 
-export const readState = (root) => readJson(stateFile(root), { records: [], forPerson: [] })
+export const stateOfKey = (key) => readJson(stateFile(key), { records: [], forPerson: [] })
+export const readState = (root) => stateOfKey(projectKey(root))
 function record(root, entry) {
   const state = readState(root)
   state.records = [...state.records, entry].slice(-50)
-  writeJson(stateFile(root), state)
+  writeJson(stateFile(projectKey(root)), state)
   return state
 }
 export const recordReady = (root, commit, ready, lines) => record(root, { kind: "ready", commit, ready, lines: lines.map((l) => ({ id: l.id, status: l.status })), at: new Date().toISOString() })
@@ -275,20 +280,88 @@ export const PERSONS_ONLY = [
   [/\b(vercel|netlify)\s+env\s+(add|rm|remove|set|unset|pull)\b|\bnetlify\s+env:(set|unset|import)\b/i, "changes a deployment's environment variables"],
   [/\bwrangler\s+secret\s+(put|delete|bulk)\b|\b(fly|flyctl)\s+secrets\s+(set|unset|import)\b|\bheroku\s+config:(set|unset)\b/i, "changes production secrets"],
   [/\b(vercel\s+(dns|domains)|netlify\s+(dns|domains)|wrangler\s+dns|(fly|flyctl)\s+(certs|ips)|aws\s+route53|gcloud\s+dns)\b/i, "changes DNS or domains"],
-  [/\bgh\s+pr\s+merge\b|\bglab\s+mr\s+merge\b|\bgit\s+merge\b|\bgit\s+push\b[^\n]*\s(-f|--force|--force-with-lease)\b|\bgit\s+push\b[^\n]*[\s:](main|master)(\s|$)/i, "merges or rewrites a shared branch"],
+  [/\bgh\s+pr\s+merge\b|\bglab\s+mr\s+merge\b|\bgit\s+merge(?![\w-])|\bgit\s+push\b[^\n]*\s(-f|--force|--force-with-lease)\b|\bgit\s+push\b[^\n]*[\s:](main|master)(\s|$)/i, "merges or rewrites a shared branch"],
   [/\b(vercel\s+(rm|remove)|netlify\s+sites:delete|wrangler\s+pages\s+(project|deployment)\s+delete|(fly|flyctl)\s+(apps\s+destroy|destroy))\b/i, "deletes a deployment or app"],
 ]
 
 /** Why a command is the person's alone, or undefined. */
 export const personsOnly = (command) => PERSONS_ONLY.find(([re]) => re.test(String(command ?? "")))?.[1]
 
-/** Writes the refused command down for the person (it goes into the receipt and release state). */
+/** The person's steps for this project (H4-09, src/steps.js); an entry an older version wrote becomes an open one */
+export const personSteps = (root) => (readState(root).forPerson ?? []).map((s) => (s.id ? s : { ...stepOf(s.command, s.why, root), at: s.at }))
+function keepSteps(root, change) {
+  // Read again right before the write: another session of this project may have added one meanwhile
+  const forPerson = change(personSteps(root))
+  writeJson(stateFile(projectKey(root)), { ...readState(root), forPerson })
+  return forPerson
+}
+const keepStep = (root, step) => keepSteps(root, (list) => list.map((s) => (s.id === step.id ? step : s)))
+
+/** Writes the refused command down for the person as a step (it goes into the receipt and release state). */
 export function forPerson(root, command, why) {
-  const state = readState(root)
-  const entry = { command: String(command).slice(0, 500), why, at: new Date().toISOString() }
-  state.forPerson = [...(state.forPerson ?? []), entry].slice(-20)
-  writeJson(stateFile(root), state)
-  return entry
+  const step = stepOf(command, why, root)
+  keepSteps(root, (list) => withStep(list, step))
+  return step
+}
+
+// What a check may start: never one of the person's own commands, whatever a check asks for
+const reader = (root, { run, resolve }) => ({
+  resolve,
+  run: async (file, args) => {
+    if (personsOnly([file, ...args].join(" "))) throw new ReleaseError("Kriya never runs one of your steps.")
+    return run(file, args, root)
+  },
+})
+
+/** Notes what a step's check needs from now, before the person acts */
+export async function prepareStep(root, id, tools) {
+  const step = personSteps(root).find((s) => s.id === id)
+  if (step) keepStep(root, await prepared(step, reader(root, tools)))
+}
+
+/** Runs the read-only checks of the steps that aren't checked yet. @returns the list after it */
+export async function checkSteps(root, tools) {
+  for (const step of personSteps(root)) {
+    const { step: next } = await looked(step, reader(root, tools))
+    if (next !== step) keepStep(root, next)
+  }
+  return personSteps(root)
+}
+
+const nth = (root, n) => {
+  const list = personSteps(root)
+  const step = list.find((s) => s.id === n) ?? list[Number(n) - 1]
+  if (!step) throw new ReleaseError("No such step: kriya steps lists them.")
+  return step
+}
+/** The person says a step is done. A check that sees otherwise wins; without one it's on their word. */
+export async function sayDone(root, n, tools) {
+  const { step, seen } = await looked(nth(root, n), reader(root, tools))
+  if (seen === false) throw new ReleaseError(`Not done as far as Kriya can see: ${step.note}. The step stays open.`)
+  const done = step.state === "open" ? { ...step, state: "said", doneAt: new Date().toISOString() } : step
+  keepStep(root, done)
+  return done
+}
+/** The person doesn't need a step after all */
+export function dropStep(root, n) {
+  const step = nth(root, n)
+  keepSteps(root, (list) => list.filter((s) => s.id !== step.id))
+  return step
+}
+/** A step Kriya did itself with the person's approval (the rollback deploy_production offers) */
+export const ranStep = (root, step) => keepStep(root, { ...step, state: "ran", doneAt: new Date().toISOString() })
+export { SAID, stateText, waitingText }
+
+/** What the agent is told while steps wait; nothing when none do */
+export function openStepsText(root) {
+  const list = personSteps(root)
+  const open = list.filter((s) => s.state === "open")
+  if (!open.length) return ""
+  return [
+    `The person's own steps for this project, ${waitingText(list)}. Kriya never runs these, and neither do you:`,
+    ...open.slice(0, 10).map((s) => `- \`${s.command}\`: it ${s.why}${s.note ? ` (${s.note})` : ""}`),
+    `Don't say the work is live, released or finished while one waits: say "${waitingText(list)}" and which. release_status looks again, reading only.`,
+  ].join("\n")
 }
 
 /* ───────────────────────────── G-DEPLOYED ───────────────────────────── */

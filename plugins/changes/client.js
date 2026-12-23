@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     // Harness 2.0 W18: with --runstrip, plugins/runstrip names the four tracks and adds each one's section; absent, nothing changes
     const tracks = () => globalThis.__kriyaTracks
     const KIND = "kriya-changes"
-    const API = { list: "api/kriya.changes", diff: "api/kriya.changes.diff", rewind: "api/kriya.changes.rewind", ux: "api/kriya.ux" }
+    const API = { list: "api/kriya.changes", diff: "api/kriya.changes.diff", rewind: "api/kriya.changes.rewind", look: "api/kriya.changes.look", ux: "api/kriya.ux" }
     // While the tab is on screen; a hidden tab doesn't poll
     const REFRESH_MS = 4000
 
@@ -105,6 +105,15 @@ window.__ModuleLoader__.load({
 .kh-ch-tl .cp { color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .kh-ch-tl .turn { overflow-wrap: anywhere; }
 .kh-ch-what { font-size: 12px; color: var(--dsw-alias-label-secondary); line-height: 1.5; }
+.kh-ch-look { flex: 0 1 auto; max-height: 45%; overflow: auto; border-bottom: 1px solid var(--dsw-alias-border-l2); }
+.kh-ch-look h3 { margin: 0; padding: 10px 12px 2px; font-size: 13px; font-weight: 600; }
+.kh-ch-look ol { list-style: none; margin: 0; padding: 0; }
+.kh-ch-look button { display: block; width: 100%; min-height: 44px; padding: 6px 12px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.kh-ch-look button:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.kh-ch-look button:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: -2px; }
+.kh-ch-look .p { display: block; font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12px; overflow-wrap: anywhere; }
+.kh-ch-look .kh-ch-what { display: block; }
+.kh-ch-look p { margin: 0; padding: 4px 12px 10px; }
 .kh-ch-ok { padding: 8px 12px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
 `
 
@@ -303,6 +312,20 @@ window.__ModuleLoader__.load({
           gone = true
         }
       }, [sessionId, visible])
+      // Harness 4.0 H4-04: the files to look at first, asked for again when the list of changes moves
+      const [look, setLook] = useState(null)
+      const moved = data?.files?.map((f) => `${f.path}:${f.status}:${f.added}:${f.deleted}`).join("|") ?? ""
+      useEffect(() => {
+        if (!ux || !visible || !moved) return setLook(null)
+        let gone = false
+        call(`${API.look}?${new URLSearchParams({ session: sessionId })}`).then(
+          (d) => !gone && setLook(d),
+          (e) => !gone && setLook({ files: [], limits: [`Kriya couldn't order the changes: ${e.message}`] })
+        )
+        return () => {
+          gone = true
+        }
+      }, [ux, visible, moved, sessionId])
       const comments = Object.values(notes).filter((c) => c.text.trim())
       const sendComments = async () => {
         setSent(null)
@@ -387,6 +410,16 @@ window.__ModuleLoader__.load({
         )
       else
         body = [
+          !selected &&
+            look &&
+            (look.files.length > 0 || look.limits.length > 0) &&
+            h(
+              "section",
+              { key: "look", className: "kh-ch-look", "aria-label": "Where to look first" },
+              h("h3", null, "Where to look first"),
+              look.files.length > 0 && h("ol", null, ...look.files.map((f) => h("li", { key: f.path }, h("button", { type: "button", onClick: () => setSelected(f.path) }, h("span", { className: "p" }, f.path), h("span", { className: "kh-ch-what" }, f.text))))),
+              look.limits.length > 0 && h("p", { className: "kh-ch-what" }, look.limits.join(" "))
+            ),
           h(
             "nav",
             { key: "list", className: selected ? "kh-ch-list" : "kh-ch-list full", "aria-label": "Changed files" },

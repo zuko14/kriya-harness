@@ -1,29 +1,37 @@
 # Kriya Harness (beta)
 
-A Kriya agent on your own machine: it reads and changes files and runs
-commands in a folder you choose, and uses your Kriya account's model
-allowance. **Built on DeepSeek Harness** (MIT), as a pinned dependency
-extended through its documented profile and plugin seams; DeepSeek Harness
-itself isn't modified. Read [SAFETY.md](SAFETY.md) first.
+A coding agent on your own machine: it reads and changes files and runs
+commands in a folder you choose, on your own models (an API key, or a local
+model) or your Kriya account's. **Built on DeepSeek Harness** (MIT), as a
+pinned dependency extended through its documented profile and plugin seams;
+DeepSeek Harness itself isn't modified. Read [SAFETY.md](SAFETY.md) first.
 
-Status: alpha (track H, phase H4). Not published to npm yet.
+Status: beta. Version 3.2.0 is on npm as [`@kriya-ai/harness`](https://www.npmjs.com/package/@kriya-ai/harness);
+[RELEASE_NOTES.md](RELEASE_NOTES.md) says what changed. DeepSeek Harness is a
+developer preview, and neither it nor Kriya Harness has had a security audit.
+CI runs every test on macOS and Linux. On Windows it runs an install check, the
+3.x tests and a part of the rest.
 
 ## Use
 
 Needs Node 24.9 or later.
 
 ```bash
-npm install
-node bin/kriya.js login --url https://<your Kriya address>
+npm install -g @kriya-ai/harness
+kriya doctor   # checks this computer
+kriya          # opens the agent in your browser, for the folder you're in
 ```
+
+There are two ways to use it, and you can switch at any time.
 
 ### Standalone Mode (no Kriya account needed)
 
-`npm i -g @kriya-ai/harness && kriya` works with no setup. Signed out,
-with `--standalone`, or when Kriya can't be reached (network error, a
-timeout, or a 5xx such as a suspended host's 503), Kriya Harness runs every
-Harness 2.0 feature on this computer: cartridges, orchestra, gates, critic,
-milestones, grounding, explore, the Run strip and the Developer tab. Models
+This is what `kriya` starts when you're signed out, with `--standalone`, or
+when Kriya can't be reached (network error, a timeout, or a 5xx such as a
+suspended host's 503). It needs a model of yours; until there is one, the
+app says so. Everything runs on this computer: cartridges, orchestra, gates,
+critic, milestones, grounding, explore, the Run strip, the Developer tab, and
+the 3.x features listed below. Models
 come from **Settings → Models** or the **Developer** tab: your own API keys
 (OpenRouter, OpenAI, DeepSeek, Groq, Together, Mistral, or any
 OpenAI-compatible endpoint), alone or as your own Orchestration (a head that
@@ -31,22 +39,45 @@ plans and reviews, a worker that builds), or a local model
 (`kriya --local-model`, Ollama or LM Studio). Keys stay in
 `~/.kriya/own-models.json` (mode 600) and go only to their provider.
 
+**Your own paid models have no daily limit until you set one.** Set it where
+you add the key, or start with `KRIYA_DAILY_CAP_USD=2` (which wins). It is
+counted from the cost the provider reports with each answer: OpenRouter
+reports one; a provider that doesn't can't be stopped by it, so set a limit
+on its own site too.
+
 A Kriya that answers and refuses (401 signed out, 403 paused, 426 update
 needed) is never bypassed: kriya says why and runs connected, as before.
 `kriya login`, `handoff`, `pull`, `usage`, `daemon` and `serve` need an
 account.
 
+### Signed in to Kriya
+
+```bash
+kriya login --url https://<your Kriya address>
+```
+
+Approve the device on the page it opens. The agent then uses your Kriya
+plan's models, monthly allowance, skills and notes, and you can answer its
+approvals on your phone. Your plan must include Kriya Harness; `kriya doctor`
+says if it doesn't. The 3.x features are off unless Kriya offers them or you
+turn them on. `kriya logout` signs the device out.
+
+### Commands
+
+The main ones; `kriya --help` lists every command and option.
+
 | Command | What it does |
 | --- | --- |
 | `kriya login [--url …] [--no-browser]` | Signs this device in: shows a code, opens Kriya's connect page, waits for you to approve it there |
-| `kriya [--mode <mode>] [--no-open] [--port <n>]` | DeepSeek Harness's Web UI on `127.0.0.1`, with Kriya's models |
+| `kriya [--mode <mode>] [--no-open] [--port <n>]` | The app in your browser, on `127.0.0.1` (DeepSeek Harness's Web UI with Kriya's pages) |
 | `kriya run [--mode <mode>] "<job>" [--json]` | One job; prints the answer; exit 0 done, 1 failed |
 | `kriya acp` | The same agent for editors that speak ACP v1 (Agent Client Protocol): your editor starts it and talks over stdin/stdout |
 | `kriya handoff ["<note>"]` | Hands this repository's uncommitted work (HEAD must be on GitHub) to your Kriya agent in a cloud workspace; prints the thread's link |
 | `kriya pull [<workspace id>]` | Brings a workspace's latest changes back on a new branch `kriya/pull-<id>` at its base commit (default: your last handoff) |
 | `kriya serve [folder]` | Lets your Kriya agents' cloud tasks work on this machine, in new subfolders of `<folder>` (default: this folder), while it runs; see SAFETY.md |
 | `kriya skills [link <folder> [--only a,b] \| unlink <name> \| off <name> [--everywhere] \| on <name>]` | Lists the `SKILL.md` skills the agent sees in this folder, which are off and the catalog's size; links a folder of skills into `~/.kriya/skills`; turns a skill off for this project (or everywhere) or back on |
-| `kriya doctor` | Checks Node, the profiles, the sign-in and the gateway |
+| `kriya mcp`, `kriya mcp catalog` | Your MCP servers, and 21 that were checked against their publisher's own documentation |
+| `kriya doctor [--account \| --features \| --tools \| --gates]` | Checks this computer and, signed in, your account. Signed out isn't a failure unless you add `--account` |
 | `kriya logout` | Signs out here and revokes the device in Kriya |
 | `kriya --version` | Versions of Kriya Harness and DeepSeek Harness |
 
@@ -183,8 +214,7 @@ click confirms one, exactly as `kriya verify use` does. A step built with no
 check reads "built, not checked": the plan moves on, and nothing counts as
 passed.
 
-Intent router (beta, off; `kriya --router`, `kriya run --router`,
-`KRIYA_ROUTER=on`): for each request, code (no model call) writes a short
+Intent router (beta, always on): for each request, code (no model call) writes a short
 brief into the prompt: the request's intent, the skills of your catalog most
 likely to help (BM25 over their names and descriptions) and the tools to
 start with, naming only tools the agent has. It hides and adds nothing.
@@ -216,7 +246,7 @@ undo --list`); a failure seen twice is proposed as a rule, which the agent
 sees only after `kriya rules confirm <number>`. No extra model calls; not
 yet measured on a real model. Without `--loop-v2` the loop is exactly v1.
 
-**On by default since 2026-11-05 (owner's decision; not measured on a real model):** the loop guard, strict loop, defensive engine, reconnaissance, just-in-time tools and intent router described below, whatever each paragraph's "off" says. Turn one off with its `--no-…` flag or `KRIYA_…=off`; `--defensive` brings the strict loop, so turn off both to drop it.
+**On by default since 2026-11-05 (owner's decision; not measured on a real model):** the loop guard, strict loop, defensive engine, reconnaissance, just-in-time tools and intent router described here, whatever a paragraph's "off" says. `--no-loop-guard` and `--no-defensive` turn those two off; the others are a permanent part of the loop since 4.0 (`--no-loop` turns all of it off).
 
 Loop guard (beta, off; `kriya --loop-guard`, `kriya run --loop-guard`,
 `KRIYA_LOOP_GUARD=on`): an agent that stops with plan steps still to do is
@@ -228,7 +258,7 @@ that died on an error before changing a file isn't counted as an attempt
 last recorded failure. No extra model calls of its own; not yet measured on a
 real model.
 
-Strict coding loop (beta, off; `--strict-loop`, `KRIYA_STRICT_LOOP=on`; includes
+Strict coding loop (beta, always on; includes
 the loop guard): `kriya_plan` takes a task contract (`kind`, `invariants`,
 `acceptance`), and a `surgical_bugfix` has at most 2 steps. Each check runs
 cheapest first: parsing changed files, then `tsc` when the project has it, then
@@ -250,10 +280,10 @@ for broken callers, changed defaults and promises nobody awaits, and anything ne
 needs a test with a bad input. All fixed rules, no model; expect false alarms on
 about 6% of commits, and minutes of extra tests on heavily shared files.
 
-Reconnaissance (beta, off; `--recon`, `KRIYA_RECON=on`): `code_outline` lists a
+Reconnaissance (beta, always on): `code_outline` lists a
 file's symbols, `code_impact` lists what imports it (both by fixed patterns, not
-a parser), and one read takes at most 400 lines. Just-in-time tools (beta, off;
-`--jit-tools`, `KRIYA_JIT_TOOLS=on`): a step's builder gets browser and reverse
+a parser), and one read takes at most 400 lines. Just-in-time tools (beta,
+always on): a step's builder gets browser and reverse
 engineering tools only when the step's words call for them, and a hint of the
 skills that fit. None of these is measured on a real model.
 
@@ -271,7 +301,7 @@ Kriya answers `context_length_exceeded`, which DeepSeek Harness compacts and
 retries. `kriya usage [--json]` prints this month's spend and limit
 (KriyaBench's `--meter` reads it).
 
-Models are Kriya's tiers: `balanced`, `budget`, `escalation`. A session
+Signed in, models are Kriya's tiers: `balanced`, `budget`, `escalation`. A session
 starts on `balanced`, or on the best tier your plan allows. Your plan decides
 which are allowed and its monthly limit, and the model picker offers only
 those (read from Kriya when `kriya` starts; restart it after a plan change).
@@ -302,20 +332,23 @@ list costs and what the skills that are off save. A skill that's off is
 out of the agent's list, its `skill` tool and `/name` in every profile
 (browser, `kriya run`, editors), from the agent's next step; its files are
 never touched. Switches live in `~/.kriya/skill-switches.json`, per
-project (its git root). Skills are guidance only; Claude Code hooks and slash commands don't
-carry over, and a skill never adds a tool or skips an approval. Skills in a
+project (its git root). Skills are guidance only: a skill never adds a tool or skips an
+approval. Claude Code's hooks and slash commands come over only when you
+import them (`kriya hooks import`, `kriya commands import`). Skills in a
 project's `.dsh/skills` or `.agents/skills`, and in `~/.agents/skills`, are
 read too; your Kriya agent's own skills come on top.
 
-### Harness 3.0 (beta): on by default in Standalone, off by default signed in
+### Harness 3.x (beta): on by default in Standalone, off by default signed in
 
 Kriya Harness 3.0 adds 28 switches on top of 2.6.0. In **Standalone Mode**
 (`--standalone` or signed out), all 28 are **on by default** (override any
 with `--no-<name>` or `KRIYA_<NAME>=off`). When signed in, every 3.0 switch
 stays **off** until offered by Kriya or enabled explicitly (`kriya --side`,
 `kriya run --best-of-n "…"`, or `--harness3` for all of them); with all of
-them off Kriya behaves as 2.6.0 did. `kriya doctor --features` prints each
-switch, whether it's on and whether its self-check passes. In the browser, the
+them off Kriya behaves as 2.6.0 did. The features added since work the same way,
+except that `auto-safety` and `shell-offline` are off in Standalone too.
+`kriya doctor --features` prints each switch as `kriya` starts it on this
+computer, and whether its self-check passes. In the browser, the
 **Kriya features** page shows the same list (with `--steer`), how often each
 switch ran this week, and lets you keep a few of them on for this computer
 (`side`, `agents`, `commands`, `diagnostics`, `context-engine`, `tool-search`,
@@ -324,14 +357,22 @@ still wins).
 
 | Area | Switches |
 | --- | --- |
-| Modes and commands | `modes3` (Review, Security, Learn, Design, …), `verify-at-end`, `custom-modes`, `kriya-presets`, `commands` |
+| Modes and commands | `modes3` (Review, Security, Learn, Design, …), `verify-at-end`, `kriya-presets`, `commands` |
 | Agents and parallel work | `side`, `agents`, `best-of-n`, `swarm2`, `governor`, `mission` |
 | Context and tools | `context-engine`, `tool-search`, `tool-repair`, `route-policy`, `diagnostics` |
-| Memory and learning | `local-memory`, `recall`, `skill-drafts`, `rules2` |
-| Connectivity | `automations`, `hooks`, `cc-compat`, `mcp-oauth`, `review-loop` |
+| Memory and learning | `local-memory`, `recall`, `rules2` |
+| Connectivity | `automations`, `hooks`, `mcp-oauth`, `review-loop` |
 | Records and the interface | `run-record`, `steer`, `activity-ui` |
+| Added in 3.1 | `compact-controls`, `settings-panel`, `hooks-v2`, `web-browse`, `inline-ui`, `github-write`, `sidebar-more`, `clear-command` |
+| Added in 3.2 | `decisions`, `blind-review`, `toolchain`, `long-jobs`; opt-in: `auto-safety`, `shell-offline` |
 
-With `--steer` (3.2.0 interface): a running session's composer says
+Since 4.0 there are 67 switches, not 77. `strict-loop`, `recon`, `jit-tools`,
+`router`, `devenv`, `pruner` and `plan-todos` are always on, as they were by
+default; `custom-modes` is part of `modes3`, `skill-drafts` of `rules2` and
+`cc-compat` of `run-record`. Their old flags and `KRIYA_…` variables keep
+working, off included, until 5.0, and Kriya says so once when you use one.
+
+With `--steer`: a running session's composer says
 "Enter queues · ⌘↵/Ctrl+Enter steers"; a Design session's plan opens in a
 **Plan** tab where you comment on any section or step, see each version and
 **Approve and build** it; Review and Security findings open in a **Findings**
@@ -346,6 +387,179 @@ KriyaBench v3 (`node bench/v3/cli.js`) is the benchmark these switches are
 judged by: 126 fixture tasks with hidden checks (Core 80, Small 30, Long 10,
 Parallel 6). `dry-run` proves the runner with scripted agents for free; paid
 arms need the owner's go-ahead and budget.
+
+### No tests yet, what you named, and local data (4.0): on in Standalone, off by default signed in
+
+- **A starter check** (`kriya verify starter`): for a project with no tests, Kriya
+  looks at what it does today, twice, and proposes what to hold: pages that open
+  with no console error, what a script prints, what a small local server answers.
+  It runs by itself only scripts whose whole code just computes and prints;
+  `kriya verify starter add "<command>"` adds anything else, `drop <number>` takes
+  one out, and `kriya verify starter use`, which only you can run, makes them this
+  project's check. Everything stays on this computer, and an app isn't started
+  while the project's env files point at a hosted database. A pass reads "starter
+  check: N behaviours", never "verified". In a session (`--auto-check`) the
+  behaviours are taken before the first change and you're asked once.
+- **A changed expectation** (`kriya verify expectations`): when the work passes only
+  because a test changed, the check fails, and you see each changed test, old beside
+  new, there or in the **Progress** tab. `kriya verify expectations approve <hash>`
+  accepts exactly that change to that file; one more changed character needs a new
+  approval, and only you can give it. The work then reads "verified with N
+  expectations you approved", never "verified". A test that was deleted, skipped or
+  weakened, and the check's own settings, are listed apart and can't be approved.
+- **What you named must exist** (`--blind-review`): names, signatures and paths
+  written as code in your request or the approved plan, and what you said not to
+  touch, are checked by code when the agent finishes, as is a new function that
+  repeats a helper the project has. A finding sends the agent back once; it never
+  fails the work. `kriya verify named` or the **Progress** tab shows the list, and
+  you can strike a line.
+- **Undo for local data** (`--loop-v2`): before a command that would reset, drop or
+  delete a local database (the one you confirmed with `kriya stack use --db`, or a
+  SQLite file git ignores), Kriya saves it, or says "no snapshot" and why before the
+  command runs. `kriya undo --data` puts it back and saves what it replaces first.
+  Copies hold your real data: they stay in `~/.kriya/data`, readable by you only, at
+  most 200 MB each, the last 10 per project for 7 days. Hosted databases are never
+  touched. Covered: SQLite and Postgres.
+
+### Project journal and ready worktrees (4.0)
+
+- **Project journal** (`kriya journal`, and the **Progress** tab): when a turn ends, what
+  the session decided, rejected and why is offered to you. Nothing is kept until you
+  choose **Keep**. A later session that works on the same files is told; when the code
+  an entry is about is gone, the entry is marked stale. `kriya journal write` puts it in
+  `.kriya/journal.md`; Kriya never commits that file or reads it back.
+- **Ready worktrees** (`.kriya/worktree.json`, `kriya worktree`): Swarm, Best-of-N,
+  automations and worktree agents work in copies of your project. With a recipe, each
+  copy gets its own ports, database name and setup, so several can run at once:
+
+  ```json
+  {
+    "prepare": "createdb {db} && npm run migrate",
+    "cleanup": "dropdb --if-exists {db}",
+    "env": ["PG_PASSWORD"],
+    "set": { "PORT": "{port}", "DATABASE_URL": "postgres://app:{PG_PASSWORD}@localhost/{db}" },
+    "checks": ["npm test"]
+  }
+  ```
+
+  Add `"install": "npm ci"` when a copy needs its own `node_modules`; otherwise it uses
+  yours through a link it can't write to. It runs only after you confirm it with
+  `kriya worktree confirm <id>`, and any change to the file takes that back. `env` lists
+  names only: the values come from your shell or the project's `.env`, and never reach a
+  model. With `checks`, setup is left out when the project's check runs none of them.
+  The commands can write only in the copy and the temp folder, but they can use the
+  network. A cleanup that fails, or that a crash cut off, is tried again at the next
+  start; `kriya worktree` shows it.
+
+### Shared setup, linked repositories and kept jobs (4.0)
+
+All three are commands you type; a session can't use them for you, and nothing is on until you do.
+
+- **Project pack** (`kriya pack`): `kriya pack write` puts what you confirmed for a project
+  in `.kriya/pack.json`: the check, the gates' commands, the local app and services, your
+  rules, and the hash of the hooks file you trusted. You commit it. A teammate who clones
+  it gets nothing until they read it and accept its exact bytes
+  (`kriya pack accept <sha256>`); one changed byte asks again and shows the change. It
+  can't hold a password, a key, an approval, a mode or a permission: any key Kriya doesn't
+  know is refused. A database address keeps `{password}` in its place, and each person
+  adds their own. No account or network is needed.
+- **Linked repositories** (`kriya link`, `kriya change`): a session works in its own
+  repository only. When one change needs two, such as an API and its client, link them by
+  the file both keep a copy of:
+
+  ```bash
+  kriya link add ../client --shares openapi.json=src/api.json
+  kriya change start "feat: rename userName to name"
+  kriya change run <id> api "Rename userName to name"
+  kriya change check <id>
+  kriya change pr <id> --yes
+  kriya change land <id> api
+  ```
+
+  Each part has its own worktree and must pass its own repository's confirmed check, and
+  the shared files must fit: a field the client uses and the API no longer has fails the
+  change, also when both checks are green. JSON is compared by name (OpenAPI, JSON Schema,
+  a contract file); any other file must be the same on both sides. Parts land in a set
+  order; `land` refuses one that is early and says what would break, and `show` says which
+  parts are in and whether that state is safe. Kriya opens draft pull requests and never
+  merges. "Safe" speaks of the shared files only, not of how the two behave together.
+- **Kept jobs** (`kriya jobs`, macOS and Linux): `kriya jobs start --max 6h "npm run train"`
+  goes on after Kriya and the terminal close. It always has an end, at most 72 hours. It
+  can write only in the project and the temp folder, can use the network, and gets none of
+  your shell's secrets. It stops at `--max`, or when the folder grew by more than `--disk`
+  (10 GB unless you say), with everything it started. List, read or stop it from any
+  terminal, or with `/jobs` in a session (with `--long-jobs`). After a restart it reads
+  "ended", never "running"; it isn't started again. Not offered on Windows yet.
+
+### Connectors that spend, and the files they make (4.0)
+
+For your own MCP servers, such as fal or Higgsfield. All optional, and separate from the Editing Studio.
+
+- **A limit for one session.** `kriya mcp limit fal 5` allows at most five paid calls in a session; `--spend 2.50` adds an amount, `off` removes it. The MCP page has the same fields. Each paid call still asks you first, and the question says "paid call 2 of at most 5" and the service's own price when it offers one. Past the limit, the call is refused without asking. The amount counts only what the service reports in its answers, so the number of calls is the limit that always holds. Setting a limit on a server Kriya doesn't know marks it as one that spends, so it always asks. Only you can change a limit, never a session's own shell.
+- **Waiting for a job** (with `--long-jobs`). When a service answers "queued", Kriya looks at the job itself, for at most 10 minutes, with that server's own tools that only look. The model isn't called while it waits, and the job isn't started twice.
+- **Files** (with `--inline-ui`). Pictures, video and sound a paid call makes are saved in the project's `kriya-media/` folder, which git ignores, and shown under the answer. Kriya names them and never replaces a file. Only https addresses on the public internet are fetched, checked again at every redirect, with no key or cookie sent. SVG and HTML are never saved. At most 8 files and 500 MB per call, 200 MB each; a file too large to show is listed with its size.
+
+### Your steps, same as CI, where to look first, what was sent (4.0)
+
+- **Your steps** (`kriya steps`, with `--deploy`): when Kriya refuses something only
+  you may do (a hosted migration, a secret, a DNS record, a merge), it becomes a
+  step that stays until it's done, in any session: why, the exact command, what to
+  check before, and a look after it that only reads. `kriya steps check` or **Look
+  again** in the **Progress** tab looks; the work reads "waiting for you: X of Y"
+  until then. Where nothing can be looked at, a step you close reads "you said it's
+  done", never "verified". Kriya never runs one of these commands.
+- **Same as CI** (`kriya ci`, and before a push with `--repo-tools`): the project's
+  GitHub workflows are read and compared with this computer: runtime versions,
+  operating systems, commands CI runs that you haven't run on these files, and the
+  names (never the values) of its variables. It offers to run what's missing, and
+  lists what it can't read as "not compared". It warns that CI also runs another
+  system; it can't tell you what would fail there.
+- **Where to look first** (`kriya look`, the **Changes** tab with `--steer`, and pull
+  request texts): your changed files in order, by facts only: lines no test ran (from
+  your own coverage output; without one it says "coverage unknown"), how many files
+  depend on them, and sign-in, money, migrations and deletions. No part is ever
+  called safe.
+- **What left this computer** (`kriya sent`, and the **Progress** tab): which project
+  files went to which model or connector, by name, hash and time, never their
+  content. The record stays in `~/.kriya/egress` and is deleted with the session. It
+  covers model requests and connector calls, not what a command with network access,
+  a push, web search, the web browser or an outside builder sends by itself.
+- **Never send** (`kriya sent never add <path>`, only you can run it): tools refuse
+  that file or folder, and its text, also from git history, is taken out of every
+  result and request, helpers' too. On macOS, and on Linux with bubblewrap, programs
+  the agent starts can't open it either. Elsewhere, and with full access, a program
+  that rewrites the text (base64, a zip) before printing it could still get it
+  through. File names may still appear.
+
+### Show me it works, still working, what changed, new packages (4.0)
+
+- **Show me it works** (`kriya verify scenario`, and in a session with `--auto-check`):
+  say what should happen in plain steps, and code replays them in a browser, on the
+  version before the change and on the one now, with a picture of each.
+
+  ```bash
+  kriya verify scenario "Book a table" 'type "Asha" into "Name"' 'press "Book"' 'see "Booked for Asha"'
+  ```
+
+  In a session the agent proposes the steps and you agree to them first. Whether it works
+  is what the browser saw, never what the agent says. Add `--app "node server.js"` for an
+  app that takes its port from `PORT`. `kriya verify scenario keep`, which only you can
+  run, makes it part of the starter check. It opens only this project's pages, types no
+  passwords, and runs the earlier version with the packages and local database you have now.
+- **Still working?** (`kriya release recheck`, the **Progress** tab, with `--deploy`): the
+  checks a production deploy passed are asked again an hour, a day and a week later, while
+  Kriya is open on this computer. A check that ran late says how late; one nobody ran says
+  "missed" or "not re-checked", never "fine". It looks at the address that was deployed,
+  with GET requests only.
+- **What changed?** (`kriya changed --since 3d --log app.log`; the agent has it with
+  `--deploy`): commits, merges, migrations, package versions, environment variable names,
+  deploys and a log's first error, in the order they happened. It gives the order, not the
+  cause, shows no values, and names every source it couldn't read.
+- **New packages** (with `--toolchain`): before the agent's shell adds a package that isn't
+  in your lockfile, Kriya asks the registry about it and stops to ask you when it doesn't
+  exist, is a letter from a well-known name, is younger than 30 days, runs code when it's
+  installed, or has no usual open licence. In Auto, and for a helper, it is refused with
+  the facts instead. What a package itself depends on isn't looked at.
 
 ### Domain depth (Session 1B): on in Standalone, off by default signed in
 
@@ -443,6 +657,9 @@ arms need the owner's go-ahead and budget.
 ## Develop
 
 ```bash
+npm install
+node bin/kriya.js      # the working copy, in place of the installed kriya
+npm run test:fast      # the quick part of the tests while you work
 npm run check          # exact pins, notices and theme build current, all tests
 npm run build:brand    # rebuild plugins/brand/client.js (fonts inlined)
 npm run release:check  # the release gate: pins, licenses (allow-list or a decided exception), notices

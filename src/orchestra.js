@@ -83,6 +83,41 @@ export function escalateAfterFromEnv(env = process.env) {
  */
 export const sessionOrchestrated = (levels, pick, model) => Boolean(levels) && (!pick || model === pick)
 
+/* ───────────────────────────── A rate-limited worker (R4-01) ───────────────────────────── */
+
+// How long a model whose provider kept answering "rate limited" gets no new step
+export const LIMITED_MS = 10 * 60_000
+
+/** The models that ran out of retries on a rate limit, each until LIMITED_MS has passed */
+export function limitedModels({ now = Date.now, ms = LIMITED_MS } = {}) {
+  const until = new Map()
+  return {
+    note: (model) => void until.set(model, now() + ms),
+    has: (model) => (until.get(model) ?? 0) > now(),
+  }
+}
+
+/**
+ * agent/request-error (waterfall), ahead of DSH's own retries: a step's builder on a rate-limited model gives up
+ * sooner, so the head can build. The relay (src/gateway-proxy.js) has already asked `relayed` models again five
+ * times, and DSH would repeat that whole round five more times. A builder that has work in progress gets one more
+ * round for the step it is on. Everything else (the head, Kriya's levels, other errors) keeps DSH's retries.
+ * @param {{ builder: (agent: any) => { tier?: string, limitedStep?: number } | undefined, head?: string, relayed: string[], limited: ReturnType<typeof limitedModels> }} host
+ */
+export function workerRateLimit({ builder, head, relayed, limited }) {
+  return async ({ agent, step, failure, signal }, next) => {
+    const live = builder(agent)
+    if (failure?.code !== "RATE_LIMIT" || !live?.tier || live.tier === head) return next()
+    if (relayed.includes(live.tier) && step > 1 && live.limitedStep !== step) {
+      live.limitedStep = step
+      return next()
+    }
+    const action = relayed.includes(live.tier) ? undefined : await next()
+    if (!action && !signal?.aborted) limited.note(live.tier)
+    return action
+  }
+}
+
 /* ───────────────────────────── Cascade (2026-12-05) ───────────────────────────── */
 
 // Cascade (owner's spec, 2026-12-05; Kriya-Tavi upgrade_2.0/ORCHESTRA.md §8): three levels, each doing

@@ -222,9 +222,11 @@ test("LG-TR-02: a recovered step counts; classes are counted", () => {
 })
 
 test("LG-SW-01: the owner's six switches default on (2026-11-05); the flags turn each off", () => {
-  for (const flag of ["loop-guard", "strict-loop", "defensive", "recon", "jit-tools", "router"]) assert.equal(SWITCHES.find(([name]) => name === flag)[2], true, flag)
+  for (const flag of ["loop-guard", "defensive"]) assert.equal(SWITCHES.find(([name]) => name === flag)[2], true, flag)
   const env = {}
   switchEnv([], env)
+  // Permanent since 4.0 (H4-19)
+  for (const name of ["KRIYA_STRICT_LOOP", "KRIYA_RECON", "KRIYA_JIT_TOOLS", "KRIYA_ROUTER"]) assert.equal(env[name], "on", name)
   assert.equal(env.KRIYA_LOOP_GUARD, "on")
   const args = ["--no-loop-guard"]
   switchEnv(args, env)
@@ -238,7 +240,6 @@ test("LG-PR-01: an unchanged builder prompt with the guard off", () => {
 })
 
 test("LG-SW-02: local environment guidance is on by default and says to start Docker, use fnm exec and never fake HOME", () => {
-  assert.equal(SWITCHES.find(([name]) => name === "devenv")[2], true)
   const env = {}
   switchEnv([], env)
   assert.equal(env.KRIYA_DEVENV, "on")

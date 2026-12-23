@@ -1,5 +1,76 @@
 # Kriya Harness release notes
 
+## 3.2.0
+
+Reliability redemption arc, Session 1A/1B upgrades across all 16 engineering
+domains, expanded MCP connector catalog (2 → 21 verified servers), and 45 live
+OpenRouter end-to-end fixes — zero DSH edits, zero new dependencies, zero
+Editing Studio changes. Signed-in defaults stay off; `auto-safety` and
+`shell-offline` stay opt-in off in Standalone Mode.
+
+- **Redemption Arc (`HXR-81`–`HXR-84`):** fixed `workTree` verification
+  fingerprinting so post-pass edits invalidate verdicts even with untracked
+  symlinks or nested repos; stopped early `strict` rungs from failing valid
+  subfolders, JSX in `.js`, commented `tsconfig.json`, `.venv`/`uv` pytest, or
+  polyglot changes; moved volatile prompt sections behind `src/late-text.js`
+  (`systemPrompt.context`) behind `context-engine` to preserve prompt-cache
+  prefixes; hardened IPv6 SSRF checks in `web-browse`; weighted `repo-map`
+  matching by term rarity (IDF); separated takeover vs first-attempt stats in
+  `route-policy`; replaced `local-stream` repair with a string-aware pass;
+  added `npm run test:fast`, Windows atomic-rename retries, PowerShell 5.1
+  fixes, Linux `tsc --incremental` handling, and abortable governor queues.
+- **Session 1A — Architecture & 8-module audit:** added `decisions` (persistent
+  decisions/failures/rejected approaches across compactions via late context),
+  `blind-review` (independent read-only review of ad-hoc multi-file edits),
+  opt-in `auto-safety` (context-blind Auto safety classifier stripping
+  assistant prose, fail-safe escalate/deny), and opt-in `shell-offline`
+  (network-off shell isolation via `bwrap --unshare-net` / Seatbelt); audited
+  `sentinel`, `critic`, `swarm`, `best-of-n`, `checkpoints`, `lean`, `intent`,
+  and `cartridges` line by line and fixed bugs found; closed Windows
+  `recon.importers` and dangling `after` in `planStatus`, and scoped embedded
+  reCAPTCHA handling (`HXR-99`).
+- **Session 1B + `HXR-112` — All 16 domains & 13 skills:** deepened all 16 role
+  cartridges (47,751 → 69,881 chars) and upgraded all 13 non-editing skills
+  (≤ 1,500 chars) with Wave 5 recipes, synced offline in `cartridges/index.json`
+  and `kriya-skills/index.json`; grew static detectors from 46 to 121 (added
+  lines only, including Terraform/cloud, DevOps, DB, backend, security, mobile,
+  client-secret, and data/ML checks, plus false-alarm fixes in `BE-LOG-SECRET`,
+  `CL-IAM-STAR`, and `CL-PUBLIC`); raised required gates from 3 to 11 roles;
+  added `G-DATA` table/schema/null/PII/leakage checks (`src/gates/tables.js`);
+  added `toolchain` probing across all 16 domains, `long-jobs` summaries built
+  on DSH jobs (`job_output`), and extended local-only `kriya stack use`
+  (`--service`, `--cluster`, `--data`, `--artifacts`, `--device`).
+- **Connector catalog (`2 → 21`):** added verified entries in
+  `src/mcp-catalog.json` (`chrome-devtools`, `context7`, `microsoft-learn`,
+  `cloudflare-docs`, `aws-knowledge`, `huggingface`, `kaggle`, `wandb`, `colab`,
+  `figma-desktop`, `notion`, `linear`, `atlassian`, `sentry`, `supabase`,
+  `neon`, `mongodb`, `higgsfield`, `fal`) and fixed OAuth discovery, sessions,
+  timeouts, duplicate >64-char tool names, dynamic tool reloads, and CLI flags
+  (`HXC-04`–`HXC-15`).
+- **Live-test & security fixes (`LIVE-01`–`LIVE-37`, `HXR-126`, `HXR-127`):**
+  in Ask mode, shell `git push` and `gh` writes now ask the person and refuse
+  helpers (`src/outward.js`, including PowerShell quoting / `git.exe` / `gh.exe`
+  / `cmd /c` / `iex`); project `.env` values are replaced by names before
+  reaching providers (`src/project-secrets.js`, incl. Windows paths); Review,
+  Security, and Investigate now run shell commands and subagents in the
+  read-only sandbox (`src/report-only.js`); fixed impossible/self-contradictory
+  plan acceptance, `covered_by` parsing, Marathon milestone/plan limits,
+  provider-garbled plan recovery, immediate lead takeover on worker errors, and
+  `scripts/smoke.js` catalog matching (`WIN-07`, `HXR-133`).
+- **Cross-platform CI fixes (`HXR-113`, `HXR-132`):** fixed `psql` Windows
+  backslash escaping in `G-STACK`, Windows absolute-path rejection in
+  `kriya gates use`, non-git checkpoint folder normalization, `RUNNER~1` path
+  comparisons, Linux `bwrap` PID isolation in `HX1B-JOBS-RUN-02`, and
+  `LIVE-37` push target placement.
+- **Verification:** `npm run check && npm run release:check` clean (2,354 tests,
+  2,353 pass, 0 fail, 1 skip `LO-RUN-02`; 88 DSH seams; pins, notices, and brand
+  OK). Live OpenRouter runs (111 total: 44 free, 67 paid; 86/94 repeat passes
+  across 30 key scenarios) measured `late-text` prompt-cache hit rates rising
+  `47.6% → 77.9%` on free and `77.8% → 85.8%` on paid. GitHub Actions run
+  `51141859413` on `6b0c483` passed 6/6 (`ubuntu-latest`, `macos-latest`,
+  `windows-smoke`, `windows-harness3`, `dsh-compatibility`, `release-gate`);
+  `check (macos-latest)` passed in 21m53s on attempt 3.
+
 ## 3.1.2
 
 Five hardening waves improving reliability, security, cross-platform behavior,

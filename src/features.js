@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process"
 import { accessSync, constants, mkdirSync } from "node:fs"
 
-import { HARNESS3_SWITCHES, HARNESS31_SWITCHES, HARNESS32_SWITCHES, HARNESS33_SWITCHES, SWITCHES } from "./modes.js"
+import { HARNESS3_SWITCHES, HARNESS31_SWITCHES, HARNESS32_SWITCHES, HARNESS33_SWITCHES, SET_BY_PERSON, SWITCHES } from "./modes.js"
 import { browserTarget } from "./browser.js"
 import { kriyaHome } from "./paths.js"
 import { runsDir } from "./runrecord.js"
@@ -30,7 +30,6 @@ const CHECKS = {
   "verify-at-end": ({ env }) => needs(env, ["KRIYA_WORK_MODES", "work-modes"], ["KRIYA_LOOP", "loop"]),
   // Presets are rows of the web profile: nothing else to need
   "kriya-presets": () => undefined,
-  "custom-modes": ({ env }) => needs(env, ["KRIYA_MODES3", "modes3"], ["KRIYA_WORK_MODES", "work-modes"], ["KRIYA_LOOP", "loop"]),
   // Custom commands are registered by the work plugin, which loads with work modes and the loop (bundle row kriya-work)
   commands: ({ env }) => needs(env, ["KRIYA_WORK_MODES", "work-modes"], ["KRIYA_LOOP", "loop"]),
   // Wave C (HX6–HX9; ARCHITECTURE §4 "Needs")
@@ -50,10 +49,8 @@ const CHECKS = {
   automations: ({ env }) => (hasGit() ? (env.KRIYA_STANDALONE === "on" || String(env.KRIYA_V3_OFFER ?? "").split(",").includes("automations") ? undefined : "signed in, needs the owner's harness.v3Automations offer") : "needs git on this computer (each run is a worktree)"),
   "local-memory": ({ env }) => (env.KRIYA_STANDALONE === "on" ? undefined : "Standalone only: signed in, Kriya's memory is used"),
   recall: () => undefined,
-  "skill-drafts": ({ env }) => needs(env, ["KRIYA_LOOP", "loop"]),
   rules2: ({ env }) => needs(env, ["KRIYA_LOOP", "loop"]),
   hooks: () => undefined,
-  "cc-compat": () => undefined,
   "mcp-oauth": ({ env }) => needs(env, ["KRIYA_MY_MCP", "my-mcp"]),
   "review-loop": ({ env }) => needs(env, ["KRIYA_REPO_TOOLS", "repo-tools"]),
   // Wave F (HX16): web surfaces only; the Plan and Findings tabs fill in Kriya modes (modes3)
@@ -104,16 +101,23 @@ export function featureMatrix({ env = process.env, home = kriyaHome(), list = HA
   })
 }
 
-/** `kriya doctor --features`: prints the matrix; false when a switch is on but unavailable */
+/**
+ * `kriya doctor --features`: prints the matrix, for Standalone Mode as `kriya` starts it there. False when a switch
+ * the person turned on is unavailable; one that Standalone turned on itself is only shown (R4-05).
+ */
 export function doctorFeatures({ say = (line) => process.stdout.write(`${line}\n`), ...options } = {}) {
+  const env = options.env ?? process.env
+  const alone = env.KRIYA_STANDALONE === "on"
+  const person = env[SET_BY_PERSON]?.split(",")
   const rows = featureMatrix(options)
-  say("Kriya Harness 3.0 features (all off by default):")
+  if (alone) say("Signed out: Standalone Mode. This is how kriya starts each switch here; turn one off with --no-<name>.")
+  say(`Kriya Harness 3.0 features${alone ? "" : " (all off by default)"}:`)
   for (const row of rows) say(`  ${row.state.padEnd(11)} ${row.switch.padEnd(14)} ${row.reason}`)
   const next = featureMatrix({ ...options, list: HARNESS31_SWITCHES })
-  say("Kriya Harness 3.1 features (off in signed-in mode; on in Standalone):")
+  say(`Kriya Harness 3.1 features${alone ? "" : " (off in signed-in mode; on in Standalone)"}:`)
   for (const row of next) say(`  ${row.state.padEnd(11)} ${row.switch.padEnd(16)} ${row.reason}`)
   const last = featureMatrix({ ...options, list: [...HARNESS32_SWITCHES, ...HARNESS33_SWITCHES] })
-  say("Newer features (off in signed-in mode; in Standalone all but auto-safety and shell-offline are on):")
+  say(`Newer features${alone ? "" : " (off in signed-in mode; in Standalone all but auto-safety and shell-offline are on)"}:`)
   for (const row of last) say(`  ${row.state.padEnd(11)} ${row.switch.padEnd(16)} ${row.reason}`)
-  return [...rows, ...next, ...last].every((row) => row.state !== "unavailable")
+  return [...rows, ...next, ...last].every((row) => row.state !== "unavailable" || (person && !person.includes(row.switch)))
 }

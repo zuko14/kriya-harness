@@ -122,16 +122,22 @@ test("real Chromium: a widget that tries to reach the network reaches nothing; i
   const browser = await chromium.launch({ ...browserTarget(), headless: true })
   t.after(() => browser.close())
   const page = await browser.newPage()
-  const requests = []
-  page.on("request", (r) => requests.push(r.url()))
   const errors = []
   page.on("pageerror", (e) => errors.push(String(e)))
+  // Two servers, and what really reaches them: Playwright may report a request that the CSP then stops
+  const { createServer } = await import("node:http")
+  const hits = []
+  const outside = createServer((q, r) => (hits.push(q.url), r.writeHead(200, { "content-type": "image/gif", "access-control-allow-origin": "*" }).end()))
+  await new Promise((done) => outside.listen(0, "127.0.0.1", done))
+  t.after(() => new Promise((done) => outside.close(done)))
+  const blocked = []
+  page.on("console", (m) => /Content Security Policy/i.test(m.text()) && blocked.push(m.text()))
   // Passes the static check (the address is built at run time); the CSP must stop it
-  const sneaky = renderWidget({ kind: "html", title: "Sneaky", summary: "Tries to load an image from outside.", html: '<p id="m">sneaky</p><script>const u = ["ht", "tps://x.invalid/p.gif"].join(""); const i = new Image(); i.src = u; document.body.append(i);</script>' })
+  const sneaky = renderWidget({ kind: "html", title: "Sneaky", summary: "Tries to load an image from outside.", html: `<p id="m">sneaky</p><script>const u = ["ht", "tp://127.0.0.1:${outside.address().port}/p.gif"].join(""); const i = new Image(); i.src = u; document.body.append(i);</script>` })
   const typed = renderWidget(chart)
   // A loopback host page (a sandboxed srcdoc frame under setContent's about:blank closes the target in headless Chrome)
-  const { createServer } = await import("node:http")
-  const host = createServer((_q, r) => r.writeHead(200, { "content-type": "text/html" }).end('<!doctype html><html><body style="background:#0d1117;--dsw-alias-label-primary:#e6edf3"></body></html>'))
+  const asked = []
+  const host = createServer((q, r) => (asked.push(q.url), r).writeHead(200, { "content-type": "text/html" }).end('<!doctype html><html><body style="background:#0d1117;--dsw-alias-label-primary:#e6edf3"></body></html>'))
   await new Promise((done) => host.listen(0, "127.0.0.1", done))
   t.after(() => new Promise((done) => host.close(done)))
   const origin = `http://127.0.0.1:${host.address().port}`
@@ -153,7 +159,9 @@ test("real Chromium: a widget that tries to reach the network reaches nothing; i
   }, [sneaky.srcdoc, typed.srcdoc])
   assert.ok(heights.length >= 2, JSON.stringify(heights))
   assert.ok(heights.every((h) => h.fromFrame && h.shape === "height" && Number.isFinite(h.height)))
-  assert.deepEqual(requests.filter((u) => !u.startsWith("about:") && !u.startsWith("data:") && u !== `${origin}/`), [], "no request left the page")
+  assert.deepEqual(hits, [], "nothing reached the other server")
+  assert.deepEqual(asked.filter((u) => u !== "/favicon.ico"), ["/"], "nor this one, but for the page itself")
+  assert.ok(blocked.some((m) => m.includes(`127.0.0.1:${outside.address().port}/p.gif`) && /img-src/.test(m)), `the CSP stopped it: ${JSON.stringify(blocked)}`)
   // The theme went in as the widget's own variables
   const themed = await page.evaluate(() => window.__kw.themed("<html><head></head><body></body></html>", document.body))
   assert.match(themed, /--kw-fg:/)

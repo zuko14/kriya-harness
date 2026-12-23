@@ -1,3 +1,4 @@
+import { parseLimit, SpendError } from "../../src/connector-spend.js"
 import { oauthStatus, signIn, signOut } from "../../src/mcp-oauth.js"
 import { addServer, CATALOG, catalogEntry, keyStatus, PRESETS, readServers, removeServer, ServersError, setServerKey, spends, updateServer } from "../../src/my-mcp.js"
 import { clearSearchKey, saveSearchKey, SEARCH_PROVIDERS, SearchError, searchStatus } from "../../src/web-search.js"
@@ -20,6 +21,13 @@ const json = async (request) => {
   const body = await request.json().catch(() => null)
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new ServersError("Send a JSON object.")
   return body
+}
+
+/** The page's limit as it is stored: { calls, amount } in the person's own figures, or null for none */
+const limitOf = (limit) => {
+  if (limit === null) return null
+  const { calls, amount } = limit && typeof limit === "object" ? limit : {}
+  return parseLimit(calls, amount)
 }
 
 /** @param {{ home?: string, sync?: () => Promise<void>, status?: () => any[] }} [host] */
@@ -57,7 +65,7 @@ export function handlers(host = {}) {
     },
     update: async (request) => {
       const body = await json(request)
-      updateServer(String(body.id ?? ""), { ...(body.enabled !== undefined && { enabled: body.enabled }), ...(body.trust !== undefined && { trust: body.trust }) }, host.home)
+      updateServer(String(body.id ?? ""), { ...(body.enabled !== undefined && { enabled: body.enabled }), ...(body.trust !== undefined && { trust: body.trust }), ...(body.limit !== undefined && { limit: limitOf(body.limit) }) }, host.home)
       return changed()
     },
     serverKey: async (request) => {
@@ -114,7 +122,7 @@ export async function answer(route, request, log = () => {}) {
   try {
     return reply(await route(request))
   } catch (error) {
-    if (error instanceof ServersError || error instanceof SearchError) return reply({ error: error.message }, 400)
+    if (error instanceof ServersError || error instanceof SearchError || error instanceof SpendError) return reply({ error: error.message }, 400)
     log(error)
     return reply({ error: "Kriya couldn't do that; see the terminal for details." }, 500)
   }

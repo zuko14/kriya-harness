@@ -1,10 +1,12 @@
 import { execFile, spawn as spawnProcess } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
-import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path"
+import { basename, isAbsolute, join, normalize, relative, resolve, sep } from "node:path"
 
 import { PLAIN_DIFF } from "./checkpoints.js"
 import { gitEnv, kriyaHome, PACKAGE_ROOT } from "./paths.js"
+import { secretFile } from "./project-secrets.js"
+import { childEnv, closeLease, heldDirs, openLease, readyWords, recipeFor, setUpStep } from "./ready.js"
 import { SECRET } from "./scout.js"
 
 // Swarm (src/work.js, Kriya-Tavi docs/kriya-harness/WORK_MODES.md): 2–4 independent parts of
@@ -264,6 +266,39 @@ export async function addWorktree(root, tree, base) {
   linkModules(root, tree)
 }
 
+/**
+ * Makes a worktree ready by the project's confirmed recipe (src/ready.js): its own ports, database name, variables and,
+ * with an install, node_modules. Without a recipe nothing changes. What setup itself changed becomes the base of the
+ * copy's diff, so it is never in a patch. `removeWorktrees` cleans up, also after a setup that failed half way.
+ * @returns {Promise<{ base: string, env: NodeJS.ProcessEnv, words: string, note?: string }>}
+ */
+export async function prepareWorktree(root, tree, base, { dir, home = kriyaHome(), env = process.env, signal, readOnly } = {}) {
+  const { recipe, note } = recipeFor(root, { home, readOnly })
+  if (!recipe) return { base, env, words: "", ...(note && { note }) }
+  const ready = await openLease({ root, tree, dir, recipe, home, env })
+  if (recipe.install) {
+    // Through the link, an install would empty the project's own
+    if (lstatOrNull(join(tree, "node_modules"))?.isSymbolicLink()) unlinkSync(join(tree, "node_modules"))
+    await setUpStep(ready.lease, "install", { env, signal })
+    linkModules(root, tree)
+  }
+  if (recipe.prepare) await setUpStep(ready.lease, "prepare", { env, signal })
+  // A committed node_modules is compared like any other file; else worktreeDiff takes it out. Naming an ignored one, even
+  // to leave it out, is an error to git add
+  const plain = (await git(tree, ["ls-files", "-z", "--", "node_modules"])) !== "" || (await git(tree, ["check-ignore", "-q", "node_modules"]).then(() => true, () => false))
+  const only = ["--", ".", ...(plain ? [] : [":(exclude)node_modules"])]
+  const secret = names(await git(tree, ["ls-files", "--others", "--exclude-standard", "-z", ...only])).find(secretFile)
+  if (secret) throw new SwarmError(`The worktree recipe wrote ${secret}, which git doesn't ignore: add it to .gitignore, or its values could end up in a patch.`)
+  const index = { GIT_INDEX_FILE: join(dir, `${basename(tree)}.ready.index`) }
+  try {
+    await git(tree, ["read-tree", base], undefined, index)
+    await git(tree, ["add", "-A", ...only], undefined, index)
+    return { base: (await git(tree, ["write-tree"], undefined, index)).trim(), env: childEnv(env, ready), words: readyWords(ready.lease, ready.vars) }
+  } finally {
+    rmSync(index.GIT_INDEX_FILE, { force: true })
+  }
+}
+
 /** What a worktree changed against `base`, inside `paths` or not, and its patch when every change is inside */
 export async function worktreeDiff(tree, base, paths) {
   // `paths`: prefixes (Swarm) or a predicate (an agent's globs)
@@ -332,7 +367,9 @@ export async function sweepRunDirs(home = kriyaHome(), { alive = pidAlive, now =
     }
   }
   const automations = join(home, "automations", "work")
-  for (const group of [...subdirs(join(home, "swarm")), ...subdirs(join(home, "bon")), ...(existsSync(automations) ? [automations] : [])]) {
+  // A set-up copy whose cleanup is still to do goes after it (src/ready.js sweepLeases)
+  const held = heldDirs(home)
+  for (const group of [...subdirs(join(home, "swarm")), ...subdirs(join(home, "bon")), ...subdirs(join(home, "agents-runs")), ...(existsSync(automations) ? [automations] : [])]) {
     for (const run of subdirs(group)) {
       let owner = null
       try {
@@ -344,7 +381,7 @@ export async function sweepRunDirs(home = kriyaHome(), { alive = pidAlive, now =
       } catch {
         continue // Gone since it was listed
       }
-      if (live) {
+      if (live || held.has(run)) {
         kept.push(run)
         continue
       }
@@ -373,8 +410,16 @@ export async function sweepRunDirs(home = kriyaHome(), { alive = pidAlive, now =
   return { removed, kept }
 }
 
-/** Removes worktrees and their folder; never throws */
+/** The diff took a copy's node_modules away; a cleanup command may need them. Best effort: the cleanup says what failed */
+const linkForCleanup = (root, tree) => {
+  try {
+    if (existsSync(tree)) linkModules(root, tree)
+  } catch {}
+}
+
+/** Removes worktrees and their folder, after their cleanup; never throws */
 export async function removeWorktrees(root, trees, dir) {
+  await Promise.all(trees.map((tree) => (linkForCleanup(root, tree), closeLease(tree))))
   await oneAtATime(root, async () => {
     for (const tree of trees) {
       // The link first: some gits on Windows follow a junction and would empty the project's own node_modules
@@ -386,7 +431,7 @@ export async function removeWorktrees(root, trees, dir) {
     await git(root, ["worktree", "prune"]).catch(() => undefined)
   })
   try {
-    if (dir) rmSync(dir, { recursive: true, force: true })
+    if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) // Windows: what ran in it may still be ending
   } catch {} // sweepRunDirs removes it at a later start
 }
 
@@ -423,6 +468,7 @@ export async function runSwarm({ root, parts: input, run = runChild, signal, hom
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   claimRunDir(dir)
   const trees = []
+  const notes = new Set()
   try {
     // Worktrees one after another (git locks its worktree list), then the parts at once
     for (let i = 0; i < parts.length; i++) {
@@ -435,15 +481,18 @@ export async function runSwarm({ root, parts: input, run = runChild, signal, hom
       onPart(i, "running")
       try {
         const tree = trees[i]
-        const child = await run({ cwd: tree, prompt: partPrompt(part), signal, env })
-        const { changed, outside, patch } = await worktreeDiff(tree, base, part.paths)
+        const ready = await prepareWorktree(root, tree, base, { dir, home, env, signal })
+        if (ready.note) notes.add(ready.note)
+        const child = await run({ cwd: tree, prompt: `${partPrompt(part)}${ready.words}`, signal, env: ready.env })
+        const { changed, outside, patch } = await worktreeDiff(tree, ready.base, part.paths)
         const status = partStatus(child, outside, changed, signal)
         onPart(i, status)
         return { part: i + 1, title: part.title, status, changed, ...(outside.length && { outside }), output: child.output, patch }
       } catch (error) {
         // One part that can't run fails alone: the others' work isn't thrown away with it
-        onPart(i, "failed")
-        return { part: i + 1, title: part.title, status: "failed", changed: [], output: String(error?.message ?? error) }
+        const status = signal?.aborted ? "stopped" : "failed"
+        onPart(i, status)
+        return { part: i + 1, title: part.title, status, changed: [], output: String(error?.message ?? error) }
       }
     })
     // Apply in part order; one that no longer applies is left out, never forced
@@ -455,6 +504,7 @@ export async function runSwarm({ root, parts: input, run = runChild, signal, hom
     return {
       base: base === head ? "HEAD" : "your current tracked changes",
       ...(untracked.length && { untracked: untracked.length }),
+      ...(notes.size && { note: [...notes].join(" ") }),
       parts: results.map(({ patch, ...r }) => r),
     }
   } finally {
@@ -553,7 +603,7 @@ async function runSwarm2({ root, parts: input, run, signal, home, env, local, on
   const dir = join(home, "swarm", createHash("sha256").update(root).digest("hex").slice(0, 16), id)
   mkdirSync(readCacheDir(dir), { recursive: true, mode: 0o700 })
   claimRunDir(dir)
-  const childEnv = { ...env, KRIYA_READ_CACHE: readCacheDir(dir) }
+  const partEnv = { ...env, KRIYA_READ_CACHE: readCacheDir(dir) }
   const byId = new Map()
   const trees = []
   const created = new Set() // Untracked files the applied parts left: a later part's copy needs them too
@@ -565,8 +615,13 @@ async function runSwarm2({ root, parts: input, run, signal, home, env, local, on
     return mine
   }
   const nameOf = (part) => folderName(part, parts)
-  const attempt = async (part, prompt, base) => {
+  const notes = new Set()
+  const attempt = async (part, prompt, from) => {
     const tree = join(dir, nameOf(part))
+    // Not in turn: a slow setup of one part doesn't hold the others' git up
+    const ready = await prepareWorktree(root, tree, from, { dir, home, env: partEnv, signal })
+    if (ready.note) notes.add(ready.note)
+    const { base } = ready
     const originals = new Map()
     for (const f of part.inputs) {
       const bytes = readFileSync(join(root, f))
@@ -575,7 +630,7 @@ async function runSwarm2({ root, parts: input, run, signal, home, env, local, on
       writeFileSync(join(tree, f), bytes, { mode: 0o444 })
       originals.set(f, bytes)
     }
-    const child = await run({ cwd: tree, prompt, signal, env: childEnv })
+    const child = await run({ cwd: tree, prompt: `${prompt}${ready.words}`, signal, env: ready.env })
     // Inputs are read-only: an unchanged one leaves the copy before the diff; a changed one is out of scope
     const touched = []
     for (const [f, bytes] of originals) {
@@ -608,6 +663,7 @@ async function runSwarm2({ root, parts: input, run, signal, home, env, local, on
     // One retry with its error, from a clean copy (a stop isn't retried: the person or the clock stopped it)
     if (r.status !== "failed") return r
     onPart(parts.indexOf(part), "retrying")
+    await closeLease(tree)
     await git(tree, ["reset", "--hard", base]).catch(() => undefined)
     await git(tree, ["clean", "-fdx"]).catch(() => undefined)
     linkModules(root, tree)
@@ -639,7 +695,7 @@ async function runSwarm2({ root, parts: input, run, signal, home, env, local, on
         pid,
         work()
           // One part that can't run fails alone: the others' work isn't thrown away with it
-          .catch((error) => ({ status: "failed", changed: [], output: String(error?.message ?? error) }))
+          .catch((error) => ({ status: signal?.aborted ? "stopped" : "failed", changed: [], output: String(error?.message ?? error) }))
           .then(({ patch, outside, output, ...r }) => {
             byId.set(pid, { part: at + 1, id: pid, title: part.title, ...r, ...(outside?.length && { outside }), output: typeof output === "string" ? output.slice(-OUTPUT_CHARS) : output, ...(part.inputs.length && { inputs: part.inputs.length }) })
             onPart(at, r.status)
@@ -651,6 +707,7 @@ async function runSwarm2({ root, parts: input, run, signal, home, env, local, on
     return {
       base: first.base === first.head ? "HEAD" : "your current tracked changes",
       ...(left && { untracked: left }),
+      ...(notes.size && { note: [...notes].join(" ") }),
       v2: true,
       ...(order.length > 1 && { waves: order }),
       parts: parts.map((p) => byId.get(p.id)),
@@ -670,7 +727,7 @@ export function swarmReport(result) {
   })
   const applied = result.parts.filter((p) => p.status === "applied").length
   return [
-    `Swarm from ${result.base}: ${applied} of ${result.parts.length} parts applied.${result.untracked ? ` ${result.untracked} untracked file(s) weren't in the parts' copies.` : ""}`,
+    `Swarm from ${result.base}: ${applied} of ${result.parts.length} parts applied.${result.untracked ? ` ${result.untracked} untracked file(s) weren't in the parts' copies.` : ""}${result.note ? `\n${result.note}` : ""}`,
     ...lines,
     applied ? "Now run kriya_verify on the whole project; parts that weren't applied need kriya_plan or another kriya_swarm." : "Nothing was applied; plan the parts again (smaller, or with kriya_plan).",
   ].join("\n")

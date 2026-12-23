@@ -15,6 +15,9 @@ import { freshHome } from "./helpers.js"
 // The strict loop, recon and JIT tools, in parts: scripted checks and real
 // git repositories. The real-DSH drills are in strict-run.test.js.
 
+// For the whole file: repo() confirms a check, which must never reach the person's own ~/.kriya
+freshHome()
+
 function repo(files) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "kriya-strict-")))
   const git = (...args) => execFileSync("git", args, { cwd: dir, stdio: "pipe" })

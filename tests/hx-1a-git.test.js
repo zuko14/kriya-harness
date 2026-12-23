@@ -85,6 +85,20 @@ test("checkpoints: a lock left by a killed git doesn't stop them, and one that m
   assert.deepEqual(readdirSync(dirname(lock)), [indexOf(dir).slice(dirname(lock).length + 1)], "nothing temporary stays behind")
 })
 
+// Git compares times in whole seconds, and looks inside a file only when its time isn't older than the index's
+test("checkpoints: an edit of the same size, in the same second as the last one, isn't missed while another process holds the index", async () => {
+  const dir = repo({ "a.txt": "0\n" })
+  await new Promise((r) => setTimeout(r, 1050 - (Date.now() % 1000)))
+  writeFileSync(join(dir, "a.txt"), "1\n")
+  await checkpoint(dir, "s", "start")
+  writeFileSync(`${indexOf(dir)}.lock`, "")
+  writeFileSync(join(dir, "a.txt"), "2\n")
+  await new Promise((r) => setTimeout(r, 1050 - (Date.now() % 1000)))
+  const next = await checkpoint(dir, "s", "next")
+  assert.equal(next.created, true)
+  assert.equal(git(dir, "show", `${next.tree}:a.txt`), "2")
+})
+
 test("checkpoints: Kriya's own damaged index is rebuilt", async () => {
   const dir = repo({ "a.txt": "0\n" })
   await checkpoint(dir, "s", "start")

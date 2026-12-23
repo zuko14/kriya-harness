@@ -13,12 +13,13 @@ import { applyWorkforce, DEFAULT_MODE, modeEnv, SET_BY_PERSON, STANDALONE_SWITCH
 import { chosenLocal, LOCAL_WORKER, localPicks, localRoutes, localWorker } from "./local-model.js"
 import { launchOwn, ownFile, readOwn } from "./own-models.js"
 import { usageReporter } from "./own-usage.js"
-import { capFromEnv, spendGuard, usd } from "./spend.js"
+import { dailyCap, spendGuard, usd } from "./spend.js"
 import { headCallCap, LOCAL_LEAD_ALIAS } from "./local-lead.js"
 import { CLIENT_VERSION, DSH_BIN, kriyaHome } from "./paths.js"
 import { AGENT_SUPABASE_HOME } from "./cockpit.js"
 import { ensureProfile } from "./profiles.js"
 import { relinkMovedSkills } from "./local-skills.js"
+import { projectRoot } from "./skill-switches.js"
 
 // Booting stays DSH's: `node <pinned dsh>/lib/bin.js --profile <name> …` with
 // the Kriya home as DSH_HOME. The Kriya rows read three launch variables:
@@ -505,12 +506,22 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
   } catch {}
   // Harness 3.0 HX18 (PT-ENG-04): Swarm and Best-of-N worktrees a crash left behind, swept in the
   // background (loaded only when such folders exist, so a start without them pays nothing)
-  if (existsSync(join(kriyaHome(), "swarm")) || existsSync(join(kriyaHome(), "bon"))) import("./swarm.js").then((m) => m.sweepRunDirs()).catch(() => undefined)
+  if (["swarm", "bon", "agents-runs"].some((d) => existsSync(join(kriyaHome(), d)))) import("./swarm.js").then((m) => m.sweepRunDirs()).catch(() => undefined)
   const headless = profile === "kriya-run"
   const tiers = await planTiers(device, models, { standalone: asked })
   const { standalone } = tiers
   const say = (text) => process.stderr.write(`kriya: ${text}\n`)
   if (tiers.refused) say(`Kriya refused this device (${tiers.refused.status}): ${tiers.refused.message} ${REFUSAL_HINT[tiers.refused.status]}`)
+  // H4-17: a cloned project pack applies nothing until the person accepts it; said once, at the start
+  if (!headless && existsSync(join(projectRoot(process.cwd()), ".kriya", "pack.json"))) {
+    const note = (await import("./pack.js")).packNotice(process.cwd())
+    if (note) say(note)
+  }
+  // H4-15: what the person kept running here, or what became of it
+  if (!headless && process.env.KRIYA_LONG_JOBS !== "off" && existsSync(join(kriyaHome(), "jobs"))) {
+    const note = await import("./kept-jobs.js").then((m) => m.jobsNotice(projectRoot(process.cwd()))).catch(() => undefined)
+    if (note) say(note)
+  }
   if (standalone) say(`${STANDALONE_WHY[tiers.reason]} Standalone Mode: Harness 2.0 runs on this computer with your own API keys or a local model (Developer tab). Kriya's own models come back with kriya login${tiers.reason === "requested" ? " and without --standalone" : ""}.`)
   // Harness 2.0: the owner's switches (standalone: this computer's), where the person set none of their own (src/modes.js applyWorkforce)
   const turned = applyWorkforce(process.env, tiers.workforce, standalone ? STANDALONE_SWITCHES : undefined)
@@ -572,18 +583,21 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
   if (keep) say(`your saved default model is Kriya ${keep}; in Standalone Mode it runs on ${keepName}.`)
   // Standalone, nothing is sent: there is no Kriya to count for
   const reporter = own && device && !standalone ? usageReporter({ device, log: say }) : null
-  // The person's daily limit on their own paid models (KRIYA_DAILY_CAP_USD), Standalone too
-  const cap = capFromEnv()
+  // The person's daily limit on their own paid models (KRIYA_DAILY_CAP_USD or saved), Standalone too
+  const cap = dailyCap()
   const spend = own
     ? spendGuard({
         file: join(kriyaHome(), "own-spend.json"),
-        capMicroUsd: cap,
+        cap: dailyCap,
       })
     : null
-  if (spend && cap !== null)
+  if (spend && cap.unusable) say("KRIYA_DAILY_CAP_USD isn't an amount Kriya can read, so it's ignored; write it as 2 or 0.50.")
+  if (spend && cap.microUsd !== null) {
+    const { microUsd, unpriced } = spend.today()
     say(
-      `your own paid models stop for today at ${usd(cap)} (${usd(spend.today().microUsd)} used so far).`,
+      `your own paid models stop for today at ${usd(cap.microUsd)} (${usd(microUsd)} used so far${unpriced ? `; ${unpriced} answer${unpriced === 1 ? "" : "s"} came without a cost and can't be counted` : ""}).`,
     )
+  } else if (own?.models.length) say("your own paid models have NO daily limit: nothing here stops them from spending. Set one in the Developer tab (Models & API keys), or start with KRIYA_DAILY_CAP_USD=2.")
   const usage = [reporter?.add, spend?.add].filter(Boolean)
   // DSH and the Kriya plugins reach Kriya through the local relay
   // (src/gateway-proxy.js): encoded bodies past the host's firewall, and a
@@ -593,7 +607,10 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
   const governing = process.env.KRIYA_GOVERNOR === "on"
   const parentRelay = governing && relayOn && /^http:\/\/127\.0\.0\.1:\d+\/p\/[a-z]+$/.test(process.env.KRIYA_GOVERNOR_URL ?? "") ? process.env.KRIYA_GOVERNOR_URL : null
   const settings = governing ? governorSettings() : null
-  const governor = governing && !parentRelay ? createGovernor({ rpm: settings.rpm, remote: settings.remote, spend: spend && cap !== null ? () => ({ used: spend.today().microUsd, cap }) : () => null }) : null
+  const governor = governing && !parentRelay ? createGovernor({ rpm: settings.rpm, remote: settings.remote, spend: () => {
+          const { microUsd } = spend ? dailyCap() : { microUsd: null }
+          return microUsd === null ? null : { used: spend.today().microUsd, cap: microUsd }
+        } }) : null
   const relay = parentRelay
     ? { url: parentRelay, close: async () => {}, encoding: () => false }
     : relayOn

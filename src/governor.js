@@ -47,9 +47,11 @@ export const GUARD = 0.05
 
 export function createGovernor({ rpm = START_RPM, remote = REMOTE_SLOTS, local = LOCAL_SLOTS, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, spend = () => null, windowMs = WINDOW_MS } = {}) {
   const ceiling = Math.max(1, Math.floor(rpm))
-  let rate = ceiling
-  let lastChange = now()
-  const starts = []
+  const pace = () => ({ rate: ceiling, lastChange: now(), starts: [] })
+  const shared = pace()
+  // One of the person's own models that answered 429, by its id: only that model slows down, never the lead with it
+  const models = new Map()
+  const pacesOf = (item) => [shared, models.get(item.model)].filter(Boolean)
   let remoteBusy = 0
   const localBusy = new Map()
   const queue = []
@@ -58,63 +60,55 @@ export function createGovernor({ rpm = START_RPM, remote = REMOTE_SLOTS, local =
   const counts = { served: 0, limited: 0, refused: 0, bypassed: 0, waitedMs: 0 }
 
   // Additive increase: one more a minute for each quiet minute since the last change
-  const recover = () => {
-    const quiet = Math.floor((now() - lastChange) / windowMs)
-    if (quiet > 0 && rate < ceiling) {
-      rate = Math.min(ceiling, rate + quiet)
-      lastChange += quiet * windowMs
-    } else if (quiet > 0) lastChange = now()
+  const recover = (p) => {
+    const quiet = Math.floor((now() - p.lastChange) / windowMs)
+    if (quiet > 0 && p.rate < ceiling) {
+      p.rate = Math.min(ceiling, p.rate + quiet)
+      p.lastChange += quiet * windowMs
+    } else if (quiet > 0) p.lastChange = now()
   }
   // A start stays counted a little past the window: the gateway counts arrivals, not admissions, and a
   // slow-forwarded burst followed by a fast one a window later would otherwise land in one gateway window
   const held = windowMs + Math.round(windowMs * GUARD)
-  const prune = () => {
+  const prune = (p) => {
     const edge = now() - held
-    while (starts.length && starts[0] <= edge) starts.shift()
+    while (p.starts.length && p.starts[0] <= edge) p.starts.shift()
   }
+  const full = (p) => p.starts.length >= Math.floor(p.rate)
+  // Local model servers aren't rate-limited by Kriya: only their slot counts
+  const open = (item) => Boolean(item.local) || !pacesOf(item).some(full)
   const slotFree = (item) => (item.local ? (localBusy.get(item.local) ?? 0) < local : remoteBusy < remote)
   const pick = () => {
     let best = -1
     for (let i = 0; i < queue.length; i++) {
       const a = queue[i]
-      if (!slotFree(a)) continue
+      if (!slotFree(a) || !open(a)) continue
       if (best === -1 || ROLES.indexOf(a.role) < ROLES.indexOf(queue[best].role) || (a.role === queue[best].role && a.seq < queue[best].seq)) best = i
     }
     return best
   }
   function pump() {
-    recover()
-    prune()
-    while (queue.length) {
-      // Local model servers aren't rate-limited by Kriya: only their slot counts
-      const i = pick()
-      if (i === -1) return
-      const item = queue[i]
-      if (!item.local && starts.length >= Math.floor(rate)) {
-        // A remote request waits for the window; a local one behind it may still go
-        const localIdx = queue.findIndex((q) => q.local && slotFree(q))
-        if (localIdx === -1) {
-          if (!timer) {
-            const wait = Math.max(5, starts[0] + held - now())
-            timer = setTimer(() => {
-              timer = null
-              pump()
-            }, wait)
-            timer?.unref?.()
-          }
-          return
-        }
-        start(queue.splice(localIdx, 1)[0])
-        continue
-      }
-      start(queue.splice(i, 1)[0])
+    for (const p of [shared, ...models.values()]) {
+      recover(p)
+      prune(p)
     }
+    for (let i = pick(); i !== -1; i = pick()) start(queue.splice(i, 1)[0])
+    // What has a slot but no room in its window: woken when the first of those windows opens
+    const waits = queue.filter(slotFree).map((item) => Math.max(...pacesOf(item).filter(full).map((p) => p.starts[0] + held - now())))
+    if (timer) clearTimer(timer)
+    timer = null
+    if (!waits.length) return
+    timer = setTimer(() => {
+      timer = null
+      pump()
+    }, Math.max(5, Math.min(...waits)))
+    timer?.unref?.()
   }
   function start(item) {
     if (item.local) localBusy.set(item.local, (localBusy.get(item.local) ?? 0) + 1)
     else {
       remoteBusy += 1
-      starts.push(now())
+      for (const p of pacesOf(item)) p.starts.push(now())
     }
     counts.served += 1
     counts.waitedMs += now() - item.at
@@ -136,7 +130,7 @@ export function createGovernor({ rpm = START_RPM, remote = REMOTE_SLOTS, local =
      * Waits for a slot; resolves with release(). Refuses background/sub work past the spend window, only for a
      * request billed to the person's own paid keys (`ownPaid`): a local model or Kriya's own tiers cost them nothing here
      */
-    acquire({ role = "main", local: server = null, ownPaid = true, signal } = {}) {
+    acquire({ role = "main", local: server = null, model, ownPaid = true, signal } = {}) {
       const r = roleOf(role)
       const s = ownPaid ? spend?.() : null
       if (s && s.cap > 0 && STOP_AT[r] !== undefined && s.used >= s.cap * STOP_AT[r]) {
@@ -155,28 +149,30 @@ export function createGovernor({ rpm = START_RPM, remote = REMOTE_SLOTS, local =
           refuse(signal.reason)
           pump()
         }
-        const item = { role: r, local: server, at: now(), seq: seq++, go: (release) => (signal?.removeEventListener("abort", gone), go(release)) }
+        const item = { role: r, local: server, model, at: now(), seq: seq++, go: (release) => (signal?.removeEventListener("abort", gone), go(release)) }
         if (signal?.aborted) return refuse(signal.reason)
         signal?.addEventListener("abort", gone, { once: true })
         queue.push(item)
         pump()
       })
     },
-    /** An upstream answer's status: a 429 halves the rate (multiplicative decrease) */
-    observe(status) {
+    /** An upstream answer's status: a 429 halves the rate (multiplicative decrease), only `model`'s when it is one of the person's own */
+    observe(status, model) {
       if (status !== 429) return
       counts.limited += 1
-      rate = Math.max(1, Math.floor(rate / 2))
-      lastChange = now()
+      if (model && !models.has(model)) models.set(model, pace())
+      const p = models.get(model) ?? shared
+      p.rate = Math.max(1, Math.floor(p.rate / 2))
+      p.lastChange = now()
     },
     bypassed() {
       counts.bypassed += 1
     },
     state() {
-      recover()
-      prune()
+      recover(shared)
+      prune(shared)
       const queued = Object.fromEntries(ROLES.map((r) => [r, queue.filter((q) => q.role === r).length]))
-      return { rpm: Math.floor(rate), ceiling, inFlight: remoteBusy + [...localBusy.values()].reduce((a, b) => a + b, 0), lastMinute: starts.length, queued, ...counts }
+      return { rpm: Math.floor(shared.rate), ceiling, inFlight: remoteBusy + [...localBusy.values()].reduce((a, b) => a + b, 0), lastMinute: shared.starts.length, queued, ...counts }
     },
     close() {
       if (timer) clearTimer(timer)

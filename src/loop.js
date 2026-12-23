@@ -466,6 +466,9 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
   // A blocked step stays blocked whatever is built, so nothing is
   if (status[n - 1].status === "blocked") {
     const last = readProgress(root, sessionId).runs.findLast((r) => r.step === label)
+    // Unless what blocked it was a changed test: the person may have approved it since (H4-02), and only the check can tell
+    const again = last.weakened && (await verify(label))
+    if (again?.status === "pass") return { status: "pass", step: n, title: plan.steps[n - 1].title, attempts: again.attempts, builders, command: again.command, output: "", verdict: again.verdict }
     return { status: "blocked", step: n, title: plan.steps[n - 1].title, attempts: status[n - 1].attempts, builders, command: last.command, output: last.excerpt ?? "", ...(last.stalled && { stalled: last.stalled }) }
   }
   const save = v2?.snapshot ?? guard?.snapshot
@@ -622,7 +625,7 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
     const theirCommit = guard && checked.failure === "tests changed" && checked.weakened?.every(repairs)
     if (repeated && built.stopReason !== "error" && untouched && !cantRun && orchestra && !headTried) forceHead = true
     else if (theirCommit || (repeated && built.stopReason !== "error" && (untouched || cantRun))) {
-      const reason = theirCommit ? `it passes only with ${checked.weakened.join(", ")} changed, and a committed test's change counts once the person commits it; it is left in place for them to read` : untouched ? "the same failure again with no file changed" : "the check can't run on this machine"
+      const reason = theirCommit ? `it passes only with ${checked.weakened.join(", ")} changed, and a committed test's change counts once the person commits it or approves exactly that change (the Progress tab, or kriya verify expectations); it is left in place for them to read` : untouched ? "the same failure again with no file changed" : "the check can't run on this machine"
       const after = markStalled(root, sessionId, reason)
       const undone = !theirCommit && (await rollBack(`step ${n} blocked`))
       return { status: "blocked", step: n, title: plan.steps[n - 1].title, attempts: checked.attempts, builders, command: checked.command, output: checked.output ?? "", verdict: after.status, stalled: reason, ...(undone && { rolledBack: true }) }

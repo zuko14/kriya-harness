@@ -103,7 +103,7 @@ export function aliased(body, path, headers, aliases) {
 // for a routed model id (`local`, `own-N`) goes to that model's own endpoint,
 // with its real model name; nothing else goes there, and Kriya never sees it
 export const LOCAL_MODEL = "local"
-/** { route, body } for a routed model's chat request, else null */
+/** { id, route, body } for a routed model's chat request, else null */
 export function routedBody(body, path, headers, routes) {
   if (!routes || !body || !path.endsWith("/chat/completions") || !/^application\/json\b/i.test(headers["content-type"] ?? "")) return null
   const text = body.toString("utf8")
@@ -118,7 +118,7 @@ export function routedBody(body, path, headers, routes) {
   if (!route) return null
   // OpenAI-compatible streams carry token counts only when asked; OpenRouter adds its cost to them
   const counted = value.stream ? { stream_options: { ...(value.stream_options ?? {}), include_usage: true } } : {}
-  return { route, body: Buffer.from(JSON.stringify({ ...value, ...counted, model: route.model })) }
+  return { id: value.model, route, body: Buffer.from(JSON.stringify({ ...value, ...counted, model: route.model })) }
 }
 /** The S-1 shape, kept for its callers */
 export const localBody = (body, path, headers, local) => routedBody(body, path, headers, local ? { [LOCAL_MODEL]: local } : null)?.body ?? null
@@ -223,10 +223,10 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
       if (path !== BASE_PATH && !path.startsWith(`${BASE_PATH}/`)) return error(404, "Not a Kriya Harness route.")
       const modelCall = Boolean(governor) && req.method === "POST" && path.endsWith("/chat/completions")
       /** Waits for the governor's slot (released when the answer closes); fails open, recorded as governor:bypassed */
-      const admit = async (server, ownPaid = false) => {
+      const admit = async (server, ownPaid = false, model) => {
         if (!modelCall) return true
         try {
-          const release = await governor.acquire({ role, local: server, ownPaid, signal: upstream.signal })
+          const release = await governor.acquire({ role, local: server, model, ownPaid, signal: upstream.signal })
           if (res.destroyed) release()
           else res.on("close", release)
         } catch (e) {
@@ -290,6 +290,7 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
             // one was refused before generating anything, and it settles in seconds (a real run's turn ended on it).
             // Waits and asks again a few times; any other 402 (no credit) is passed on as it came
             // A 429 (rate limit) is the same kind of refusal: nothing was generated, so it's asked again too
+            let waited = 0
             for (let tries = 0; !local && (answer.status === 402 || answer.status === 429) && tries < IN_FLIGHT_TRIES; tries++) {
               const status = answer.status
               const text = await answer.text().catch(() => "")
@@ -301,9 +302,11 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
               if (!kept.has("content-type")) kept.set("content-type", "application/json")
               answer = new Response(text, { status, headers: kept })
               if (status === 402 && !/in_flight_budget_exhausted/.test(text)) break
-              // Each refusal that is asked again still tells the governor (it backs off on 429s)
-              if (modelCall && status === 429) governor.observe(status)
               const wait = Math.min(Number.isFinite(after) && after > 0 ? after * 1000 : retryMs * 2 ** tries, IN_FLIGHT_MAX_WAIT_MS)
+              // Longer than DSH waits for an answer: it would read the silence as a timeout and start the round again (R4-01)
+              if (status === 429 && (waited += wait) > outageMs) break
+              // Each refusal that is asked again still tells the governor (it backs off on 429s)
+              if (modelCall && status === 429) governor.observe(status, routed.id)
               log(`relay: ${route.provider} ${status === 429 ? "is rate-limiting this key" : "is still settling this key's other requests"}; asking again in ${Math.round(wait / 1000)} s`)
               await sleep(wait, undefined, { signal: upstream.signal })
               answer = await send(payload)
@@ -317,7 +320,7 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
           answer.headers.forEach((value, name) => {
             if (!DROP_RESPONSE.has(name)) out[name] = value
           })
-          if (modelCall) governor.observe(answer.status)
+          if (modelCall) governor.observe(answer.status, routed.id)
           res.writeHead(answer.status, out)
           if (!answer.body) return res.end()
           // Counts only, from the answer's own usage figures: never its text
@@ -328,7 +331,7 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
           return await pipeline(Readable.fromWeb(counted), res)
         }
         // The daily cap's pause is for the person's own paid keys only (a routed model that isn't local)
-        if (!(await admit(local ? routed.route.url : null, !local))) return
+        if (!(await admit(local ? routed.route.url : null, !local, routed.id))) return
         return await (local ? localTurns.run(answerRouted) : answerRouted())
       }
       // A 400 is shown and not retried (DSH retries 5xx), so the person reads what to do at once

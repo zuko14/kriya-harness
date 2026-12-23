@@ -483,7 +483,25 @@ select.kh-dv-input { padding-right: 6px; }
 
     const MODEL_TABS = [["keys", "API keys"], ["models", "Models"], ["orchestra", "Orchestration"]]
 
+    const COUNTED = "Counted from the cost your provider reports with each answer. OpenRouter does; one that reports none isn't counted, so set a limit on its own site too."
+    const isLimit = (value) => /^\$?\d{1,4}(?:\.\d{1,6})?$/.test(value.trim())
+
+    /** The daily limit, asked for with a new key while there is none (R4-10) */
+    function KeyLimit({ cap, limit, setLimit }) {
+      if (!cap || cap.limit) return null
+      return h(
+        React.Fragment,
+        null,
+        h("div", { className: "kh-dv-row" }, h("span", { className: "kh-dv-grow" }, "Daily limit in US dollars"), LimitInput(limit, setLimit)),
+        h("p", { className: "kh-dv-note" }, "Your own paid models stop for the day when it's reached. Leave it empty for no limit: then nothing stops these models from spending. ", COUNTED)
+      )
+    }
+    const LimitInput = (limit, setLimit, autoFocus = false) =>
+      h("input", { autoFocus, className: "kh-dv-input", value: limit, onChange: (e) => setLimit(e.target.value), placeholder: "e.g. 2.00", "aria-label": "Daily limit in US dollars", inputMode: "decimal", autoComplete: "off", spellCheck: false })
+
     function OwnModels({ own, run, busy, changed, standalone, tab = "keys" }) {
+      const [limit, setLimit] = useState("")
+      const [limitOpen, setLimitOpen] = useState(false)
       const [keyFor, setKeyFor] = useState(null)
       const [key, setKey] = useState("")
       const [url, setUrl] = useState("")
@@ -502,9 +520,12 @@ select.kh-dv-input { padding-right: 6px; }
       }, [own])
       const name = (id) => own.choices.find((c) => c.id === id)?.name ?? id
       const saveKey = async () => {
-        const answer = await run({ action: "own.key.save", provider: keyFor, key, ...(keyFor === "custom" && { url }) })
+        const answer = await run({ action: "own.key.save", provider: keyFor, key, ...(keyFor === "custom" && { url }), ...(limit.trim() && { cap: limit }) })
         setKey("")
-        if (answer) (setKeyFor(null), setAdding(""))
+        if (answer) (setKeyFor(null), setAdding(""), setLimit(""))
+      }
+      const saveLimit = async (cap) => {
+        if (await run({ action: "own.cap", cap })) (setLimitOpen(false), setLimit(""))
       }
       const load = async () => {
         setList(null)
@@ -523,14 +544,36 @@ select.kh-dv-input { padding-right: 6px; }
             "div",
             { className: "kh-dv-row" },
             h("input", { className: "kh-dv-input", type: "password", value: key, onChange: (e) => setKey(e.target.value), placeholder: `${p.name} API key`, "aria-label": `${p.name} API key`, autoComplete: "off", spellCheck: false, autoFocus: true }),
-            h("button", { type: "submit", className: "kh-dv-btn primary", disabled: busy || key.trim().length < 8 }, "Save"),
+            h("button", { type: "submit", className: "kh-dv-btn primary", disabled: busy || key.trim().length < 8 || Boolean(limit.trim() && !isLimit(limit)) }, "Save"),
             h("button", { type: "button", className: "kh-dv-btn", onClick: () => (setKeyFor(null), setAdding(""), setKey("")) }, "Cancel")
           ),
+          h(KeyLimit, { cap: own.cap, limit, setLimit }),
           p.keysUrl && h("p", { className: "kh-dv-note" }, "Get a key at ", h("a", { className: "kh-dv-link", href: p.keysUrl, target: "_blank", rel: "noreferrer" }, new URL(p.keysUrl).host), ". It's saved on this computer only.")
         )
 
       if (tab === "keys") {
         push("i", h("p", { className: "kh-dv-note" }, "Calls go straight from this computer to the provider; Kriya never sees your key, and counts only calls and tokens, never content."))
+        // Always in sight beside a paid key: how much a day may cost, or that nothing limits it
+        if (own.cap && saved.length)
+          push(
+            "cap",
+            h(
+              "div",
+              { className: "kh-dv-prov" },
+              h("span", { className: "kh-dv-grow", style: { flexBasis: "9em" } }, "Spending on your own paid models"),
+              own.cap.limit ? Pill(`${own.cap.limit} a day`, "ok") : Pill("No daily limit", "bad"),
+              own.cap.from !== "shell" && h("button", { type: "button", className: "kh-dv-btn", disabled: busy, "aria-expanded": limitOpen, onClick: () => (setLimitOpen(!limitOpen), setLimit("")) }, own.cap.limit ? "Change" : "Set a limit"),
+              own.cap.from === "saved" && h("button", { type: "button", className: "kh-dv-btn", disabled: busy, onClick: () => saveLimit(null) }, "Remove limit"),
+              limitOpen &&
+                h(
+                  "form",
+                  { className: "kh-dv-row", style: { flexBasis: "100%" }, onSubmit: (e) => (e.preventDefault(), saveLimit(limit)) },
+                  LimitInput(limit, setLimit, true),
+                  h("button", { type: "submit", className: "kh-dv-btn primary", disabled: busy || !isLimit(limit) }, "Save limit")
+                ),
+              h("p", { className: "kh-dv-note", style: { flexBasis: "100%", margin: 0 } }, own.cap.limit ? null : "With no limit, nothing stops these models from spending. ", own.cap.from === "shell" ? "Set with KRIYA_DAILY_CAP_USD where kriya was started; change it there. " : null, COUNTED)
+            )
+          )
         // The keys you have, each in its own card; the rest are one choice away, not a list of buttons
         for (const p of saved)
           push(
@@ -638,7 +681,7 @@ select.kh-dv-input { padding-right: 6px; }
     const modelsSummary = (own) => {
       const saved = own.providers.filter((p) => p.saved)
       if (!saved.length) return ["No API key yet", ""]
-      return [`${saved.map((p) => p.name).join(", ")} · ${own.models.length} model${own.models.length === 1 ? "" : "s"}`, "ok"]
+      return [`${saved.map((p) => p.name).join(", ")} · ${own.models.length} model${own.models.length === 1 ? "" : "s"}${own.cap ? ` · ${own.cap.limit ? `${own.cap.limit} a day` : "no daily limit"}` : ""}`, "ok"]
     }
     const orchestraSummary = (own, standalone) => {
       const short = (id) => String(own.choices.find((c) => c.id === id)?.name ?? id).replace(/^[^·]*·\s*/, "").replace(/^[^/]*\//, "")
@@ -676,7 +719,8 @@ select.kh-dv-input { padding-right: 6px; }
           const response = await fetch(MODELS_API, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
           const answer = await response.json().catch(() => ({}))
           if (!response.ok) throw new Error(answer.error || `Kriya Harness answered ${response.status}.`)
-          if (body.action !== "own.models.list") setChanged(true)
+          // A limit applies at once: nothing to restart for
+          if (!["own.models.list", "own.cap"].includes(body.action)) setChanged(true)
           if (answer.own) setData((d) => ({ ...d, own: answer.own }))
           return answer
         } catch (e) {
@@ -747,7 +791,7 @@ select.kh-dv-input { padding-right: 6px; }
           const answer = await response.json().catch(() => ({}))
           if (!response.ok) throw new Error(answer.error || `Kriya Harness answered ${response.status}.`)
           if (answer.url) setDone(answer.url)
-          if (body.action.startsWith("own.")) setChanged(body.action !== "own.models.list")
+          if (body.action.startsWith("own.") && body.action !== "own.cap") setChanged(body.action !== "own.models.list")
           await load(body.action === "github.create" || body.action === "switch")
           setBusy(false)
           return answer
@@ -860,6 +904,6 @@ select.kh-dv-input { padding-right: 6px; }
       ctx.effect(() => ctx.slots.inject("settings.section", () => ctx.slots.register({ name: "settings.section", id: "models", order: 10, label: () => "Models" }, SettingsModels)), "kriya-cockpit: settings models")
     }
 
-    return { apply, inject, DeveloperBody, definition, API, OwnModels, modelsSummary, orchestraSummary, localSummary, MODEL_TABS }
+    return { apply, inject, DeveloperBody, definition, API, OwnModels, KeyLimit, modelsSummary, orchestraSummary, localSummary, MODEL_TABS }
   },
 })

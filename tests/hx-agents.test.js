@@ -9,9 +9,13 @@ import { agentsEngine, agentsRoute, parseMention } from "../plugins/agents/index
 import { agentLocks, AgentError, agentPrompt, allowedTools, BUILTINS, capResult, loadAgents, parallelSafe, parseAgent, pathAllowed, planAgentImport, RESULT_CHARS, resolveModel } from "../src/agents.js"
 import { spikeRun, toolNames } from "./fixtures/hx/spike.js"
 import { switchedRun } from "./fixtures/hx/silent.js"
+import { freshHome } from "./helpers.js"
 
 // Harness 3.0 HX7: named subagents (HXD-07; Kriya-Tavi docs/kriya-harness/upgrade_3.0/
 // AGENTS_AND_PARALLELISM.md §3). Pure rules first, then the real pinned DSH with a scripted model.
+
+// For the whole file: a test must never reach the person's own ~/.kriya
+freshHome()
 
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), "kriya-ag-")))
 const def = (front, body = "Do the job.") => `---\n${front}\n---\n${body}\n`

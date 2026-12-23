@@ -8,6 +8,7 @@ import { effortFor, LEVELS } from "./effort.js"
 import { leanDeny } from "./lean.js"
 import { RESERVED_COMMANDS } from "./commands.js"
 import { loadCustomModes } from "./custom-modes.js"
+import { mergedOn } from "./modes.js"
 import { CATALOG_NAMES, HIDE, MODE_CATALOG, MODE_GROUPS, pickWork3 } from "./mode-catalog.js"
 
 export const workModesOn = (env = process.env) => env.KRIYA_WORK_MODES === "on"
@@ -122,9 +123,9 @@ export const NEW_MODES = Object.freeze(
     ]),
   ),
 )
-// Harness 3.0 custom modes (HX5, src/custom-modes.js; KRIYA_CUSTOM_MODES=on with modes3): each session's own
+// Harness 3.0 custom modes (HX5, src/custom-modes.js; part of modes3): each session's own
 // modes, read once when its lead first asks (session start) and kept for the session, never re-read mid-turn
-export const customModesOn = (env = process.env) => modes3On(env) && env.KRIYA_CUSTOM_MODES === "on"
+export const customModesOn = (env = process.env) => modes3On(env) && mergedOn("KRIYA_CUSTOM_MODES", env)
 const builtIn = (name) => WORK_MODES[name] ?? (Object.hasOwn(NEW_MODES, name) ? NEW_MODES[name] : undefined)
 const sessionModes = new Map()
 /** The session's custom modes and what was refused, loaded at its start; undefined when off */
