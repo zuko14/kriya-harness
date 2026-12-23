@@ -131,7 +131,8 @@ async function walk(browser, origin, steps, waitMs, picture) {
     doing.catch(() => {
       throw new Stopped(`${words}: it is covered, turned off or gone`)
     })
-  const timeout = waitMs
+  // Acting on a thing that is there: a busy computer may need a moment, whatever the wait for things to show is
+  const timeout = Math.max(waitMs, STEP_MS)
   const take = async (s) => {
     if (s.do === "open") {
       // An error with nothing in it is a navigation that failed, and only its response says which

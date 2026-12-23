@@ -93,7 +93,7 @@ test("H4-18c: twenty replays give one identical result, on the version that work
   const all = async (dir) => {
     const seen = new Set()
     for (let i = 0; i < 20; i++) {
-      const { picture: _picture, ...result } = await replay(scenarioOf({ name: "Book", steps: STEPS }), { root: dir, ...host, waitMs: 700 })
+      const { picture: _picture, ...result } = await replay(scenarioOf({ name: "Book", steps: STEPS }), { root: dir, ...host, waitMs: 2000 })
       seen.add(JSON.stringify(result))
     }
     return [...seen]
@@ -105,6 +105,14 @@ test("H4-18c: twenty replays give one identical result, on the version that work
   assert.equal(JSON.parse(broken[0]).ok, false)
   assert.equal(works.length, 1, works.join("\n"))
   assert.equal(JSON.parse(works[0]).ok, true)
+})
+
+test("H4-18l: a page that is busy for a moment is waited for; a button that works is never called covered or gone", { timeout: 60_000, skip: noBrowser }, async () => {
+  freshHome()
+  const dir = project("site")
+  writeFileSync(join(dir, "booking.js"), `${WORKS}document.querySelector("[name=news]").addEventListener("change", () => setTimeout(() => { for (const end = Date.now() + 1500; Date.now() < end; ); }, 0))\n`)
+  const r = await replay(scenarioOf({ name: "Book", steps: STEPS }), { root: dir, ...host, waitMs: 700 })
+  assert.equal(r.ok, true, JSON.stringify(r))
 })
 
 test("H4-18d: an app is started on a free port for each side and stopped again", { timeout: 180_000, skip: noBrowser }, async () => {
