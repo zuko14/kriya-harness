@@ -79,6 +79,24 @@ test("HXR-161f: on Windows only the parents are asked for, by number; one row, n
   assert.equal(asked.length, before, "only a process number ever reaches the script")
 })
 
+test("HXR-246: a parent's number that another process took later isn't a parent, so a session elsewhere never locks the person out", () => {
+  const b = (s) => Buffer.from(s).toString("base64")
+  const row = (pid, parent, args, born) => `${pid} ${parent} ${b("node.exe")} ${b(args)} ${born}\r\n`
+  const inside = (...rows) => insideSession({ pid: 9, platform: "win32", run: () => rows.join("") })
+  const session = "node C:\\x\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"
+  const me = row(9, 8, "node kriya.js skills link x", "20261224120847.500000+000")
+  // Number 7 started the shell and ended; a session got its number since
+  assert.equal(inside(me, row(8, 7, "pwsh", "20261224115800.000000+000"), row(7, 1, session, "20261224120846.000001+000")), false)
+  // A real parent is older, or as old to the clock's tick
+  assert.equal(inside(me, row(8, 7, "pwsh", "20261224115800.000000+000"), row(7, 1, session, "20261224115759.999999+000")), true)
+  assert.equal(inside(me, row(8, 1, session, "20261224120847.500000+000")), true)
+  // The clock's offset is part of the time: 01:30 at +120 is before 00:45 at +060
+  assert.equal(inside(row(9, 8, "node", "20261025004500.000000+060"), row(8, 1, session, "20261025013000.000000+120")), true)
+  assert.equal(inside(row(9, 8, "node", "20261025013000.000000+120"), row(8, 1, session, "20261025004500.000000+060")), false)
+  // A time Windows doesn't give leaves the parent counted
+  assert.equal(inside(me, row(8, 1, session, "")), true)
+})
+
 test("HXR-161d: a shell command that takes the marker away is refused; one that only reads about it isn't", () => {
   for (const c of ["KRIYA_AGENT_SHELL= kriya hooks trust --yes", "KRIYA_AGENT_SHELL=0 kriya pack write", 'export KRIYA_AGENT_SHELL=""', "unset FOO KRIYA_AGENT_SHELL; kriya pack write", "env -u KRIYA_AGENT_SHELL kriya link remove x", "env --unset=KRIYA_AGENT_SHELL kriya", '$env:KRIYA_AGENT_SHELL = ""; kriya pack write', "Remove-Item Env:KRIYA_AGENT_SHELL"]) assert.ok(hidesSession(c), c)
   for (const c of ["grep -rn KRIYA_AGENT_SHELL src", "KRIYA_AGENT_SHELL=1 kriya mcp", "echo $KRIYA_AGENT_SHELL", '[ "$KRIYA_AGENT_SHELL" = 1 ] && echo inside', "grep 'process.env.KRIYA_AGENT_SHELL === \"1\"' bin/kriya.js", "npm test"]) assert.ok(!hidesSession(c), c)

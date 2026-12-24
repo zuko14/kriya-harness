@@ -8,7 +8,7 @@ import { test } from "node:test"
 
 import { writeDevice } from "../src/store.js"
 import { startFakeKriya } from "./fake-kriya.js"
-import { freshHome, ROOT } from "./helpers.js"
+import { freshHome, ROOT, stopped } from "./helpers.js"
 
 // `kriya` (the Web UI profile) boots the real DSH web app on 127.0.0.1,
 // which refuses requests without its own session token, and stopping kriya
@@ -51,8 +51,7 @@ test("the Web UI runs on loopback, needs its token, and stops with kriya", { tim
     assert.equal(status, 401, output.replace(/[A-Za-z0-9_-]{43}/g, "<token>").slice(0, 2000))
     assert.doesNotMatch(output, /startup failed|did not activate/)
   } finally {
-    child.kill("SIGTERM")
-    await new Promise((done) => child.on("exit", done))
+    await stopped(child)
     let free = false
     for (let i = 0; i < 20 && !free; i++) {
       await new Promise((done) => setTimeout(done, 500))

@@ -24,15 +24,15 @@ window.__ModuleLoader__.load({
 .kh-wm-chip::before { content: ""; position: absolute; inset: -6px 0; }
 .kh-wm-chip:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .kh-wm-chip:focus-visible, .kh-wm-row:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: -2px; }
-.kh-wm-chip b { color: var(--dsw-alias-label-primary); font-weight: 600; }
+.kh-wm-chip b { color: var(--dsw-alias-label-primary); font-weight: 560; }
 .kh-wm-chip.on { border-color: var(--dsw-alias-link); }
 .kh-wm-pop { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 1000; box-sizing: border-box; width: min(360px, calc(100vw - 24px)); max-height: min(50vh, 560px); overflow: auto; padding: 6px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-l1, var(--dsw-alias-bg-primary, Canvas)); color: var(--dsw-alias-label-primary); box-shadow: 0 8px 28px rgba(0,0,0,.18); }
-.kh-wm-group { margin: 10px 10px 2px; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
+.kh-wm-group { margin: 10px 10px 2px; font-size: 12px; font-weight: 560; color: var(--dsw-alias-label-secondary); }
 .kh-wm-row { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; min-height: 44px; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .kh-wm-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .kh-wm-row[aria-checked="true"] { background: var(--dsw-alias-interactive-bg-hover); }
 .kh-wm-row[aria-checked="true"] .kh-wm-name::after { content: " ✓"; color: var(--dsw-alias-link); }
-.kh-wm-name { font-size: 13px; font-weight: 600; }
+.kh-wm-name { font-size: 13px; font-weight: 560; }
 .kh-wm-what { font-size: 12px; line-height: 1.4; color: var(--dsw-alias-label-secondary); }
 .kh-wm-guar { font-size: 12px; line-height: 1.4; color: var(--dsw-alias-link); }
 .kh-wm-err { position: sticky; top: -6px; z-index: 1; margin: -6px -6px 4px; padding: 10px 16px; border-radius: 12px 12px 0 0; background: inherit; font-size: 13px; line-height: 1.4; color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }

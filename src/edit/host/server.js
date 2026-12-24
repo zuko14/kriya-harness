@@ -50,7 +50,7 @@ const MAX_BODY = 4 * 1024 * 1024
 // The Studio app, built by `npm run build:studio` (ED6)
 const STUDIO = join(import.meta.dirname, "..", "..", "..", "studio", "dist")
 // The Studio's three type faces (OFL-1.1, the harness's own: THIRD_PARTY_NOTICES.md), from this origin, so its policy stays 'self'
-const STUDIO_FILES = { "/": ["index.html", "text/html; charset=utf-8"], "/studio.js": ["studio.js", "text/javascript"], "/studio.css": ["studio.css", "text/css"], "/fonts/geist.woff2": ["fonts/geist.woff2", "font/woff2"], "/fonts/fraunces.woff2": ["fonts/fraunces.woff2", "font/woff2"], "/fonts/jetbrains-mono.woff2": ["fonts/jetbrains-mono.woff2", "font/woff2"] }
+const STUDIO_FILES = { "/": ["index.html", "text/html; charset=utf-8"], "/studio.js": ["studio.js", "text/javascript"], "/studio.css": ["studio.css", "text/css"], "/fonts/geist.woff2": ["fonts/geist.woff2", "font/woff2"], "/fonts/newsreader.woff2": ["fonts/newsreader.woff2", "font/woff2"], "/fonts/jetbrains-mono.woff2": ["fonts/jetbrains-mono.woff2", "font/woff2"] }
 const TYPES = { ".mp4": "video/mp4", ".mov": "video/quicktime", ".m4a": "audio/mp4", ".wav": "audio/wav", ".mp3": "audio/mpeg", ".jpg": "image/jpeg", ".json": "application/json" }
 
 // An inline icon, so the browser doesn't ask for /favicon.ico (a 404 in the console)

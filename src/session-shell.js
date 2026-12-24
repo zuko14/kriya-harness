@@ -15,18 +15,24 @@ const isSession = ({ exe, args }) => /^node/i.test(exe) && SESSION.test(args)
 
 // Only the parents, one at a time by their number, and without a single cmdlet: with a bare environment PowerShell has no
 // list of its modules, and looking for the one that has Get-CimInstance took it more than 30 seconds.
-// One line each: number, parent, and the name and the command line in base64
+// One line each: number, parent, the name and the command line in base64, and when it started
 const PARENTS = (pid) =>
-  `$p = ${pid}; $seen = @{}; function b($s) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$s)) }; while ($p -and -not $seen[[string]$p] -and $seen.Count -lt 100) { $seen[[string]$p] = 1; $next = 0; foreach ($r in ([wmisearcher]('SELECT ProcessId,ParentProcessId,Name,CommandLine FROM Win32_Process WHERE ProcessId=' + $p)).Get()) { [Console]::Out.WriteLine((@($r.ProcessId, $r.ParentProcessId, (b $r.Name), (b $r.CommandLine)) -join ' ')); $next = $r.ParentProcessId }; $p = $next }`
+  `$p = ${pid}; $seen = @{}; function b($s) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$s)) }; while ($p -and -not $seen[[string]$p] -and $seen.Count -lt 100) { $seen[[string]$p] = 1; $next = 0; foreach ($r in ([wmisearcher]('SELECT ProcessId,ParentProcessId,Name,CommandLine,CreationDate FROM Win32_Process WHERE ProcessId=' + $p)).Get()) { [Console]::Out.WriteLine((@($r.ProcessId, $r.ParentProcessId, (b $r.Name), (b $r.CommandLine), $r.CreationDate) -join ' ')); $next = $r.ParentProcessId }; $p = $next }`
+
+// WMI's time, "20261224120847.930715+060" (local, then minutes ahead of UTC), as microseconds; NaN when there is none
+function startedAt(time) {
+  const [, y, mo, d, h, mi, s, micro, ahead] = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)\.(\d{6})([+-]\d{3})/.exec(time ?? "") ?? []
+  return Date.UTC(y, mo - 1, d, h, mi - ahead, s) * 1000 + Number(micro)
+}
 
 export function windowsParents(pid, run = execFileSync) {
   if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("not a process number")
   const said = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", PARENTS(pid)], { encoding: "utf8", timeout: 30_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })
   const text = (b) => Buffer.from(b ?? "", "base64").toString()
-  return said.split(/\r?\n/).filter((l) => /^\d+ \d+ /.test(l)).map((l) => l.split(" ")).map(([at, parent, exe, args]) => [at, parent, text(exe), text(args)])
+  return said.split(/\r?\n/).filter((l) => /^\d+ \d+ /.test(l)).map((l) => l.split(" ")).map(([at, parent, exe, args, started]) => [at, parent, text(exe), text(args), startedAt(started)])
 }
 
-/** pid → { parent, exe, args }, or undefined when there is no such process; throws when nothing can be looked at */
+/** pid → { parent, exe, args, started (Windows only) }, or undefined when there is no such process; throws when nothing can be looked at */
 function lookup(platform, start, run) {
   if (platform === "linux")
     return (pid) => {
@@ -47,7 +53,7 @@ function lookup(platform, start, run) {
           .split("\n")
           .map((l) => /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(l)?.slice(1))
           .filter(Boolean)
-  const table = new Map(rows.map(([pid, parent, exe, args]) => [Number(pid), { parent: Number(parent), exe, args }]))
+  const table = new Map(rows.map(([pid, parent, exe, args, started]) => [Number(pid), { parent: Number(parent), exe, args, started }]))
   return (pid) => table.get(pid)
 }
 
@@ -62,7 +68,14 @@ export function insideSession({ pid = process.pid, platform = process.platform, 
     let at = find(pid)
     if (!at) return platform !== "win32"
     // Bounded: on Windows a parent's number may be another process's by now, even a child's
-    for (let i = 0; at && i < 100; i++, at = find(at.parent)) if (isSession(at)) return true
+    for (let i = 0; at && i < 100; i++) {
+      if (isSession(at)) return true
+      const parent = find(at.parent)
+      // Started after its child: the parent ended and Windows gave its number away. Counting it would shut the person
+      // out of their own commands whenever a session got the number of what once opened their terminal
+      if (parent?.started > at.started) return false
+      at = parent
+    }
     return false
   } catch {
     return platform !== "win32"

@@ -19,7 +19,7 @@ window.__ModuleLoader__.load({
     const CSS = `
 .kh-ag { height: 100%; overflow: auto; color: var(--dsw-alias-label-primary); font-size: 13px; }
 .kh-ag-sec { padding: 10px 12px; border-bottom: 1px solid var(--dsw-alias-border-l2); }
-.kh-ag-h { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
+.kh-ag-h { margin: 0 0 6px; font-size: 13px; font-weight: 560; color: var(--dsw-alias-label-secondary); }
 .kh-ag-form { display: flex; gap: 8px; }
 .kh-ag-in { flex: 1; min-width: 0; min-height: 44px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; font: inherit; }
 .kh-ag-btn { min-height: 44px; min-width: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }

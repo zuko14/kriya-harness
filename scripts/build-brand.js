@@ -16,7 +16,7 @@ const OUT = join(ROOT, "plugins", "brand", "client.js")
 // Variable fonts (OFL-1.1, notices in THIRD_PARTY_NOTICES.md), Latin subsets
 export const FONTS = [
   { family: "KH Geist", file: "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2", weight: "100 900" },
-  { family: "KH Fraunces", file: "@fontsource-variable/fraunces/files/fraunces-latin-full-normal.woff2", weight: "100 900" },
+  { family: "KH Newsreader", file: "@fontsource-variable/newsreader/files/newsreader-latin-opsz-normal.woff2", weight: "200 800" },
   { family: "KH JetBrains Mono", file: "@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2", weight: "100 800" },
 ]
 

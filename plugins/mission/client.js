@@ -37,7 +37,7 @@ window.__ModuleLoader__.load({
 .kh-page .kh-rb-max { width: auto; }
 .kh-rb-tog { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
 .kh-rb-tog input { width: 18px; height: 18px; accent-color: var(--dsw-alias-link); }
-.kh-mc-badge { position: absolute; top: -8px; right: -5px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--dsw-alias-state-warn-label, #8f4c1f); color: var(--dsw-alias-label-primary-inverted, #fff); font-size: 10px; line-height: 16px; text-align: center; font-weight: 700; box-sizing: border-box; }
+.kh-mc-badge { position: absolute; top: -8px; right: -5px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--dsw-alias-state-warn-label, #8f4c1f); color: var(--dsw-alias-label-primary-inverted, #fff); font-size: 11px; line-height: 16px; text-align: center; font-weight: 600; box-sizing: border-box; }
 `
     function installStyles() {
       const tag = document.createElement("style")

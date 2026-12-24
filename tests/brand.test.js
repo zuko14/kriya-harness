@@ -38,10 +38,26 @@ test("each profile links the brand package next to the bundle", () => {
   assert.equal(brand.dsh.client.platform, "web")
 })
 
+test("every Kriya page keeps to one type scale and to font tokens that exist", () => {
+  const scale = [11, 12, 13, 14, 15, 17, 18, 20, 24, 26, 28, 30, 32, 34, 44, 56]
+  const weights = [380, 400, 420, 460, 500, 560, 600]
+  // The tokens DSH's theme defines; a name it doesn't falls back to the system's monospace unnoticed
+  const defined = readFileSync(join(ROOT, "node_modules/@deepseek-ai/dsh-client-ui-theme/lib/client.js"), "utf8")
+  for (const plugin of readdirSync(join(ROOT, "plugins"))) {
+    const file = join(ROOT, "plugins", plugin, ...(plugin === "brand" ? ["src"] : []), "client.js")
+    if (!existsSync(file)) continue
+    const css = readFileSync(file, "utf8")
+    for (const [, size] of css.matchAll(/font-size: ?([\d.]+)px/g)) assert.ok(scale.includes(Number(size)), `${plugin}: ${size}px`)
+    for (const [, weight] of css.matchAll(/font-weight: ?(\d+)(?=[;}\s])(?! \d)/g)) assert.ok(weights.includes(Number(weight)), `${plugin}: weight ${weight}`)
+    for (const [, token] of css.matchAll(/font-family: ?var\((--[\w-]+)/g)) assert.ok(defined.includes(`${token}:`), `${plugin}: ${token}`)
+    assert.doesNotMatch(css.replaceAll(/::first-letter \{[^}]*\}/g, ""), /text-transform: ?uppercase/, `${plugin}: no all-caps labels`)
+  }
+})
+
 test("the built module is current and embeds the three fonts", () => {
   const built = readFileSync(join(ROOT, "plugins", "brand", "client.js"), "utf8")
   assert.equal(built, build())
-  for (const family of ["KH Geist", "KH Fraunces", "KH JetBrains Mono"])
+  for (const family of ["KH Geist", "KH Newsreader", "KH JetBrains Mono"])
     assert.match(built, new RegExp(`font-family: "${family}"; .*src: url\\(data:font/woff2;base64,`))
   assert.doesNotMatch(built, /https?:\/\/(?!www\.w3\.org)/, "nothing is fetched from the network")
 })
@@ -265,9 +281,34 @@ test("text contrast holds on every glass pane, over every part of the ground, in
   }
 })
 
+test("text contrast holds on the start screen, under all of its light and out at its edges, in both schemes", () => {
+  const T = loadClient().exports.TOKENS
+  for (const [scheme, i] of [["light", 0], ["dark", 1]]) {
+    const on = (hex, ...lights) => lights.reduce((ground, light) => over(T[light][i], ground), hex)
+    const paper = T["--dsw-alias-bg-base"][i]
+    const grounds = [on(paper, "--kh-dawn"), on(paper, "--kh-dawn", "--kh-halo"), on(paper, "--kh-horizon"), on(paper, "--kh-deep")]
+    const check = (label, ground, min) => {
+      const ratio = contrast(T[label][i], ground)
+      assert.ok(ratio >= min, `${label} over ${ground} (${scheme}): ${ratio.toFixed(2)} < ${min}`)
+    }
+    for (const ground of grounds) {
+      check("--dsw-alias-label-primary", ground, 7)
+      check("--dsw-alias-label-secondary", ground, 4.5)
+      // The composer: its clear glass, and the light on its top edge
+      for (const pane of [on(ground, "--kh-glass-clear"), on(ground, "--kh-glass-clear", "--kh-chip")]) {
+        check("--dsw-alias-label-primary", pane, 7)
+        check("--dsw-alias-label-secondary", pane, 4.5)
+        // The placeholder: a step brighter here than DSH's caption colour
+        check("--dsw-alias-label-tertiary", pane, 3.5)
+      }
+    }
+  }
+})
+
 test("panes turn solid where transparency is reduced or glass can't be drawn", () => {
   const { CSS } = loadClient().exports
   assert.match(CSS, /@media \(prefers-reduced-transparency: reduce\)[^@]*--kh-blur: none !important/)
+  assert.match(CSS, /@media \(prefers-reduced-transparency: reduce\)[^@]*--kh-glass-clear: var\(--dsw-alias-bg-layer-2\) !important[^@]*--kh-lens-blur: none/)
   assert.match(CSS, /@supports not \(\(backdrop-filter: blur\(1px\)\)[^@]*--kh-glass: var\(--dsw-alias-bg-layer-1\) !important/)
 })
 
@@ -294,6 +335,8 @@ test("pinned DSH still has the structures the theme relies on", () => {
   const slot = conversation.indexOf('renderSlot("conversation.hero.brand.mark"', hitbox)
   const title = conversation.indexOf("HeroShell_module_css_default.titleGroup", slot)
   assert.ok(hitbox > 0 && slot > hitbox && title > slot, "hero: mark slot inside a span followed by the title group")
+  // The start screen's light is under the conversation: the panel DSH paints solid is the one made clear
+  assert.match(conversation, /\.wSkVaW_root\{background:var\(--dsw-alias-bg-base\)/)
   assert.match(dshClient("dsh-client-ui-layout"), /const productTitle = "DeepSeek Harness"/)
   const sidebar = dshClient("dsh-client-ui-sidebar")
   assert.match(sidebar, /renderSlot\("sidebar\.brand\.mark"/)

@@ -10,7 +10,7 @@ import { kriyaIndex } from "../plugins/brand/index.js"
 import { rebrand } from "../src/launch.js"
 import { writeDevice } from "../src/store.js"
 import { startFakeKriya } from "./fake-kriya.js"
-import { freshHome, ROOT } from "./helpers.js"
+import { freshHome, ROOT, stopped } from "./helpers.js"
 
 // KB-* (owner, 2026-11-06: "completely this was a Kriya harness product"):
 // what a person sees says Kriya Harness: the terminal lines, the page title
@@ -92,8 +92,7 @@ test("KB-04: the Web UI's terminal lines and page title say Kriya Harness", { ti
     assert.match(page, /<title>Kriya Harness<\/title>/)
     assert.doesNotMatch(page, /<title>DeepSeek Harness<\/title>/)
   } finally {
-    child.kill("SIGTERM")
-    await new Promise((done) => child.on("exit", done))
+    await stopped(child)
     await fake.close()
   }
 })

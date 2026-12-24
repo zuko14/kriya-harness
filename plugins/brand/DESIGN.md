@@ -17,9 +17,22 @@ K is embroidered thread with a terracotta leaf where its strokes meet.
 
 The start screen stitches the K. Before the first message, the mark is drawn
 as a running stitch in saffron thread, then fills in, then the question
-appears under it, all in a soft pool of light (`--kh-halo`). It plays once
-per page load and never moves again (reduced motion: drawn complete).
-Everything else stays quiet so this lands.
+appears under it. It plays once per page load and never moves again (reduced
+motion: drawn complete). Everything else stays quiet so this lands.
+
+The K sits in a **lens**, a hoop of liquid glass (`.kh-lens`): light caught
+on its top, saffron warmth gathered at its foot, a rim that is brighter
+where the light meets it. Running stitches orbit it (`.kh-orbits`), with one
+saffron bead and one teal, and fade out before they reach the question.
+
+This screen has its own light, over the whole window and under the sidebar
+too, so the panes have something to bend: deep teal at the K (`--kh-dawn`,
+`--kh-halo`), a little of it again low down (`--kh-horizon`), near black at
+the edges (`--kh-deep`). DSH paints the conversation in solid Paper over the
+ground; only here is it made clear. The light is a saturated teal, not the
+pale `#6CC0B8` of links: pale at a low alpha reads as grey. The composer is
+clearer glass than elsewhere (`--kh-glass-clear`). In a low window the light
+and the orbits shrink to what fits above the lens; under 640 px the orbits go.
 
 ## Colour
 
@@ -49,7 +62,8 @@ surfaces are made of, not their hue.
 - **The ground.** Paper with a fine grain, lit by two faint lights: teal
   from the top (`--kh-ground-a`, 12 % light / 10 % dark) and saffron warmth
   from the bottom right (`--kh-ground-b`, 9 % / 6 %). It is the only
-  gradient, and it is light, never decoration on text or controls.
+  gradient outside the start screen, and it is light, never decoration on
+  text or controls.
 - **Panes.** The sidebar floats inset from the window edges as a thin
   pane (`--kh-glass`); the composer, the approval card and Settings are
   thick panes (`--kh-glass-thick`), because text is typed or read there.
@@ -85,7 +99,7 @@ gets a solid 1 px edge.
 
 Kriya's own pages in the main column (Run board, Automations, Memory, Hooks,
 Review and the rest) share one set of classes, `.kh-page` in `src/client.js`:
-a Fraunces heading at the same place on every page, glass cards, chip
+a Newsreader heading at the same place on every page, glass cards, chip
 buttons, fields in a well, and status tags whose colour is only ever a dot
 beside the word. A page's plugin styles only what no other page has.
 
@@ -95,11 +109,29 @@ beside the word. A page's plugin styles only what no other page has.
   grotesk for a tool read for hours; different from both DSH's system stack
   and the Kriya app's Inter, so the harness is recognisably its own room in
   the same house.
-- **Fraunces** (variable, soft optical sizes): the start-screen question
-  and the sidebar name. Kriya's display face. Replies keep Geist headings:
-  DSH sets them through shorthand font tokens with computed sizes, which a
-  family override can't touch safely.
+- **Newsreader** (variable, its display cut): the start-screen question, a
+  page's title, a section's heading, an empty state's first line, the big
+  figure on Activity & cost, the sidebar name and a reply's first three
+  heading levels. Light and sharp at size, so a heading leads by its shape,
+  not by weight. For a reply only the family and weight change: the size
+  stays DSH's and follows the reader's setting.
 - **JetBrains Mono**: code, diffs, the terminal. Kriya's code face.
+
+One scale, for every Kriya page and panel (`tests/brand.test.js` holds it):
+
+| Use | Face | Size |
+| --- | --- | --- |
+| Start-screen question | Newsreader 380 | 44 (30 on a phone) |
+| Page title | Newsreader 400 | 34 (28 on a phone) |
+| Section heading, empty state | Newsreader 460 | 20 |
+| Card title, figure | Geist 560 | 14–18 |
+| Text, buttons | Geist 400, 500 | 14 |
+| Side text, panel headings, labels | Geist 400–560 | 13 |
+| Tags, captions, code in a panel | Geist, JetBrains Mono | 12 |
+| Badges | Geist | 11 |
+
+The title and section rules are written once, in `PAGE_CSS`; a page adds its
+own margins only. Code uses `--ds-font-family-code`, DSH's own token.
 
 Fonts are embedded in the plugin (the UI works offline on 127.0.0.1); a font
 chosen in Settings still takes precedence over these.
@@ -107,13 +139,13 @@ chosen in Settings still takes precedence over these.
 ## Rules
 
 - No all-caps labels, no monospace for labels. The only gradients are the
-  ground's light and the halo behind the start screen's K.
+  ground's light, and the start screen's light, lens and composer sheen.
 - One signature motion (the stitch). Beyond it, only feedback: hover and
   focus ease in over 160–240 ms, a pressed send or New Session gives a
   little; none of it plays with reduced motion.
 - Contrast: body text at least 7:1 on Paper in both schemes; secondary text
   at least 4.5:1, also on every glass pane laid over every part of the
-  ground (tested).
+  ground, and under all of the start screen's light at once (tested).
 - Layout and behaviour stay DSH's: the material never moves, hides or
   resizes DSH's controls (its only removal is the scroll fade painted in
   the old solid sidebar colour).

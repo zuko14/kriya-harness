@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { execFileSync, spawn } from "node:child_process"
+import { execFileSync } from "node:child_process"
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
@@ -7,8 +7,8 @@ import { join } from "node:path"
 import { test } from "node:test"
 
 import { safeRealpath } from "../src/skill-switches.js"
-import { QUIET, spikeRun } from "./fixtures/hx/spike.js"
-import { freshHome, ROOT } from "./helpers.js"
+import { app } from "./fixtures/hx/app.js"
+import { spikeRun } from "./fixtures/hx/spike.js"
 
 // Harness 4.x Wave N1 on the real, pinned DSH with scripted models: a commit in Ask mode in a repository whose
 // settings name programs (F4-01), and a 64k model compacting in Kriya Standard (H4-21). Nothing leaves this machine.
@@ -96,37 +96,6 @@ async function localModel(tool = () => undefined) {
   })
   await new Promise((done) => server.listen(0, "127.0.0.1", done))
   return { requests, url: `http://127.0.0.1:${server.address().port}/v1`, close: () => new Promise((done) => (server.closeAllConnections(), server.close(done))) }
-}
-
-async function app(url, cwd) {
-  const probe = createServer().listen(0, "127.0.0.1")
-  await new Promise((done) => probe.on("listening", done))
-  const { port } = probe.address()
-  await new Promise((done) => probe.close(done))
-  const child = spawn(process.execPath, [join(ROOT, "bin", "kriya.js"), "--standalone", "--kriya-presets", "--local-model", url, "--no-open", "--port", String(port)], { cwd, env: { ...process.env, ...QUIET, KRIYA_HOME: freshHome() } })
-  let output = ""
-  for (const stream of [child.stdout, child.stderr]) stream.on("data", (d) => (output += d))
-  const until = async (find, what, seconds = 60) => {
-    for (let i = 0; i < seconds * 10; i++) {
-      const found = await find()
-      if (found) return found
-      await new Promise((done) => setTimeout(done, 100))
-    }
-    throw new Error(`${what}\n${output.replace(/token=[\w-]+/g, "token=<token>").slice(-3000)}`)
-  }
-  const [, token] = await until(() => new RegExp(`http://127\\.0\\.0\\.1:${port}/\\?token=([\\w-]+)`).exec(output), "the Web UI didn't start", 120)
-  const origin = `http://127.0.0.1:${port}`
-  const first = await fetch(`${origin}/?token=${token}`, { redirect: "manual" })
-  const cookie = first.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ")
-  // DSH's own session API, as its page calls it
-  const call = async (method, request) => {
-    const r = await fetch(`${origin}/api/${method}`, { method: "POST", headers: { cookie, origin, "content-type": "application/json" }, body: JSON.stringify({ type: "client-request", rpcId: crypto.randomUUID(), method, payload: { args: { request } } }) })
-    const { result } = await r.json()
-    assert.equal(result?.ok, true, `${method}: ${JSON.stringify(result)}`)
-    return result.value
-  }
-  const get = (path) => fetch(`${origin}${path}`, { headers: { cookie, origin } })
-  return { call, get, until, output: () => output, stop: () => new Promise((done) => (child.on("exit", done), child.kill("SIGTERM"))) }
 }
 
 test("H4-21d: in the app a 64k model compacts in Kriya Standard once it must, not before; in DSH's standard it never does (real DSH)", { timeout: 300_000 }, async () => {

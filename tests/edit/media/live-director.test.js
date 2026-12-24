@@ -146,8 +146,8 @@ test("ET-LD-UI: the Build Strip follows a real make while history stays put; the
     await page.evaluate(() => window.__studio.setMode("direct"))
     await page.getByRole("tab", { name: "Brief" }).click()
     // The material's faces, from the Studio's own origin
-    const faces = await page.evaluate(async () => { await document.fonts.load('15px "KS Geist"'); await document.fonts.load('20px "KS Fraunces"'); await document.fonts.load('13px "KS JetBrains Mono"'); return [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family) })
-    for (const face of ["KS Geist", "KS Fraunces", "KS JetBrains Mono"]) assert.ok(faces.includes(face), `${face} loaded`)
+    const faces = await page.evaluate(async () => { await document.fonts.load('15px "KS Geist"'); await document.fonts.load('20px "KS Newsreader"'); await document.fonts.load('13px "KS JetBrains Mono"'); return [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family) })
+    for (const face of ["KS Geist", "KS Newsreader", "KS JetBrains Mono"]) assert.ok(faces.includes(face), `${face} loaded`)
 
     // Look cards: each look on a frame of the footage; a card sets the select the make reads, and follows it
     const cards = page.getByRole("group", { name: "Colour looks, drawn on your footage" }).getByRole("button")
