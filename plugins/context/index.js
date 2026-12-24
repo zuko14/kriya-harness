@@ -3,7 +3,9 @@ import { ChangesError } from "../../src/changes.js"
 import { breakdown, CHARS_PER_TOKEN, composition, latestRequest, recordRequest, recordUsage } from "../../src/context-meter.js"
 import { confirmChecker, detectCheckers, diagnosticsState } from "../../src/diagnostics.js"
 import { forecast, modelClass, runsFrom, servedTierPrice } from "../../src/forecast.js"
+import { readServers } from "../../src/my-mcp.js"
 import { projectRecords, record } from "../../src/runrecord.js"
+import { causeText, readSession } from "../../src/session-usage.js"
 import { readSide } from "../../src/side.js"
 import { offFor } from "../../src/skill-switches.js"
 import { usageOf } from "../../src/usage.js"
@@ -224,7 +226,15 @@ export function engineView({ id, session, installed, last, tracker, home, env = 
   } catch {
     off = new Map()
   }
+  // H4-26: this session's run record added up; the tab shows the biggest tools, `kriya usage --session --json` all
+  let went
+  try {
+    went = cwd && env.KRIYA_RUN_RECORD === "on" ? readSession(cwd, id, { home, servers: readServers(home).map((s) => s.id) }) : undefined
+  } catch {
+    went = undefined
+  }
   return {
+    ...(went?.requests && { went: { ...went, tools: went.tools.slice(0, 8), lost: went.lost.map((l) => ({ ...l, why: causeText(l.cause) })) } }),
     cache,
     forecast: { ...f, mode: env.KRIYA_WORK || "default", cls, spentInput: cache.spent?.input ?? null, spentOutput: cache.spent?.output ?? null },
     spend: { side, children: cache.children },

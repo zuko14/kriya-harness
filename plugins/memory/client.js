@@ -18,6 +18,9 @@ window.__ModuleLoader__.load({
 
     const CSS = `
 .kh-me-note { gap: 10px; }
+.kh-page .kh-me-seg button { min-height: 44px; }
+.kh-me-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
+.kh-me-pair p { margin: 6px 0 0; overflow-wrap: anywhere; }
 .kh-me-note > p { overflow-wrap: anywhere; }
 .kh-me-foot { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; justify-content: space-between; }
 .kh-me-draft { min-height: 200px; font-family: var(--dsw-font-family-code, ui-monospace, monospace); font-size: 12.5px; }
@@ -93,7 +96,7 @@ window.__ModuleLoader__.load({
       return h("button", { type: "button", className: "kh-page-btn quiet danger", disabled, "aria-label": name ? `${asked ? sure : label}: ${name}` : undefined, onBlur: () => setAsked(false), onClick: () => (asked ? (setAsked(false), onSure()) : setAsked(true)) }, asked ? sure : label)
     }
 
-    function Note({ note, act, inPrompt, live }) {
+    function Note({ note, act, inPrompt, live, gone }) {
       const { busy, error, run } = useAct(act)
       const [text, setText] = useState(null)
       const editRef = useRef(null)
@@ -128,17 +131,19 @@ window.__ModuleLoader__.load({
             })
           : h("p", { dir: "auto" }, note.content),
         state === "untrusted" && !editing ? h("p", { className: "kh-page-dim" }, "Saved after Kriya read something from outside: the web, a server or another session. Confirm it only if you know it's right.") : null,
+        gone && !editing ? h("p", { className: "kh-page-dim" }, `Not sent: what it is about is gone (${gone.join(", ")}).`) : null,
         h(Problem, { error }),
         h(
           "div",
           { className: "kh-me-foot" },
-          h("div", { className: "kh-page-row" }, h("span", { className: `kh-page-tag ${tone}` }, word), h("span", { className: "kh-page-dim" }, [saved(note.at), live && note.confirmed && !inPrompt ? "no room in new sessions" : ""].filter(Boolean).join(" · "))),
+          h("div", { className: "kh-page-row" }, h("span", { className: `kh-page-tag ${tone}` }, word), h("span", { className: "kh-page-dim" }, [saved(note.at), live && note.always ? "always sent first" : live && note.confirmed && !gone && !inPrompt ? "no room, unless a session starts about it" : ""].filter(Boolean).join(" · "))),
           editing
             ? h("div", { className: "kh-page-row" }, h("button", { type: "button", className: "kh-page-btn primary", disabled: Boolean(busy) || !text.trim(), onClick: save }, busy === "edit" ? "Saving…" : "Save"), h("button", { type: "button", className: "kh-page-btn quiet", disabled: Boolean(busy), onClick: close }, "Cancel"))
             : h(
                 "div",
                 { className: "kh-page-row" },
                 note.confirmed ? null : h("button", { type: "button", className: "kh-page-btn", disabled: Boolean(busy), "aria-label": `Confirm: ${short}`, onClick: () => run("confirm", { action: "confirm", n: note.id, untrusted: note.untrusted }, "Confirmed.") }, busy === "confirm" ? "Confirming…" : note.untrusted ? "I've read it, confirm" : "Confirm"),
+                note.confirmed && live ? h("button", { type: "button", className: "kh-page-btn quiet", disabled: Boolean(busy), "aria-pressed": Boolean(note.always), "aria-label": `Always send: ${short}`, onClick: () => run("always", { action: "always", n: note.id, always: !note.always }, note.always ? "Ranked with the rest again." : "Sent first to every new session.") }, note.always ? "Always ✓" : "Always") : null,
                 h("button", { ref: editRef, type: "button", className: "kh-page-btn quiet", disabled: Boolean(busy), "aria-label": `Edit: ${short}`, onClick: () => setText(note.content) }, "Edit"),
                 h(Sure, { label: "Forget", sure: "Forget for good", name: short, disabled: Boolean(busy), onSure: () => run("forget", { action: "forget", n: note.id }, "Forgotten.") }),
               ),
@@ -148,6 +153,16 @@ window.__ModuleLoader__.load({
 
     const FILTERS = [["all", "All"], ["review", "Needs review"], ["confirmed", "Confirmed"]]
 
+    /** Two notes, or a note and a rule, that can't both hold: side by side. Code points; the person edits or forgets one below */
+    function Conflicts({ list }) {
+      return h(
+        "section",
+        { className: "kh-page-sec", "aria-label": "Notes that disagree" },
+        h("h2", null, "These disagree", h("span", { className: "kh-page-dim" }, "both are kept until you edit or forget one")),
+        h("ul", { className: "kh-page-list" }, ...list.map((c, i) => h("li", { key: i, className: "kh-page-card wait" }, h("p", { className: "kh-page-dim" }, `About ${c.subject}`), h("div", { className: "kh-me-pair" }, ...[c.a, c.b].map((side) => h("div", { key: side.id }, h("span", { className: "kh-page-tag" }, side.rule ? "Rule" : "Note"), h("p", { dir: "auto" }, side.text))))))),
+      )
+    }
+
     function Notes({ data, act }) {
       const [query, setQuery] = useState("")
       const [filter, setFilter] = useState("all")
@@ -155,6 +170,8 @@ window.__ModuleLoader__.load({
       const { notes, prompt, switches } = data
       const live = switches.standalone
       const used = new Set(prompt.ids)
+      const gone = new Map((data.stale ?? []).map((s) => [s.id, s.gone]))
+      const conflicts = data.conflicts ?? []
       const count = { all: notes.length, review: notes.filter((n) => !n.confirmed).length, confirmed: notes.filter((n) => n.confirmed).length }
       const shown = useMemo(() => notes.filter((n) => (filter === "all" || (filter === "confirmed") === n.confirmed) && matches(n, query)), [notes, filter, query])
       const bulk = shown.filter((n) => stateOf(n) === "review")
@@ -162,7 +179,7 @@ window.__ModuleLoader__.load({
       // What waits first, then newest first (the store's order)
       const group = (title, scope, about) => {
         const list = shown.filter((n) => (n.scope === "personal" ? "personal" : "project") === scope).sort((a, b) => a.confirmed - b.confirmed)
-        return list.length ? h("section", { key: scope, className: "kh-page-sec", "aria-label": title }, h("h2", null, title, h("span", { className: "kh-page-dim" }, `${list.length} · ${about}`)), h("ul", { className: "kh-page-list" }, ...list.map((n) => h(Note, { key: n.id, note: n, act, inPrompt: used.has(n.id), live })))) : null
+        return list.length ? h("section", { key: scope, className: "kh-page-sec", "aria-label": title }, h("h2", null, title, h("span", { className: "kh-page-dim" }, `${list.length} · ${about}`)), h("ul", { className: "kh-page-list" }, ...list.map((n) => h(Note, { key: n.id, note: n, act, inPrompt: used.has(n.id), live, gone: gone.get(n.id) })))) : null
       }
       if (!notes.length) return h("div", { className: "kh-page-empty" }, h("b", null, "No notes yet"), h("p", null, "When Kriya learns something worth keeping, like how this project runs its tests, it saves a note here for you to confirm."))
       return h(
@@ -172,15 +189,15 @@ window.__ModuleLoader__.load({
           ? h(
               "details",
               { className: "kh-page-more" },
-              h("summary", null, prompt.ids.length ? `New sessions here read ${prompt.ids.length === count.confirmed ? plural(count.confirmed, "confirmed note") : `${prompt.ids.length} of ${plural(count.confirmed, "confirmed note")}`}` : "New sessions here read no notes yet"),
+              h("summary", null, count.confirmed ? `${prompt.sent} of ${count.confirmed} notes are sent to a new session` : "New sessions here read no notes yet"),
               prompt.text ? h("pre", { className: "kh-page-pre", tabIndex: 0, "aria-label": "What the agent reads" }, prompt.text) : null,
-              h("p", { className: "kh-page-dim" }, "Only confirmed notes, up to 2,000 characters, this project's first. Everything else stays on this page: the agent can't read a note you haven't confirmed, except in the session that saved it."),
+              h("p", { className: "kh-page-dim" }, "Only confirmed notes, up to 2,000 characters. A session's first message decides: notes it is about come first, the newest others keep half the room, and one you mark Always is in every session. This is what goes out when it is about none of them. Everything else stays on this page: the agent can't read a note you haven't confirmed, except in the session that saved it."),
             )
           : h("div", { className: "kh-page-alert" }, h("span", null, "You're signed in, so the agent uses the memory you confirm in Kriya. These notes are for Standalone Mode.")),
         h(
           "div",
           { className: "kh-page-bar" },
-          h("div", { className: "kh-page-seg", role: "group", "aria-label": "Show" }, ...FILTERS.map(([id, label]) => h("button", { key: id, type: "button", "aria-pressed": filter === id, onClick: () => setFilter(id) }, `${label} ${count[id]}`))),
+          h("div", { className: "kh-page-seg kh-me-seg", role: "group", "aria-label": "Show" }, ...FILTERS.map(([id, label]) => h("button", { key: id, type: "button", "aria-pressed": filter === id, onClick: () => setFilter(id) }, `${label} ${count[id]}`))),
           h("input", { className: "kh-page-ctl kh-page-search", type: "search", placeholder: "Search notes", "aria-label": "Search notes", value: query, onChange: (e) => setQuery(e.target.value) }),
         ),
         bulk.length > 1
@@ -192,6 +209,7 @@ window.__ModuleLoader__.load({
             )
           : null,
         h(Problem, { error }),
+        conflicts.length ? h(Conflicts, { key: "conflicts", list: conflicts }) : null,
         shown.length
           ? [group("This project", "project", "read first in this project"), group("Personal", "personal", "read in every project")]
           : h("div", { className: "kh-page-empty" }, h("b", null, "Nothing matches"), h("p", null, query ? `No ${filter === "all" ? "" : filter === "review" ? "waiting " : "confirmed "}note has “${query}”.` : "No notes in this view."), h("button", { type: "button", className: "kh-page-btn", onClick: () => (setQuery(""), setFilter("all")) }, "Show all notes")),

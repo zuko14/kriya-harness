@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync } from "node:fs"
 import { dirname, extname, join } from "node:path"
 
 import { definitionHash, McpError, mcpSession, serverUrl, toolName } from "./mcp.js"
 import { signOut } from "./mcp-oauth.js"
-import { CLIENT_VERSION, kriyaHome } from "./paths.js"
+import { CLIENT_VERSION, kriyaHome, writeAtomic } from "./paths.js"
 
 // Your MCP servers (Kriya-Tavi docs/kriya-harness/MCP_SERVERS.md): servers
 // the person adds on this computer, like Claude Code's. Local programs
@@ -128,8 +128,7 @@ function readSecrets(home) {
 function writeSecrets(all, home) {
   const path = secretsFile(home)
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  writeFileSync(`${path}.saving`, `${JSON.stringify(all)}\n`, { mode: 0o600 })
-  renameSync(`${path}.saving`, path)
+  writeAtomic(path, `${JSON.stringify(all)}\n`)
 }
 
 /** A server's key values, only those it declares. For starting it; never for display. */
@@ -195,8 +194,7 @@ export function readServers(home = kriyaHome()) {
 function writeServers(servers, home) {
   const path = file(home)
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  writeFileSync(`${path}.saving`, `${JSON.stringify({ servers }, null, 2)}\n`, { mode: 0o600 })
-  renameSync(`${path}.saving`, path)
+  writeAtomic(path, `${JSON.stringify({ servers }, null, 2)}\n`)
   return servers
 }
 
@@ -280,8 +278,7 @@ const readPins = (home) => {
 }
 const writePins = (all, home) => {
   mkdirSync(home, { recursive: true, mode: 0o700 })
-  writeFileSync(`${pinsFile(home)}.saving`, `${JSON.stringify(all)}\n`, { mode: 0o600 })
-  renameSync(`${pinsFile(home)}.saving`, pinsFile(home))
+  writeAtomic(pinsFile(home), `${JSON.stringify(all)}\n`)
 }
 
 /** Pins what the server offers now: at its first connection, and when the person accepts a change */

@@ -1,0 +1,23 @@
+{
+  "name": "@kriya-ai/harness-campaigns",
+  "description": "Campaigns for Kriya Harness: a plan of phases, each in a fresh session, checked and joined by code",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ],
+      "platform": "web"
+    }
+  },
+  "license": "UNLICENSED"
+}

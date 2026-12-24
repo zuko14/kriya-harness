@@ -2,6 +2,7 @@ import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 
 import { SECRET_RULES } from "./gates/detectors.js"
+import { toolEnv } from "./git.js"
 
 // GitHub pull request writes (Harness 3.1, switch github-write; Kriya-Tavi REAUDIT HXR-71). Four actions
 // through the person's own `gh` login: a draft pull request, a pull request comment, a reply to a review
@@ -108,11 +109,13 @@ export function ghArgs(a) {
  * Runs gh with an argv array (shell: false), the body on stdin, no prompts, bounded. `command` is for tests
  * (a stub run with node). @returns {Promise<{ code: number | null, stdout: string, stderr: string, missing?: boolean }>}
  */
-export function runGh(args, stdin, { command = ["gh"], cwd, env = process.env, timeoutMs = 60_000 } = {}) {
+export async function runGh(args, stdin, { command = ["gh"], cwd, env = process.env, timeoutMs = 60_000 } = {}) {
+  // gh starts Git in this folder
+  const safe = await toolEnv(cwd, { ...env, ...GH_ENV })
   return new Promise((done) => {
     let child
     try {
-      child = spawn(command[0], [...command.slice(1), ...args], { cwd, env: { ...env, ...GH_ENV }, shell: false, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
+      child = spawn(command[0], [...command.slice(1), ...args], { cwd, env: safe, shell: false, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
     } catch (error) {
       return done({ code: null, stdout: "", stderr: String(error?.message ?? error), missing: error?.code === "ENOENT" })
     }

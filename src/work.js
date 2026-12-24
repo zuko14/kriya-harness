@@ -159,6 +159,12 @@ export function leanModeDeny(agent, names, env = process.env) {
   return names.filter((n) => ALL_MODE_TOOLS.includes(n) && !needs.includes(n))
 }
 
+/** The tools of `names` a mode's guidance tells the agent to use: never hidden as heavy (src/lean.js) */
+export const modeNeeds = (mode, names, env = process.env, agent) => {
+  const guidance = modeOf(mode, env, agent)?.guidance ?? ""
+  return names.filter((n) => n.includes("_") && guidance.includes(n))
+}
+
 /** At creation, lean leaves the mode tools to the per-message mask when work modes are on */
 export const leanKeepsForModes = (names, env = process.env) => (workModesOn(env) ? names.filter((n) => !ALL_MODE_TOOLS.includes(n)) : names)
 // Never picked by code: Swarm starts processes, Lean is already automatic on a local model
@@ -264,6 +270,9 @@ export function nextWork(agent, mode, env = process.env) {
 /** The mode the agent's current turn runs in; undefined before any message, or for builders and helpers */
 export const workOf = (agent) => (agent ? current.get(agent)?.mode : undefined)
 
+/** The person's message the agent's current turn answers; "" before any */
+export const requestOf = (agent) => (agent ? current.get(agent)?.request : undefined) ?? ""
+
 /**
  * Whether an engine runs for this agent's turn. With work modes off, or an agent with no mode
  * (a builder, a helper, a session before its first message), everything stays as before: true.
@@ -323,15 +332,15 @@ export function workSummary(agent, note = "", env = process.env) {
 /**
  * The turn-end verification policy for the agent's current turn (MODES §4): the nine new modes' own,
  * and, with verify-at-end, `required` for the five existing modes that may write. Off: undefined.
- * @returns {{ mode: string, verify: "none" | "findings" | "required", contract: string } | undefined}
+ * @returns {{ mode: string, verify: "none" | "findings" | "required", contract: string, paths?: string[], exit?: string[] } | undefined}
  */
 export function workPolicy(agent, env = process.env) {
   if (!workModesOn(env)) return undefined
   const mode = workOf(agent)
   if (!mode) return undefined
-  if (modes3On(env) && Object.hasOwn(NEW_MODES, mode)) return { mode, verify: NEW_MODES[mode].verify, contract: NEW_MODES[mode].contract }
+  if (modes3On(env) && Object.hasOwn(NEW_MODES, mode)) return { mode, verify: NEW_MODES[mode].verify, contract: NEW_MODES[mode].contract, ...(NEW_MODES[mode].exit && { exit: [...NEW_MODES[mode].exit] }) }
   const custom = !WORK_MODES[mode] && modeOf(mode, env, agent)
-  if (custom?.custom) return custom.verify === "none" && !custom.paths.length ? undefined : { mode, verify: custom.verify, contract: custom.contract, paths: custom.paths }
+  if (custom?.custom) return custom.verify === "none" && !custom.paths.length && !custom.exit.length ? undefined : { mode, verify: custom.verify, contract: custom.contract, paths: custom.paths, ...(custom.exit.length && { exit: [...custom.exit] }) }
   if (env.KRIYA_VERIFY_AT_END === "on" && WORK_MODES[mode] && !WORK_MODES[mode].readOnly) return { mode, verify: "required", contract: "none" }
   return undefined
 }

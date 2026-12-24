@@ -12,9 +12,10 @@
 // daily limit (src/spend.js) and Kriya's metering still apply. Each answer is
 // guidance, never evidence: only kriya_verify's exit code passes a step.
 
-import { execFileSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+
+import { gitSync } from "./git.js"
 
 export const LOCAL_LEAD_ALIAS = "local-lead"
 
@@ -37,11 +38,8 @@ const cut = (text, max) => {
 }
 
 const git = (root, args) => {
-  try {
-    return execFileSync("git", args, { cwd: root, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim()
-  } catch {
-    return ""
-  }
+  const { code, stdout } = gitSync(args, { cwd: root, timeout: 5000 })
+  return code === 0 ? stdout.trim() : ""
 }
 
 // The files a project keeps its rules in, first found wins

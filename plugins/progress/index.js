@@ -1,6 +1,8 @@
+import { flakyText } from "../../src/flaky.js"
 import { planStatus } from "../../src/loop.js"
+import { EXIT_TITLES } from "../../src/mode-catalog.js"
 import { projectRoot } from "../../src/skill-switches.js"
-import { confirmCheck, confirmedCheck, currentVerdict, discoverChecks, readProgress, VerifyError } from "../../src/verify.js"
+import { confirmCheck, confirmedCheck, currentVerdict, discoverChecks, exitReport, readProgress, VerifyError } from "../../src/verify.js"
 import { ChangesError } from "../../src/changes.js"
 import { runner } from "../../src/cockpit.js"
 import { approveExpectations, changedExpectations, visible } from "../../src/expectations.js"
@@ -66,14 +68,21 @@ export function handler({ folderOf, verdictOf = currentVerdict }) {
       ...sentOf(id),
       // What this session decided, for the person to keep for later sessions (H4-14, src/journal.js)
       ...journalOf(cwd, id),
+      // What the mode had to show at the turn's end, and whether it did (H4-38, src/exit-checks.js)
+      ...(progress.exits && { exits: await exitsOf(cwd, progress.exits) }),
       earlierPlans: progress.earlier?.length ?? 0,
       verdict: { status: verdict.status, ...(verdict.stale && { stale: true }), ...(verdict.touched && { touched: verdict.touched }), ...(verdict.starter && { starter: verdict.starter }), ...(verdict.approved && { approved: verdict.approved }) },
       runs: progress.runs
         .slice(-RUNS)
         .reverse()
-        .map((r) => ({ at: r.at, step: r.step, status: r.status, exitCode: r.exitCode ?? null, timedOut: Boolean(r.timedOut), durationMs: r.durationMs, ...(r.kind && { kind: r.kind }), ...(r.weakened && { weakened: r.weakened }) })),
+        .map((r) => ({ at: r.at, step: r.step, status: r.status, exitCode: r.exitCode ?? null, timedOut: Boolean(r.timedOut), durationMs: r.durationMs, ...(r.kind && { kind: r.kind }), ...(r.weakened && { weakened: r.weakened }), ...(r.flaky && { flaky: flakyText(r) }) })),
     }
   }
+}
+
+async function exitsOf(cwd, exits) {
+  const report = await exitReport(cwd, exits)
+  return { ...report, results: report.results.map((r) => ({ ...r, title: EXIT_TITLES[r.name] ?? r.name })) }
 }
 
 /** One changed test for the page: the agent's lines made visible, and no hash where the page can't show all of it */
@@ -162,7 +171,7 @@ export function checkHandler({ folderOf, tools = { run: runner({ timeoutMs: 60_0
     if (typeof body?.keep === "string" || typeof body?.decline === "string" || typeof body?.forget === "string") {
       try {
         if (typeof body.forget === "string") return { forgot: forgetEntry(cwd, body.forget).what }
-        return typeof body.keep === "string" ? { kept: (await keepEntry(cwd, body.keep, { session: id })).what } : { dropped: declineEntry(cwd, body.decline, { session: id }).what }
+        return typeof body.keep === "string" ? { kept: (await keepEntry(cwd, body.keep, { session: id, what: body.what, why: body.why })).what } : { dropped: declineEntry(cwd, body.decline, { session: id }).what }
       } catch (error) {
         throw error instanceof JournalError ? new ChangesError(error.message) : error
       }

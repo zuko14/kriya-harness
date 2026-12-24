@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto"
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
-import { kriyaHome } from "./paths.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 
 // Own models (Kriya-Tavi docs/kriya-harness/OWN_MODELS.md): the person's own
 // API keys for OpenAI-compatible providers, and their own orchestration (head
@@ -60,10 +60,7 @@ export function readOwn(file = ownFile()) {
 
 function write(state, file) {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-  const tmp = `${file}.${process.pid}.tmp`
-  writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 })
-  chmodSync(tmp, 0o600)
-  renameSync(tmp, file)
+  writeAtomic(file, `${JSON.stringify(state, null, 2)}\n`)
   return state
 }
 

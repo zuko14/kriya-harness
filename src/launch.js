@@ -12,6 +12,7 @@ import { turboFor } from "./presets.js"
 import { applyWorkforce, DEFAULT_MODE, modeEnv, SET_BY_PERSON, STANDALONE_SWITCHES, WORK_ENGINES } from "./modes.js"
 import { chosenLocal, LOCAL_WORKER, localPicks, localRoutes, localWorker } from "./local-model.js"
 import { launchOwn, ownFile, readOwn } from "./own-models.js"
+import { answerLedger } from "./activity-ledger.js"
 import { usageReporter } from "./own-usage.js"
 import { dailyCap, spendGuard, usd } from "./spend.js"
 import { headCallCap, LOCAL_LEAD_ALIAS } from "./local-lead.js"
@@ -593,12 +594,16 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
     : null
   if (spend && cap.unusable) say("KRIYA_DAILY_CAP_USD isn't an amount Kriya can read, so it's ignored; write it as 2 or 0.50.")
   if (spend && cap.microUsd !== null) {
-    const { microUsd, unpriced } = spend.today()
+    const { microUsd, unpriced, damaged } = spend.today()
     say(
-      `your own paid models stop for today at ${usd(cap.microUsd)} (${usd(microUsd)} used so far${unpriced ? `; ${unpriced} answer${unpriced === 1 ? "" : "s"} came without a cost and can't be counted` : ""}).`,
+      damaged
+        ? spend.refusal()
+        : `your own paid models stop for today at ${usd(cap.microUsd)} (${usd(microUsd)} used so far${unpriced ? `; ${unpriced} answer${unpriced === 1 ? "" : "s"} came without a cost and can't be counted` : ""}).`,
     )
   } else if (own?.models.length) say("your own paid models have NO daily limit: nothing here stops them from spending. Set one in the Developer tab (Models & API keys), or start with KRIYA_DAILY_CAP_USD=2.")
   const usage = [reporter?.add, spend?.add].filter(Boolean)
+  // What each answer cost, for the Activity & cost page (H4-40, src/activity-ledger.js); counts only, on this computer
+  const activity = process.env.KRIYA_RUN_RECORD === "on" ? answerLedger(say) : null
   // DSH and the Kriya plugins reach Kriya through the local relay
   // (src/gateway-proxy.js): encoded bodies past the host's firewall, and a
   // block said as such. KRIYA_RELAY=off talks to Kriya directly, as before
@@ -609,7 +614,9 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
   const settings = governing ? governorSettings() : null
   const governor = governing && !parentRelay ? createGovernor({ rpm: settings.rpm, remote: settings.remote, spend: () => {
           const { microUsd } = spend ? dailyCap() : { microUsd: null }
-          return microUsd === null ? null : { used: spend.today().microUsd, cap: microUsd }
+          const today = microUsd === null ? null : spend.today()
+          // A count that can't be read is the relay's to refuse, with the reason
+          return !today || today.damaged ? null : { used: today.microUsd, cap: microUsd }
         } }) : null
   const relay = parentRelay
     ? { url: parentRelay, close: async () => {}, encoding: () => false }
@@ -628,6 +635,7 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
           // The person's own models and every other local model, each to its own endpoint
           ...((own || local?.others?.length) && { routes: { ...(own?.routes ?? {}), ...localRoutes(local) } }),
           ...(usage.length && { onUsage: (u) => usage.forEach((add) => add(u)) }),
+          ...(activity && { onAnswer: activity }),
         ...(spend && { spend }),
           // A Kriya deployed after launch is picked up without a restart
           ...(!standalone && { checkSupport: async () => ((await models(device.url, device.token)).bodyEncodings ?? []).includes(BODY_ENCODING) }),

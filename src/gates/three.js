@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
@@ -7,6 +6,7 @@ import { CONTRACTS_DIR } from "../contracts.js"
 import { kriyaHome } from "../paths.js"
 import { readStack } from "../stack.js"
 import { decodePng, keepShot, withGateBrowser } from "./page.js"
+import { projectKey } from "../runrecord.js"
 
 // Harness 2.0 W13 (WD-17): G-3D (Kriya-Tavi docs/kriya-harness/upgrade_2.0/
 // THREE_D_AND_CREATIVE.md §4). Every number comes from an init script on the
@@ -260,7 +260,7 @@ export const moved = (a, b) => {
 }
 
 const evidenceDir = (root, label) =>
-  join(kriyaHome(), "evidence", createHash("sha256").update(root).digest("hex").slice(0, 16), String(label ?? "g-3d").replace(/[^\w.-]+/g, "-").slice(0, 60), `3d-${new Date().toISOString().replace(/[:.]/g, "-")}`)
+  join(kriyaHome(), "evidence", projectKey(root), String(label ?? "g-3d").replace(/[^\w.-]+/g, "-").slice(0, 60), `3d-${new Date().toISOString().replace(/[:.]/g, "-")}`)
 
 /**
  * G-3D on the confirmed app's direction routes. `app` and `direction` may be

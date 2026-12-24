@@ -1,15 +1,20 @@
-import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { join } from "node:path"
 
 import { localUrl } from "./browser.js"
+import { snapshot } from "./checkpoints.js"
+import { copies } from "./copies.js"
+import { git as runGit } from "./git.js"
 import { kriyaHome, writeAtomic } from "./paths.js"
 import { projectRoot } from "./skill-switches.js"
-import { hostedDatabase } from "./stack.js"
+import { hostedDatabase, isLocalDatabase } from "./stack.js"
 import { APP_SECONDS, appCommand, DESKTOP, plain, readDraft, served, siteOf, toldBy, useStarter, writeDraft } from "./starter.js"
 import { addWorktree, claimRunDir, git, removeWorktrees } from "./swarm.js"
 import { confirmedCheck, VerifyError } from "./verify.js"
+import { hider } from "./project-secrets.js"
+import { checkEnv, copyShell, passedSecrets, recipeFor } from "./ready.js"
+import { projectKey } from "./runrecord.js"
 
 // Show me it works (Harness 4.0 H4-18): a few steps in plain words that the person agrees to, replayed by code in a fresh
 // browser on the version before a change and on the one after it. Each step either happened or it didn't: what a model
@@ -18,8 +23,9 @@ import { confirmedCheck, VerifyError } from "./verify.js"
 // Only this computer: the project's own pages, or its app started on a free port and stopped again; nothing is started
 // while an env file points at a hosted database (WD-22), and no password is typed.
 //
-// shortcut: the version before runs with the packages installed now and the same local database, so a change to either
-// isn't undone for it; replay it in a worktree with a ready recipe (src/ready.js) when projects need that.
+// Harness 4.x F4-10: with a confirmed worktree recipe (src/ready.js) and Kriya's own shell, both versions of an app run
+// in throwaway copies that the recipe set up, so each has its own packages, data and ports. Without one, the version
+// before runs with what is installed now and the same local database, and the answer says so.
 
 export class ScenarioError extends VerifyError {}
 
@@ -234,9 +240,8 @@ export const stoppedAt = (r) => (r.problem ? r.problem : r.ok ? undefined : `sto
 
 /* ───────────────── before and after ───────────────── */
 
-const keyOf = (root) => createHash("sha256").update(root).digest("hex").slice(0, 16)
 const folderOf = (root) => {
-  const dir = join(kriyaHome(), "scenarios", keyOf(root))
+  const dir = join(kriyaHome(), "scenarios", projectKey(root))
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   return dir
 }
@@ -260,6 +265,35 @@ const outcomeOf = (before, after) => {
   return before.ok ? "worked before, broken now" : "doesn't work yet"
 }
 
+const SHARED = "Both versions used the packages installed now and the same local database, so a change to either isn't undone for the earlier one."
+
+/** F4-10: each version in a copy the recipe set up, which goes again; the app runs there, confined to it */
+async function inReadyCopies(root, scenario, commit, folder, host) {
+  const made = await runGit(["-c", "user.name=Kriya", "-c", "user.email=kriya@localhost", "-c", "commit.gpgsign=false", "commit-tree", await snapshot(root), "-p", "HEAD", "-m", "kriya: scenario"], { cwd: root })
+  if (made.code !== 0) throw new ScenarioError("git couldn't make the throwaway copy's commit.")
+  const shell = copyShell()
+  const trees = copies(root)
+  const side = (at, picture) =>
+    trees
+      .at(at, async (tree, extra) => {
+        const all = { ...process.env, ...extra }
+        // The recipe's own variables, by name: DSH's shell drops the ones named like a secret
+        const vars = checkEnv(all) ?? {}
+        const away = Object.entries(vars).find(([, value]) => /^postgres(ql)?:\/\//.test(value) && !isLocalDatabase(value))
+        if (away) return { problem: `the app wasn't started: ${away[0]} in the worktree recipe isn't on this computer` }
+        const result = await replay(scenario, { ...host, root: tree, picture, run: (command, { workdir, timeoutMs }) => shell(command, { tree: workdir, env: vars, timeoutMs }) })
+        // What the app said as it failed may hold a value the recipe passed by name
+        return result.problem ? { ...result, problem: hider(passedSecrets(all))(result.problem) } : result
+      })
+      .catch((error) => ({ problem: `the copy couldn't be set up: ${error.message}` }))
+  try {
+    const before = await side(commit, join(folder, "before.png"))
+    return { before, after: await side(made.stdout.trim(), join(folder, "after.png")) }
+  } finally {
+    trees.end()
+  }
+}
+
 /**
  * The same steps on both versions. The earlier one is a git worktree of its own, taken away again; the person's folder
  * is only read.
@@ -272,10 +306,18 @@ export async function beforeAndAfter(cwd, scenario, { before: asked, ...host }) 
   const folder = folderOf(root)
   const commit = await earlier(root, asked)
   const hosted = scenario.app && hostedDatabase(root)
+  // Pages served from the folder need neither packages nor data of their own
+  const ready = scenario.app && commit && !hosted ? recipeFor(root) : undefined
+  let after
+  let limit = ready && !ready.recipe ? `${SHARED} ${ready.note ?? "A confirmed .kriya/worktree.json gives each its own (kriya worktree)."}` : undefined
   let before = { problem: "there is no earlier version in git" }
-  if (commit && hosted) before = { problem: `the app wasn't started: ${hosted.variable} in ${hosted.file} isn't on this computer` }
+  if (ready?.recipe) {
+    ;({ before, after } = await inReadyCopies(root, scenario, commit, folder, host))
+    const missing = [!ready.recipe.install && "install step, so both used the packages installed now", !ready.recipe.prepare && "prepare step, so any data is as the copy found it"].filter(Boolean)
+    limit = `Each version ran in a copy set up by the worktree recipe${missing.length ? `, which has no ${missing.join(", and no ")}` : ""}. Files git ignores aren't in a copy.`
+  } else if (commit && hosted) before = { problem: `the app wasn't started: ${hosted.variable} in ${hosted.file} isn't on this computer` }
   else if (commit) {
-    const dir = join(kriyaHome(), "swarm", keyOf(root), `scenario-${process.pid}-${Date.now().toString(36)}`)
+    const dir = join(kriyaHome(), "swarm", projectKey(root), `scenario-${process.pid}-${Date.now().toString(36)}`)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     claimRunDir(dir)
     const tree = join(dir, "before")
@@ -286,9 +328,9 @@ export async function beforeAndAfter(cwd, scenario, { before: asked, ...host }) 
       await removeWorktrees(root, [tree], dir)
     }
   }
-  const after = await replay(scenario, { ...host, root, picture: join(folder, "after.png") })
+  after ??= await replay(scenario, { ...host, root, picture: join(folder, "after.png") })
   writeAtomic(join(folder, "scenario.json"), `${JSON.stringify(scenario, null, 2)}\n`)
-  return { name: scenario.name, ...(commit && { commit }), before, after, outcome: outcomeOf(before, after) }
+  return { name: scenario.name, ...(commit && { commit }), before, after, outcome: outcomeOf(before, after), ...(limit && { limit }) }
 }
 
 const OUTCOMES = {
@@ -301,16 +343,16 @@ const OUTCOMES = {
 }
 
 /** Both sides in words, all from what the browser did */
-export function comparison({ name, commit, before, after, outcome }) {
+export function comparison({ name, commit, before, after, outcome, limit }) {
   const side = (r) => (r.problem ? `couldn't be shown, ${plain(r.problem, "")}` : r.ok ? `all ${r.of} steps` : stoppedAt(r))
-  return [`"${name}": ${OUTCOMES[outcome]}`, `  Before${commit ? ` (${commit.slice(0, 7)})` : ""}: ${before.problem?.startsWith("there is no") ? "no earlier version in git" : side(before)}`, `  After (as it is now): ${side(after)}`].join("\n")
+  return [`"${name}": ${OUTCOMES[outcome]}`, `  Before${commit ? ` (${commit.slice(0, 7)})` : ""}: ${before.problem?.startsWith("there is no") ? "no earlier version in git" : side(before)}`, `  After (as it is now): ${side(after)}`, ...(limit ? [`  ${limit}`] : [])].join("\n")
 }
 
 /* ───────────────── keeping it ───────────────── */
 
 /** The project's last replayed scenario, or undefined */
 export function readScenario(cwd) {
-  const file = join(kriyaHome(), "scenarios", keyOf(projectRoot(cwd)), "scenario.json")
+  const file = join(kriyaHome(), "scenarios", projectKey(projectRoot(cwd)), "scenario.json")
   try {
     return existsSync(file) ? scenarioOf(JSON.parse(readFileSync(file, "utf8"))) : undefined
   } catch {

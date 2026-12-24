@@ -45,6 +45,19 @@ const COMPACTION_DUMP = [
   "",
 ].join("\n")
 
+// H4-21: the terminal's lean settings, taken out again as they stand at the dump's top level, leave DSH's own belt.
+// On one line: the dump folds a long value by how deep it stands
+const flat = (text) => unfold(text).replace(/ >-\n/g, "\n").replace(/\s+/g, " ")
+function unlean(text, dumped) {
+  let out = flat(text)
+  const config = (id) => / config: (.*?)(?= disabled: | #|$)/.exec(flat(row(dumped, id)).trimEnd())[1]
+  for (const [id, was] of [["tool-skill", ""], ["compaction-basic", ""], ["tool-result-pruner", " config: thresholdChars: 8192 headChars: 4096 tailChars: 1024"]]) {
+    assert.equal(out.split(` config: ${config(id)}`).length, 2, `${id}'s settings, once`)
+    out = out.replace(` config: ${config(id)}`, () => was)
+  }
+  return out
+}
+
 test("HXT-PRE-01: Kriya Standard's belt is DSH standard's, with Kriya's persona and HXD-25 compaction; the bundle's rows are generated", () => {
   assert.equal(bundledPresetRows(), presetRows(), "bundle/cordis.patch.yml is out of date: node src/presets.js --write")
   const text = dump()
@@ -53,7 +66,7 @@ test("HXT-PRE-01: Kriya Standard's belt is DSH standard's, with Kriya's persona 
   assert.ok(standard && kriya, "both preset rows are composed in the Web UI profile")
   assert.ok(plugins(kriya).includes(COMPACTION_DUMP), "kriya-standard carries the guarded HXD-25 compaction config")
   assert.ok(!plugins(standard).includes("KRIYA_COMPACT_CONTROLS"), "DSH's standard preset stays untouched")
-  assert.equal(plugins(kriya).replace(COMPACTION_DUMP, ""), plugins(standard).replace("You are a coding agent powered by the {{model}} model.", PERSONA))
+  assert.equal(unlean(plugins(kriya), text), flat(plugins(standard)).replace("You are a coding agent powered by the {{model}} model.", PERSONA))
   assert.match(unfold(kriya).replace(/disabled: !!js >-\n((?: {4}\S.*\n)+)/, (_, body) => `disabled: !!js ${body.trim().split(/\n\s+/).join(" ")}\n`), /disabled: !!js process\.env\.KRIYA_PRESETS !== 'on' \|\| ctx\.get\('profileContext'\)\?\.name !== 'kriya'/)
   assert.match(kriya, /order: -2/)
   // Turbo is DSH's ptc the same way
@@ -61,7 +74,7 @@ test("HXT-PRE-01: Kriya Standard's belt is DSH standard's, with Kriya's persona 
   const ptc = row(text, "preset-ptc")
   assert.ok(plugins(turbo).includes(COMPACTION_DUMP), "kriya-turbo carries the guarded HXD-25 compaction config")
   assert.ok(!plugins(ptc).includes("KRIYA_COMPACT_CONTROLS"), "DSH's ptc preset stays untouched")
-  assert.equal(plugins(turbo).replace(COMPACTION_DUMP, ""), plugins(ptc).replace("You are a coding agent powered by the {{model}} model.", PERSONA))
+  assert.equal(unlean(plugins(turbo), text), flat(plugins(ptc)).replace("You are a coding agent powered by the {{model}} model.", PERSONA))
   assert.deepEqual(SWITCHES.find(([f]) => f === "kriya-presets"), ["kriya-presets", "KRIYA_PRESETS", false])
   assert.ok(HARNESS3_SWITCHES.includes("kriya-presets"))
 })

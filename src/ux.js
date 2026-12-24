@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process"
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { isAbsolute, join, relative } from "node:path"
 
 import { featureMatrix } from "./features.js"
+import { gitSync } from "./git.js"
 import { MODE_CATALOG, checkFindings, missingSections, parseFindings, PLAN_SECTIONS } from "./mode-catalog.js"
 import { HARNESS3_SWITCHES, SAVED_SWITCHES, SET_BY_PERSON, SWITCHES, saveSwitch, savedSwitches } from "./modes.js"
 import { kriyaHome } from "./paths.js"
@@ -141,8 +141,8 @@ const inside = (root, file) => {
 export function findingContext(root, file, line) {
   const rel = inside(root, file)
   if (!rel) return undefined
-  const diff = spawnSync("git", ["diff", "--no-color", "-U3", "HEAD", "--", rel], { cwd: root, encoding: "utf8", timeout: 5000 })
-  if (diff.status === 0 && diff.stdout) {
+  const diff = gitSync(["diff", "--no-color", "-U3", "HEAD", "--", rel], { cwd: root, timeout: 5000 })
+  if (diff.code === 0 && diff.stdout) {
     const hunks = diff.stdout.split(/\n(?=@@ )/).slice(1)
     for (const hunk of hunks) {
       const m = hunk.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/)

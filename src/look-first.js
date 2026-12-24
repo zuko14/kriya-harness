@@ -4,6 +4,7 @@ import { dirname, extname, isAbsolute, join, posix } from "node:path"
 import { treeChanges, treeFile, treeFileDiff } from "./checkpoints.js"
 import { blastRadius, importGraph, projectPath } from "./recon.js"
 import { safeRealpath } from "./skill-switches.js"
+import { isTest } from "./test-files.js"
 
 // Harness 4.0 H4-04, "Where to look first" (Changes tab under steer, the pull request's body under repo-tools): the
 // changed files in the order of facts a reviewer can check: lines the project's own coverage says no test ran, how
@@ -12,7 +13,6 @@ import { safeRealpath } from "./skill-switches.js"
 
 const CODE = /\.(?:[cm]?[jt]sx?|vue|svelte|py|go|rs|java|kt|rb|php|cs|swift|c|cc|cpp|h|sql|sh)$/i
 const COVERABLE = /\.(?:[cm]?[jt]sx?|vue|svelte|py|go|rs|java|kt|rb|php|cs|swift|c|cc|cpp)$/i
-const TEST_FILE = /(^|\/)(tests?|__tests__|spec|specs|e2e)\/|\.(test|spec)\.[^/]+$|(^|\/)test_[^/]+\.py$|_test\.(py|go)$/
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 /** So many files, reached by imports, make a change one to look at */
 export const HIGH_REACH = 5
@@ -174,7 +174,7 @@ export async function lookFirst(root, { from, to }) {
   const whole = sections.length === changes.length
   const present = []
   for (const f of changes) {
-    if (!COVERABLE.test(f.path) || TEST_FILE.test(f.path) || f.status === "deleted" || f.binary) continue
+    if (!COVERABLE.test(f.path) || isTest(f.path) || f.status === "deleted" || f.binary) continue
     f.coverable = true
     // Coverage is about the files as they are now: only for a change that is still what's there
     if (plain(read(join(root, f.path))) === plain(await treeFile(root, to, f.path))) present.push(f.path)
@@ -185,7 +185,7 @@ export async function lookFirst(root, { from, to }) {
   let unknown = 0
   for (const [i, f] of changes.entries()) {
     const reasons = []
-    const code = CODE.test(f.path) && !TEST_FILE.test(f.path)
+    const code = CODE.test(f.path) && !isTest(f.path)
     const { added, removed } = !code || f.status === "deleted" ? { added: [], removed: [] } : changedLines(whole ? sections[i] : await treeFileDiff(root, from, to, f.path, f.from))
     const ran = coverage.lines.get(f.path)
     if (f.coverable && !ran) unknown++
@@ -197,7 +197,7 @@ export async function lookFirst(root, { from, to }) {
       if (code && path?.test(f.path)) reasons.push({ kind, says, ...(kind !== "migration" && lines.length && { lines }) })
       else if (lines.length && (kind !== "migration" || extname(f.path) === ".sql")) reasons.push({ kind, says, lines })
     }
-    if (f.status === "deleted") reasons.push({ kind: "deletion", says: TEST_FILE.test(f.path) ? "a test is deleted" : "the file is deleted" })
+    if (f.status === "deleted") reasons.push({ kind: "deletion", says: isTest(f.path) ? "a test is deleted" : "the file is deleted" })
     const shared = /(^|\/)(schema|models?)\.\w+$/.test(f.path)
     const reach = code ? blastRadius(graph, [{ rel: f.path, before: shared ? ((await treeFile(root, from, f.path)) ?? "") : "", after: shared ? ((await treeFile(root, to, f.path)) ?? "") : "" }]) : { direct: [], transitive: [] }
     const count = reach.direct.length + reach.transitive.length

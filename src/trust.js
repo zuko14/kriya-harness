@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto"
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
-import { kriyaHome } from "./paths.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 import { canonicalPath } from "./skill-switches.js"
 
 // Trust by hash (Harness 3.0 HX14, HXD-12; Kriya-Tavi docs/kriya-harness/upgrade_3.0/CONNECTIVITY.md §1).
@@ -36,9 +36,7 @@ function readTrust(home) {
 function writeTrust(value, home) {
   const file = trustFile(home)
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-  const temp = `${file}.${process.pid}.tmp`
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
-  renameSync(temp, file)
+  writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`)
 }
 
 // Canonical key so Windows 8.3 short paths (RUNNER~1), symlinks and letter case match projectRoot(cwd)

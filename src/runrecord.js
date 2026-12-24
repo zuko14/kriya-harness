@@ -19,7 +19,8 @@ export const MAX_PROJECT_BYTES = 20 * 1024 * 1024
 const SESSION = /^[A-Za-z0-9_-]{1,128}$/
 const KIND = /^[a-z][a-z0-9:_-]{0,39}$/
 const MAX_STRING = 200
-const MAX_LIST = 64
+/** Entries one list or object keeps */
+export const MAX_LIST = 64
 // A rotation pass at most every this many appends per project (and on each session start)
 const ROTATE_EVERY = 200
 

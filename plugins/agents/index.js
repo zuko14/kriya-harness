@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 
@@ -7,7 +7,7 @@ import { defineTool } from "@deepseek-ai/dsh-tools"
 import { agentLocks, AgentError, agentPrompt, allowedTools, capResult, loadAgents, parallelSafe, pathAllowed, resolveModel } from "../../src/agents.js"
 import { kriyaHome } from "../../src/paths.js"
 import { useShell } from "../../src/ready.js"
-import { record } from "../../src/runrecord.js"
+import { record, projectKey } from "../../src/runrecord.js"
 import { projectRoot } from "../../src/skill-switches.js"
 import { addWorktree, applyPatch, claimRunDir, prepareWorktree, removeWorktrees, runChild, SwarmError, worktreeBase, worktreeDiff } from "../../src/swarm.js"
 
@@ -188,7 +188,7 @@ export function agentsEngine(ctx, { env = process.env, home = kriyaHome(), runPr
     } catch (error) {
       throw new AgentError(error instanceof SwarmError ? error.message : String(error))
     }
-    const dir = join(home, "agents-runs", createHash("sha256").update(root).digest("hex").slice(0, 16), record_.id)
+    const dir = join(home, "agents-runs", projectKey(root), record_.id)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     claimRunDir(dir)
     const tree = join(dir, "tree")

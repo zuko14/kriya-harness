@@ -5,16 +5,18 @@ import { kriyaHome } from "./paths.js"
 
 // Test-output shaping (Harness 3.0 HX11, switch context-engine; Kriya-Tavi
 // docs/kriya-harness/upgrade_3.0/PERFORMANCE_ENGINE.md §3.5): a failing run of a known test runner
-// (node --test, vitest, jest, pytest, go test, cargo test) is reduced by code to its counts, each
+// (node --test, vitest, jest, pytest, go test, cargo test, dotnet test, PHPUnit, RSpec, Gradle, Maven) is reduced by code to its counts, each
 // failing test's name, its first assertion line and file:line; the full output is saved under
 // ~/.kriya/out/<session>/<n>.log and its path given, so nothing is lost. Unknown runners and
 // passing runs are left as they are (the pruner's head and tail still apply).
 
 export const MAX_FAILURES = 12
 export const MAX_TEXT = 2000
+/** Each known runner, as its output is headed */
+export const RUNNERS = Object.freeze({ node: "node --test", vitest: "vitest", jest: "jest", pytest: "pytest", go: "go test", cargo: "cargo test", dotnet: "dotnet test", phpunit: "PHPUnit", rspec: "RSpec", gradle: "Gradle test", maven: "Maven test" })
 
 const ANSI = /\x1b\[[0-9;]*m/g
-const LOC = /(\/?(?:[\w.-]+[\\/])*[\w.-]+\.(?:[cm]?[jt]sx?|py|go|rs)):(\d+)/
+const LOC = /(\/?(?:[\w.-]+[\\/])*[\w.-]+\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|cs|rb|php|swift)):(\d+)/
 
 /** Which runner printed this, from the command and its output; undefined when unknown */
 export function detectRunner(command, output) {
@@ -23,6 +25,12 @@ export function detectRunner(command, output) {
   if (/\bcargo\s+(?:\S+\s+)*test\b/.test(c) || /^test result: (?:ok|FAILED)\./m.test(o)) return "cargo"
   if (/\bgo\s+test\b/.test(c) || /^--- FAIL: /m.test(o)) return "go"
   if (/\bpytest\b|python\d?\s+-m\s+pytest/.test(c) || /^=+ .*(?:failed|passed).* in [\d.]+s/m.test(o)) return "pytest"
+  // Before jest: PHPUnit's last line begins "Tests: 3" too
+  if (/\bdotnet\s+test\b/.test(c) || /^(?:Failed|Passed)!\s+- Failed:|^Test summary: total: \d/m.test(o)) return "dotnet"
+  if (/\bphpunit\b/.test(c) || /^PHPUnit \d+\.\d+/m.test(o)) return "phpunit"
+  if (/\brspec\b/.test(c) || /^\d+ examples?, \d+ failures?/m.test(o)) return "rspec"
+  if (/\bgradlew?(?:\.bat)?\s+(?:\S+\s+)*\S*test\b/i.test(c) || /^> Task :\S*[Tt]est\S* FAILED|^\d+ tests? completed, \d+ failed/m.test(o)) return "gradle"
+  if (/\bmvnw?(?:\.cmd)?\s+(?:\S+\s+)*(?:test|verify|package|install)\b/.test(c) || /^\[(?:INFO|ERROR|WARNING)\] Tests run: \d/m.test(o)) return "maven"
   if (/\bvitest\b/.test(c) || /^\s*Test Files\s+\d/m.test(o)) return "vitest"
   if (/\bjest\b/.test(c) || /^Tests:\s+\d/m.test(o)) return "jest"
   if (/\bnode\s+(?:\S+\s+)*--test\b/.test(c) || /^ℹ fail \d+|^TAP version 1[34]/m.test(o)) return "node"
@@ -31,7 +39,7 @@ export function detectRunner(command, output) {
 
 const firstLoc = (lines) => {
   for (const l of lines) {
-    const m = LOC.exec(l.replace(/file:\/\//, ""))
+    const m = LOC.exec(l.replace(/file:\/\//, "").replace(/:line (\d+)/, ":$1"))
     if (m && !/node_modules|node:internal/.test(l)) return `${m[1]}:${m[2]}`
   }
   return undefined
@@ -114,6 +122,50 @@ export function parseFailures(runner, output) {
       if (m) add(m[1], block(i, (x) => /^\s*--- (?:FAIL|PASS)|^(?:FAIL|ok)\s/.test(x)))
     })
     counts = { failed: out.length, passed: (text.match(/^\s*--- PASS: /gm) ?? []).length || undefined }
+  } else if (runner === "dotnet") {
+    lines.forEach((l, i) => {
+      const m = /^\s+Failed (\S.*?)(?: \[[^\]]*\])?$/.exec(l)
+      if (!m) return
+      const body = block(i, (x) => /^\s+(?:Failed|Passed) \S|^(?:Failed|Passed)!/.test(x))
+      // The message is under its heading; the heading itself says "Error"
+      const said = body.findIndex((x) => /^\s*Error Message:/.test(x))
+      add(m[1], said < 0 ? body : body.slice(said + 1))
+    })
+    const sum = (re) => [...text.matchAll(re)].reduce((n, m) => n + Number(m[1]), 0) || undefined
+    counts = { failed: sum(/^(?:Failed|Passed)!\s+- Failed:\s+(\d+)/gm) ?? sum(/^Test summary: total: \d+, failed: (\d+)/gm), passed: sum(/^(?:Failed|Passed)!\s+- Failed:\s+\d+, Passed:\s+(\d+)/gm) ?? sum(/^Test summary:.*?succeeded: (\d+)/gm) }
+  } else if (runner === "phpunit") {
+    lines.forEach((l, i) => {
+      const m = /^\d+\) (\S+::.+)$/.exec(l)
+      if (m) add(m[1], block(i, (x) => /^\d+\) |^(?:FAILURES|ERRORS)!|^--$/.test(x)))
+    })
+    const bad = (num(/^Tests: .*?Failures: (\d+)/m, text) ?? 0) + (num(/^Tests: .*?Errors: (\d+)/m, text) ?? 0)
+    const all = num(/^Tests: (\d+),/m, text)
+    counts = { failed: bad || undefined, passed: all === undefined ? num(/^OK \((\d+) tests?,/m, text) : all - bad }
+  } else if (runner === "rspec") {
+    lines.forEach((l, i) => {
+      const m = /^  \d+\) (.+)$/.exec(l)
+      if (m) add(m[1], block(i, (x) => /^  \d+\) |^Finished in /.test(x)))
+    })
+    const total = num(/^(\d+) examples?,/m, text)
+    const failed = num(/^\d+ examples?, (\d+) failures?/m, text)
+    counts = { failed, passed: total === undefined ? undefined : total - (failed ?? 0) }
+  } else if (runner === "gradle") {
+    lines.forEach((l, i) => {
+      const m = /^(\S.* > .+?) FAILED$/.exec(l)
+      if (m && !m[1].startsWith("> Task")) add(m[1], block(i, (x) => !/^\s+\S/.test(x)))
+    })
+    const failed = num(/^\d+ tests? completed, (\d+) failed/m, text)
+    const total = num(/^(\d+) tests? completed,/m, text)
+    counts = { failed, passed: total === undefined || failed === undefined ? undefined : total - failed }
+  } else if (runner === "maven") {
+    lines.forEach((l, i) => {
+      // Surefire 3 ("Class.test -- Time elapsed"), and 2 ("test(Class)  Time elapsed")
+      const m = /^(?:\[ERROR\] )?(?!Tests run:)(\S+(?:\(\S+\))?)(?: --)?\s+Time elapsed:.*<<< (?:FAILURE|ERROR)!/.exec(l)
+      if (m) add(m[1], block(i, (x) => /<<< (?:FAILURE|ERROR)!|^\[(?:INFO|ERROR)\] /.test(x)))
+    })
+    const end = [...text.matchAll(/^\[(?:ERROR|WARNING|INFO)\] Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)\s*$/gm)]
+    const sum = (at) => end.reduce((n, m) => n + Number(m[at]), 0)
+    counts = end.length ? { failed: sum(2) + sum(3), passed: sum(1) - sum(2) - sum(3) - sum(4) } : {}
   } else if (runner === "cargo") {
     lines.forEach((l, i) => {
       const m = /^---- (\S+) stdout ----$/.exec(l)
@@ -122,6 +174,22 @@ export function parseFailures(runner, output) {
     counts = { failed: num(/test result: FAILED\. \d+ passed; (\d+) failed/, text), passed: num(/test result: \w+\. (\d+) passed/, text) }
   }
   return { failures: out, ...counts }
+}
+
+/**
+ * The first failing test in a check's output, or in the part of it that a record keeps: there the lines a runner is
+ * known by can be gone, so each runner's own form is tried. Vitest and Node come last: Jest prints their marks too.
+ * @returns {{ name: string, assertion?: string, at?: string } | undefined}
+ */
+export function firstFailure(command, output) {
+  // Node's list needs a line before it
+  const text = `\n${output ?? ""}`
+  for (const runner of new Set([detectRunner(command, text), "pytest", "go", "cargo", "dotnet", "phpunit", "rspec", "gradle", "maven", "jest", "vitest", "node"])) {
+    const found = runner && parseFailures(runner, text).failures[0]
+    // A kept part can lack the assertion's own line; the runner's count is no assertion
+    if (found) return /^Tests?:?\s+\d+ failed/.test(found.assertion ?? "") ? { ...found, assertion: undefined } : found
+  }
+  return undefined
 }
 
 /** The next log path for a session's full output: ~/.kriya/out/<session>/<n>.log */
@@ -150,9 +218,9 @@ export function shapeTestOutput({ command, output, exitCode, session, home }) {
   const parsed = parseFailures(runner, output)
   if (!parsed.failures.length) return undefined
   const path = saveFull(session, String(output), home)
-  const head = `${runner === "node" ? "node --test" : runner === "go" ? "go test" : runner === "cargo" ? "cargo test" : runner}: ${parsed.failed ?? parsed.failures.length} failed${parsed.passed !== undefined ? `, ${parsed.passed} passed` : ""}${exitCode !== undefined ? ` (exit ${exitCode})` : ""}. Full output: ${path}`
+  const head = `${RUNNERS[runner]}: ${parsed.failed ?? parsed.failures.length} failed${parsed.passed !== undefined ? `, ${parsed.passed} passed` : ""}${exitCode !== undefined ? ` (exit ${exitCode})` : ""}. Full output: ${path}`
   const rows = parsed.failures.map((f) => `✖ ${f.name}${f.assertion ? `\n    ${f.assertion}` : ""}${f.at ? `\n    at ${f.at}` : ""}`)
   let text = [head, ...rows].join("\n")
   if (text.length > MAX_TEXT) text = `${text.slice(0, MAX_TEXT - 40)}\n… (more in the full output)`
-  return { text, runner, path, failures: parsed.failures.length }
+  return { text, runner, path, failures: parsed.failures.length, first: parsed.failures[0] }
 }

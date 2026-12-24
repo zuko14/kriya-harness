@@ -1,10 +1,10 @@
-import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { call } from "../../src/api.js"
+import { git as runGit } from "../../src/git.js"
 
 // Handoff and pull (H8, HD-11; docs/kriya-harness/ARCHITECTURE.md §3.4 in
 // the Kriya repository).
@@ -31,21 +31,10 @@ export class HandoffError extends Error {}
  * @param {string[]} args
  * @param {{ input?: Buffer, env?: NodeJS.ProcessEnv }} [options]
  */
-function git(cwd, args, { input, env } = {}) {
-  return new Promise((resolve, reject) => {
-    const child = execFile(
-      "git",
-      args,
-      { cwd, env: env ?? process.env, encoding: "buffer", maxBuffer: 1024 * MB },
-      (error, stdout, stderr) => {
-        if (error) {
-          const detail = stderr.toString().trim().split("\n")[0] || error.message
-          reject(new HandoffError(detail))
-        } else resolve(stdout)
-      }
-    )
-    if (input) child.stdin.end(input)
-  })
+async function git(cwd, args, { input, env } = {}) {
+  const { code, stdout, stderr } = await runGit(args, { cwd, env, input, encoding: "buffer", maxBuffer: 1024 * MB })
+  if (code !== 0) throw new HandoffError(stderr.trim().split("\n")[0])
+  return stdout
 }
 
 const text = async (cwd, args) => (await git(cwd, args)).toString().trim()
@@ -75,7 +64,7 @@ export function githubRepo(remote) {
  */
 export async function checkpointPatch(root) {
   const dir = mkdtempSync(join(tmpdir(), "kriya-handoff-"))
-  const env = { ...process.env, GIT_INDEX_FILE: join(dir, "index") }
+  const env = { GIT_INDEX_FILE: join(dir, "index") }
   try {
     await git(root, ["read-tree", "HEAD"], { env })
     await git(root, ["add", "-A"], { env })

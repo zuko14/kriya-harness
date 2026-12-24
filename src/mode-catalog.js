@@ -17,6 +17,17 @@ export const HIDE = Object.freeze({
 
 const VERIFY = Object.freeze(["none", "findings", "required"])
 export const VERIFY_RANK = Object.freeze({ none: 0, findings: 1, required: 2 })
+/** What a mode may have looked at by code when a turn ends (Harness 4.x H4-38, src/exit-checks.js), and what it shows. A name without its check has no place here */
+export const EXIT_TITLES = Object.freeze({
+  cited: "Every package that moved was looked up",
+  compatible: "Every break of the interface is named",
+  measured: "Timed on both versions",
+  pins: "New tests hold on the code as it was",
+  repro: "A test shows the bug",
+  resolved: "The conflicts are settled",
+  "same-tree": "The parts give the original tree",
+})
+export const EXIT_CHECKS = Object.freeze(Object.keys(EXIT_TITLES))
 
 const FINDINGS_FORMAT =
   "End with your findings, most severe first, one per line: `- [severity] path:line: what is wrong; evidence: the code or output that shows it; fix: the change you suggest`, severity one of critical, high, medium, low. Every path:line must be a real line of a real file: Kriya checks each one and drops any that isn't. If nothing is wrong, write exactly `No findings.`"
@@ -27,7 +38,7 @@ export const SECURITY_CLASSES = Object.freeze(["authz", "injection", "secrets", 
 
 /**
  * The nine modes (MODES §3). Fields as src/work.js's six, plus: group (the picker's group),
- * guarantee (the picker's hint), verify (turn-end policy, §4), contract (the extra check),
+ * guarantee (the picker's hint), verify (turn-end policy, §4), contract (the extra check), exit (EXIT_CHECKS),
  * autoPick (whether pickWork3 may choose it), hide (a HIDE family or tool names).
  */
 export const MODE_CATALOG = Object.freeze({
@@ -118,10 +129,11 @@ export const MODE_CATALOG = Object.freeze({
     hide: HIDE.none,
     verify: "required",
     contract: "migrate",
+    exit: Object.freeze(["cited"]),
     autoPick: true,
     guidance: [
       "Kriya mode: Migrate. Upgrade, then prove nothing broke.",
-      "1. Find the installed and target versions; list the breaking changes between them with api_changes (when offered) before editing.",
+      "1. Find the installed and target versions; list the breaking changes between them with api_changes (when offered) before editing, one call for each package you bump: Kriya checks that each was asked about.",
       "2. Fix each breaking change the code touches, citing it; then the build and tests must pass.",
       "3. Work one breaking change (or one package) at a time, the check between them. Across many files: kriya_milestones, one per package or breaking change, each ending on a passing check.",
       "4. End with notes: what changed, what you couldn't upgrade and why.",

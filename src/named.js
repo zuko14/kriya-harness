@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { dirname, extname, join } from "node:path"
 
@@ -8,6 +7,7 @@ import { importGraph } from "./recon.js"
 import { isTest } from "./sentinel.js"
 import { canonicalPath } from "./skill-switches.js"
 import { VerifyError } from "./verify.js"
+import { projectKey } from "./runrecord.js"
 
 // What you named must exist (Harness 4.0 H4-03). A request says `createSim({ seed })` with an `advance(ms)` method; the
 // agent builds advance(sim, ms), tests its own version and passes. So the exact names, signatures, paths and "don't
@@ -33,7 +33,7 @@ const REGEX_AFTER = /^(?:[(,=:[!&|?{};+*%~^<>-]|=>|return|typeof|case|in|of|&&|\
 const TOKEN = /[\p{L}_$][\p{L}\p{N}_$]*|\d[\w.]*|=>|===|!==|==|!=|<=|>=|&&|\|\||\?\?|\?\.|\.\.\.|\*\*|\S/uy
 
 /** JavaScript, TypeScript or Python as tokens { t, at, line, first }: no comments, strings in one kind of quote, a template's `${…}` as code */
-function tokenize(text, py = false) {
+export function tokenize(text, py = false) {
   const out = []
   let line = 1
   let first = true
@@ -270,6 +270,97 @@ const parse = (rel, text) => {
     // Source this reader can't follow has no findings
     return { tokens: [], functions: [] }
   }
+}
+
+/* ───────────────── what a file offers others (H4-35, src/breaks.js) ───────────────── */
+
+/**
+ * The names a JavaScript, TypeScript or Python file offers: each with its parameters where they can be read, a type's
+ * own text where it is a TypeScript type, and whether it passes on another file's names (`export * from`).
+ * @returns {{ names: Map<string, { params?: object[], shape?: string, type?: string, members?: string[] }>, star: boolean }}
+ */
+export function surface(rel, text) {
+  const names = new Map()
+  let star = false
+  const kind = text.length <= MAX_TEXT ? family(rel) : undefined
+  if (!kind) return { names, star }
+  const { tokens, functions } = parse(rel, text)
+  const at = (i) => tokens[i]?.t
+  const pair = brackets(tokens)
+  /** Gives `name` the shape of the local definition called `local` */
+  const add = (name, local = name, line) => {
+    const f = functions.find((d) => d.name === local && d.top && d.params && (line === undefined || d.line === line)) ?? functions.find((d) => d.name === local && d.top && d.params)
+    names.set(name, f ? { params: f.params, shape: f.shape } : {})
+  }
+  if (kind === "py") {
+    const all = /^__all__\s*(?::[^=]*)?=\s*[[(]([^\])]*)[\])]/m.exec(text)
+    for (const f of functions) if (f.top && f.exported) add(f.name)
+    for (const m of text.matchAll(/^(?:class\s+([A-Za-z_]\w*)|([A-Za-z]\w*)\s*(?::[^=\n]*)?=(?!=))/gm)) if (!names.has(m[1] ?? m[2]) && !(m[1] ?? "").startsWith("_")) names.set(m[1] ?? m[2], {})
+    if (/(^|\/)__init__\.py$/.test(rel)) for (const m of text.matchAll(/^from\s+\.[\w.]*\s+import\s+\(?([^)\n#]+)/gm)) for (const part of m[1].split(",")) if (part.trim() && part.trim() !== "*") names.set(part.trim().split(/\s+as\s+/).at(-1), {})
+    if (all) {
+      const listed = [...all[1].matchAll(/["']([\w]+)["']/g)].map((m) => m[1])
+      for (const name of [...names.keys()]) if (!listed.includes(name)) names.delete(name)
+      for (const name of listed) if (!names.has(name)) names.set(name, {})
+    }
+    return { names, star }
+  }
+  const OPEN = /^[([{]$|^\$\{$/
+  let depth = 0
+  for (let i = 0; i < tokens.length; i++) {
+    const t = at(i)
+    if (OPEN.test(t)) depth++
+    else if (/^[)\]}]$/.test(t)) depth--
+    if (depth !== 0 && !(t === "{" && depth === 1)) continue
+    // module.exports = { a, b: c } · module.exports.a = · exports.a =
+    const cjs = t === "module" && at(i + 1) === "." && at(i + 2) === "exports" ? i + 3 : t === "exports" && at(i - 1) !== "." ? i + 1 : 0
+    if (cjs && depth === 0) {
+      if (at(cjs) === "." && at(cjs + 2) === "=") add(at(cjs + 1), IDENT.test(at(cjs + 3) ?? "") && at(cjs + 3) !== "function" && at(cjs + 3) !== "async" ? at(cjs + 3) : at(cjs + 1))
+      else if (at(cjs) === "=" && at(cjs + 1) === "{" && pair.has(cjs + 1)) {
+        for (let k = cjs + 2, end = pair.get(cjs + 1); k < end; k++) {
+          if ((k === cjs + 2 || at(k - 1) === ",") && IDENT.test(at(k))) add(at(k), at(k + 1) === ":" && IDENT.test(at(k + 2) ?? "") ? at(k + 2) : at(k))
+          if (pair.has(k)) k = pair.get(k)
+        }
+      }
+      continue
+    }
+    if (t !== "export") continue
+    let k = i + 1
+    while (/^(?:declare|abstract|async)$/.test(at(k))) k++
+    const word = at(k)
+    if (word === "*") {
+      if (at(k + 1) === "as") names.set(at(k + 2), {})
+      else star = true
+    } else if (word === "default") add("default", functions.find((f) => f.line === tokens[i].line && f.top && f.params)?.name ?? "default")
+    else if (word === "{" || (word === "type" && at(k + 1) === "{")) {
+      const open = word === "{" ? k : k + 1
+      for (let j = open + 1, end = pair.get(open) ?? open; j < end; j++) {
+        if (!IDENT.test(at(j)) || (at(j) === "type" && IDENT.test(at(j + 1) ?? ""))) continue
+        const renamed = at(j + 1) === "as"
+        add(renamed ? at(j + 2) : at(j), at(j))
+        if (renamed) j += 2
+      }
+    } else if (/^(?:type|interface|enum|namespace)$/.test(word) || (word === "const" && at(k + 1) === "enum")) {
+      const n = word === "const" ? k + 2 : k + 1
+      // The type's own text: up to its closing brace, or to the end of its line or statement
+      let from = n + 1
+      while (from < tokens.length && at(from) !== "{" && at(from) !== "=" && at(from) !== ";") from++
+      let end = from
+      if (at(from) === "{") end = pair.get(from) ?? from
+      else for (end = from + 1; end < tokens.length && at(end) !== ";" && !(tokens[end].first && at(end) !== "|" && at(end) !== "&" && at(end - 1) !== "=" && at(end - 1) !== "|"); end++) if (pair.has(end)) end = pair.get(end)
+      const body = tokens.slice(n, at(end) === "}" ? end + 1 : end)
+      const isEnum = word === "enum" || word === "const"
+      names.set(at(n), { type: body.map((b) => b.t).join(" "), ...(isEnum && { members: body.filter((b, j) => j > 1 && /^[{,]$/.test(body[j - 1].t) && b.t !== "}").map((b) => b.t) }) })
+    } else if (word === "function" || word === "class") {
+      const n = at(k + 1) === "*" ? k + 2 : k + 1
+      if (word === "function") add(at(n), at(n), tokens[n]?.line)
+      else names.set(at(n), {})
+    } else if (/^(?:const|let|var)$/.test(word)) {
+      if (at(k + 1) === "{" || at(k + 1) === "[") {
+        for (let j = k + 2, end = pair.get(k + 1) ?? k + 1; j < end; j++) if (IDENT.test(at(j)) && at(j + 1) !== ":") names.set(at(j), {})
+      } else add(at(k + 1), at(k + 1), tokens[k + 1]?.line)
+    }
+  }
+  return { names, star }
 }
 
 /* ───────────────── what a request asks for ───────────────── */
@@ -667,7 +758,8 @@ export function duplicateHelpers(change, items = []) {
 
 // One folder, one key: on Windows git writes C:/x where Node writes C:\x, and a short name or other letter case is the same folder
 const keyOf = (root) => (process.platform === "win32" ? canonicalPath(root).replaceAll("\\", "/").toLowerCase() : canonicalPath(root))
-const folderOf = (root) => join(kriyaHome(), "named", createHash("sha256").update(keyOf(root)).digest("hex").slice(0, 16))
+const folderOf = (root) => join(kriyaHome(), "named", projectKey(keyOf(root)))
+const findingKey = (item) => `${item.kind} ${item.text}`
 export const namedFile = (root, sessionId) => {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) throw new VerifyError("That session id can't name a file.")
   return join(folderOf(root), `${sessionId}.json`)
@@ -744,7 +836,13 @@ export async function namedCheck({ cwd, sessionId, from, to }) {
     const f = found.find((x) => x.kind === i.kind && x.item === i.text)
     return f ? { ...i, state: "missing", why: f.why } : { ...i, state: "found" }
   })
-  if (items.length || copies.length) writeNamed(root, sessionId, { ...latest, items, copies: [...new Set([...(latest.copies ?? []), ...copies])].slice(-20) })
+  // F4-09: what became of each finding, kept apart from the list so one that a later message drops stays counted
+  const outcomes = { ...latest.outcomes }
+  for (const i of items) {
+    if (i.state === "missing") outcomes[findingKey(i)] = "left"
+    else if (i.state === "found" && outcomes[findingKey(i)]) outcomes[findingKey(i)] = "repaired"
+  }
+  if (items.length || copies.length) writeNamed(root, sessionId, { ...latest, items, copies: [...new Set([...(latest.copies ?? []), ...copies])].slice(-20), ...(Object.keys(outcomes).length && { outcomes }) })
   const struck = new Set(latest.items.filter((i) => i.state === "struck").map((i) => i.text))
   const fresh = [...found.filter((f) => !told.has(f.why) && !struck.has(f.item)).map(({ item, why }) => ({ item, why })), ...copies.filter((c) => !told.has(c)).map((why) => ({ why }))].slice(0, MAX_FINDINGS)
   return fresh.length ? fresh : undefined
@@ -756,8 +854,46 @@ export function strikeNamed(root, sessionId, which) {
   const item = typeof which === "number" ? stored.items[which - 1] : stored.items.find((i) => i.text === which)
   if (!item) throw new VerifyError(typeof which === "number" ? `There's no item ${which}; kriya verify named lists them.` : "That isn't on the list.")
   const { why: _, ...rest } = item
-  writeNamed(root, sessionId, { ...stored, items: stored.items.map((i) => (i === item ? { ...rest, state: "struck" } : i)) })
+  // Only an item that was a finding is counted as struck
+  const outcomes = stored.outcomes?.[findingKey(item)] ? { ...stored.outcomes, [findingKey(item)]: "struck" } : stored.outcomes
+  writeNamed(root, sessionId, { ...stored, items: stored.items.map((i) => (i === item ? { ...rest, state: "struck" } : i)), ...(outcomes && { outcomes }) })
   return item
+}
+
+/**
+ * Harness 4.x F4-09: the findings of this project's sessions on this computer, by what became of them. Counted only:
+ * nothing is judged by it. "left" is what was still missing when last compared, not a finding that was wrong.
+ */
+export function namedStats(root) {
+  const stats = { repaired: 0, struck: 0, left: 0, sessions: 0, unread: 0 }
+  let names = []
+  try {
+    names = readdirSync(folderOf(root)).filter((f) => f.endsWith(".json"))
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error
+  }
+  for (const name of names) {
+    try {
+      const value = JSON.parse(readFileSync(join(folderOf(root), name), "utf8"))
+      if (!Array.isArray(value.items)) throw new TypeError()
+      const found = Object.values(value.outcomes ?? {}).filter((o) => o === "repaired" || o === "struck" || o === "left")
+      for (const outcome of found) stats[outcome]++
+      if (found.length) stats.sessions++
+    } catch {
+      stats.unread++
+    }
+  }
+  return stats
+}
+
+export function namedStatsText({ repaired, struck, left, sessions, unread }) {
+  const all = repaired + struck + left
+  return [
+    all ? `Kriya's named-item findings in this project: ${all}, in ${sessions} session${sessions === 1 ? "" : "s"}.` : "No named-item finding has been counted in this project yet.",
+    ...(all ? [`  repaired  ${String(repaired).padStart(3)}   a later comparison found it`, `  struck    ${String(struck).padStart(3)}   you took it off the list`, `  left      ${String(left).padStart(3)}   still missing when last compared; that doesn't say the finding was wrong`] : []),
+    "They are counted only: a finding buys the agent one more turn and changes no verdict. Sessions from before this version aren't counted.",
+    ...(unread ? [`${unread} session file${unread === 1 ? "" : "s"} couldn't be read, so these numbers leave ${unread === 1 ? "it" : "them"} out.`] : []),
+  ].join("\n")
 }
 
 /** What the agent reads once, at the end of the turn */

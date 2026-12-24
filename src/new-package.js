@@ -7,15 +7,18 @@ import { visible } from "./expectations.js"
 import { DECLINED } from "./outward.js"
 import { usableLicence } from "./release.js"
 import { projectRoot } from "./skill-switches.js"
+import { installer, pythonCameAlong, pythonSnapshot } from "./transitive.js"
 
 // The new-package check (Harness 4.0 H4-08, part of toolchain): a model types a package's name from memory, and a name
 // that is a little wrong, or was registered last week for exactly that mistake, runs code here. Before the agent's shell
 // adds a package, what the registry says about it is looked at: is there one, since when, does it run code when it is
 // installed, what licence. Something unusual goes to the person with the facts; nothing unusual passes without a word.
 //
-// Only the package's name is sent, to the registry the install itself would ask, and no login with it.
-// shortcut: npm (also pnpm, yarn, bun) and PyPI, read from the command as written; a script that installs, and what a
-// package itself depends on, aren't seen. A range is looked at by its latest version.
+// Only the package's name is sent, to the registry the install itself would ask, and no login with it. What comes in with
+// it (F4-07, src/transitive.js) is resolved by npm or pnpm themselves, with their own login and every script off; in
+// Full access that is a note on the result, never a question. Python's lockfiles are compared after the install.
+// shortcut: npm (also pnpm, yarn, bun) and PyPI, read from the command as written; a script that installs isn't seen,
+// and what yarn, bun or pip bring along isn't either. A range is looked at by its latest version.
 
 const MONTH_MS = 30 * 86_400_000
 const LOOK_MS = 6000
@@ -250,18 +253,22 @@ export function unusual(p, facts, { now = Date.now(), known = [] } = {}) {
 /**
  * The tools/pre-execute hook. Where the person isn't asked (Auto, Read only) or can't be (a helper), something unusual
  * is refused with the facts; Full access is the person's choice to not be protected here.
- * @param {{ approval: () => any, agents: () => any, preset: (agent: any) => string | undefined, cwdOf: (agent: any) => string | undefined, look?: typeof lookUp, now?: () => number, env?: NodeJS.ProcessEnv }} host
+ * The returned hook's `results` (tools/post-execute) puts what is only worth a note under the command's result.
+ * @param {{ approval: () => any, agents: () => any, preset: (agent: any) => string | undefined, cwdOf: (agent: any) => string | undefined, look?: typeof lookUp, came?: typeof import("./transitive.js").cameAlong, now?: () => number, env?: NodeJS.ProcessEnv }} host
+ *   came: what comes in with the packages (F4-07); left out, that isn't looked at and Full access not at all
  */
-export function packageGuard({ approval, agents, preset, cwdOf, look = lookUp, now = Date.now, env = process.env }) {
+export function packageGuard({ approval, agents, preset, cwdOf, look = lookUp, came, now = Date.now, env = process.env }) {
   const agreed = new Map()
-  return async (exec, next) => {
+  const notes = new Map()
+  const guard = async (exec, next) => {
     const command = exec.arguments?.command ?? exec.arguments?.text
     // With the agent's shell offline an install reaches nothing, and neither does this
     if (!/^(?:bash|pwsh|terminal_send)$/.test(exec.name) || !exec.agent || typeof command !== "string" || env.KRIYA_SHELL_OFFLINE === "on") return next()
     const packages = addedPackages(command)
     if (!packages.length) return next()
     const lead = topAgent(exec.agent, agents())
-    if (lead && preset(lead) === "full-access") return next()
+    const free = lead !== undefined && preset(lead) === "full-access"
+    if (free && !came) return next()
     const cwd = cwdOf(exec.agent) ?? process.cwd()
     const folders = [...new Set([typeof exec.arguments.workdir === "string" ? exec.arguments.workdir : cwd, cwd, projectRoot(cwd)])]
     const session = String((lead ?? exec.agent).session?.id)
@@ -269,19 +276,64 @@ export function packageGuard({ approval, agents, preset, cwdOf, look = lookUp, n
     const key = (p) => `${p.from} ${p.name} ${p.version ?? ""} ${p.elsewhere ?? ""}`
     const fresh = [...new Map(packages.map((p) => [key(p), p])).values()].filter((p) => !known.has(key(p)) && !has(folders, p))
     if (!fresh.length) return next()
-    const looked = await Promise.all(fresh.slice(0, MAX_PACKAGES).map(async (p) => ({ p, why: unusual(p, p.address ? {} : await look(p, projectRoot(cwd)), { now: now(), known: declared(folders, p.from) }) })))
+    const looked = await Promise.all(fresh.slice(0, MAX_PACKAGES).map(async (p) => {
+      const facts = p.address ? {} : await look(p, projectRoot(cwd))
+      return { p, facts, why: unusual(p, facts, { now: now(), known: declared(folders, p.from) }) }
+    }))
+    // A name the registry doesn't have isn't asked about a second time
+    const along = came && (await broughtAlong(command, looked.filter((l) => l.facts.exists !== false).map((l) => l.p), typeof exec.arguments.workdir === "string" ? exec.arguments.workdir : cwd, projectRoot(cwd)))
     const odd = looked.filter((l) => l.why.length)
     const more = fresh.length - looked.length
-    if (!odd.length && !more) return next()
+    if (along?.why) notes.set(exec.callId, { text: `Kriya didn't look at what comes with ${fresh.length === 1 ? "it" : "them"}: ${along.why}.` })
+    if (along?.scripts?.length && !fresh.every((p) => p.noScripts)) odd.push({ p: { name: `what comes with ${fresh.length === 1 ? fresh[0].name : "them"}` }, why: [`${along.added} ${along.baseline ? "new " : ""}package${along.added === 1 ? "" : "s"}${along.baseline ? "" : " (no lockfile, so all are counted)"}, of which these run code on install: ${along.scripts.slice(0, 8).join(", ")}${along.scripts.length > 8 ? ` and ${along.scripts.length - 8} more` : ""}${along.unseen ? `; ${along.unseen} couldn't be asked about` : ""}`] })
+    else if (along?.unseen) notes.set(exec.callId, { text: `Kriya couldn't ask about ${along.unseen} of the ${along.added} packages that come with ${fresh.length === 1 ? "it" : "them"}.` })
+    // Python's tools say what came only once they have run
+    const after = came && fresh.some((p) => p.from === "pypi") ? { before: pythonSnapshot(folders), names: fresh.map((p) => p.name) } : undefined
+    if (after) notes.set(exec.callId, after)
+    const goOn = async () => {
+      const decision = await next()
+      if (decision?.kind === "deny") notes.delete(exec.callId)
+      return decision
+    }
+    if (free) {
+      if (odd.length || more) notes.set(exec.callId, { ...notes.get(exec.callId), text: `Full access, so nothing was asked. What is unusual about what this adds:\n${visible(odd.map(({ p, why }) => `- ${p.name}: ${why.join("; ")}`).join("\n"))}${more ? `\n- ${more} more not looked at` : ""}` })
+      return goOn()
+    }
+    if (!odd.length && !more) return goOn()
     const facts = visible([...odd.map(({ p, why }) => `- ${p.name}${p.version ? `@${p.version}` : ""}: ${why.join("; ")}`), ...(more ? [`- ${more} more package${more === 1 ? " was" : "s were"} not looked at: at most ${MAX_PACKAGES} at a time`] : [])].join("\n"))
     const ask = approval()
     if (lead === exec.agent && ask?.effectivePolicy(lead.session) === "ask") {
       const answer = await ask.request({ agent: exec.agent, toolName: exec.name, callId: exec.callId, reason: `Add ${odd.length + more === 1 ? "a new package" : "new packages"} to this project? What is unusual:\n${facts}\n\n${visible(command)}`, signal: exec.signal })
-      if (answer !== "allowed-once") return { kind: "deny", reason: `${DECLINED}\n${facts}` }
+      if (answer !== "allowed-once") return notes.delete(exec.callId), { kind: "deny", reason: `${DECLINED}\n${facts}` }
       for (const p of fresh) known.add(key(p))
-      return next()
+      return goOn()
     }
-    const scripts = odd.length && !more && odd.every((o) => o.why.length === 1 && /runs code of its own/.test(o.why[0]))
+    notes.delete(exec.callId)
+    const scripts = odd.length && !more && odd.every((o) => o.why.length === 1 && /runs code of its own|run code on install/.test(o.why[0]))
     return { kind: "deny", reason: `Kriya looked at what this would add, and stopped it:\n${facts}\nCheck the name first. The person wasn't asked here; if it is the right package, tell them what it is for and that they can install it themselves.${scripts ? " With --ignore-scripts it installs without running that code, though it may then not work." : ""}` }
   }
+  /** The npm or pnpm dry run for the names in this command; undefined for a command that runs a program or isn't theirs */
+  async function broughtAlong(command, fresh, workdir, root) {
+    const named = fresh.filter((p) => p.from === "npm" && !p.program && !p.address)
+    if (!named.length) return undefined
+    const how = installer(command, workdir)
+    if (!how) return { why: "only npm and pnpm can resolve an install without doing it" }
+    const registry = npmRegistry(named[0].name, root, env)
+    return came({ ...how, root, specs: named.map((p) => (p.version ? `${p.name}@${p.version}` : p.name)), names: named.map((p) => p.name), registry, elsewhere: named[0].elsewhere, env })
+  }
+  guard.results = async (exec, result, next) => {
+    const decision = await next()
+    const note = notes.get(exec.callId)
+    if (!note) return decision
+    notes.delete(exec.callId)
+    if (decision.kind !== "accept" || result.isError || Object.hasOwn(decision, "value")) return decision
+    let after = ""
+    if (note.before) {
+      const found = pythonCameAlong(note.before, note.names)
+      after = found.why ? `After the install: what came with it wasn't seen (${found.why}).` : found.added ? `After the install: ${found.added} more package${found.added === 1 ? "" : "s"} came with it${found.builds.length ? `; these have no wheel, so they were built on this computer, which ran their code: ${visible(found.builds.slice(0, 8).join(", "))}` : ""}.` : ""
+    }
+    const text = [note.text, after].filter(Boolean).join("\n")
+    return text ? { ...decision, content: [...(decision.content ?? result.content ?? []), { type: "text", text }] } : decision
+  }
+  return guard
 }

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { chmodSync, closeSync, copyFileSync, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, relative, resolve } from "node:path"
 
@@ -9,6 +9,7 @@ import { ignoredPaths } from "./checkpoints.js"
 import { kriyaHome, writeAtomic } from "./paths.js"
 import { canonicalPath, projectRoot } from "./skill-switches.js"
 import { databasesInEnv, isLocalDatabase, readStack, shownDatabase } from "./stack.js"
+import { projectKey } from "./runrecord.js"
 
 // Undo for local data (Harness 4.0 H4-06). A checkpoint holds the files git sees, and a local database is one of the
 // files it doesn't, or no file at all: `kriya undo` after a reset gave the code back and not the afternoon of test data.
@@ -446,7 +447,7 @@ function copyStill(from, to) {
 /* ───────────────── snapshots ───────────────── */
 
 const home = () => join(kriyaHome(), "data")
-const projectFolder = (root) => join(home(), createHash("sha256").update(root).digest("hex").slice(0, 16))
+const projectFolder = (root) => join(home(), projectKey(root))
 
 function readEntry(folder) {
   try {

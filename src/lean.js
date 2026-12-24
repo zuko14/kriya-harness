@@ -6,6 +6,7 @@
 // KRIYA_LEAN=off: every agent as before.
 
 import { LOCAL_WORKER } from "./local-model.js"
+import { otherScript } from "./words.js"
 import { workModesOn, workOf } from "./work.js"
 
 // The tools a lean agent keeps, when this session has them; the rest are hidden, not removed
@@ -75,20 +76,68 @@ export const HEAVY_FAMILIES = Object.freeze([
   ],
   // Posting to GitHub (3.1 github-write, Wave 5): only when the work names GitHub, a PR, a review, a branch, a push or a merge
   [/^gh_pr_write$/, /\b(github|gh|prs?|pull requests?|review\w*|branch\w*|push\w*|merg\w*)\b/i],
+  // Which commit broke it (H4-33): only when something worked before and doesn't now
+  [/^kriya_bisect$/, /\b(bisect\w*|regress\w*|which commit|(?:used to|did) work|worked (?:before|fine|yesterday|last \w+)|(?:stopped|no longer) work\w*|since (?:yesterday|last \w+|the (?:update|upgrade|merge|release))|broke (?:it|since|after|somewhere)|(?:was|were) (?:fine|working|passing)|used to (?:pass|be))\b/i],
 ])
 
-// Three letters or more of a script other than Latin: the families' words are English, so they can't judge it
-const OTHER_SCRIPT = /(?:[^\p{sc=Latin}\P{L}][^\p{L}]*){3}/u
+// H4-25, with the context engine on: DSH's own large schemas, and Kriya's milestones: many helpers at once, a later time, earlier sessions, long work
+const JOB_FAMILIES = Object.freeze([
+  [
+    /^workflow$/,
+    /\b(workflows?|parallel\w*|fan[- ]?out|orchestrat\w*|agents|sub-?agents?|audit\w*|sweep|(?:whole|entire) (?:codebase|repo\w*|project)|codebase[- ]wide|every (?:file|module|package|component|endpoint)|hundreds?|dozens?)\b/i,
+  ],
+  [
+    /^schedule_(?:create|update)$/,
+    /\b(schedul\w*|remind\w*|cron\w*|later|tomorrow|tonight|every (?:\d+ )?(?:minutes?|hours?|days?|weeks?|months?|morning|evening|night|\w+day)|hourly|daily|nightly|weekly|monthly|recurring|periodic\w*|(?:in|after) (?:an?|\d+) (?:minutes?|mins?|hours?|days?|weeks?)|at \d{1,2}(?::\d\d| ?[ap]m)|poll\w*|keep (?:checking|watching)|monitor)\b/i,
+  ],
+  [
+    /^session_(?:search|event_search)$/,
+    /\b(earlier|previous\w*|yesterday|last (?:time|week|month|night|session|chat|\w+day)|(?:past|other|old) (?:sessions?|chats?|conversations?)|history|sessions?|conversations?|chats?|recall\w*|remember\w*|(?:did|have) (?:we|you|i)|(?:we|you|i)(?:'ve| have| had)? (?:already |once )?(?:said|told|did|made|built|fixed|decided|discussed|agreed|talked|tried|chose|wrote)|left off|where .{0,40}stopped)\b/i,
+  ],
+  [/^subagent_fork$/, /\b(fork\w*|sub-?agents?|agents|delegat\w*|helpers?|parallel\w*|second opinion|side (?:task|question|quest))\b/i],
+  [
+    /^kriya_milestones$/,
+    /\b(milestones?|roadmap|phases?|from scratch|(?:whole|entire|complete|full) (?:app\w*|project|product|platform|system|codebase|repo\w*)|multi-?(?:step|phase|day)|end[- ]to[- ]end|build (?:me |us )?(?:an?|the) [\w -]{0,40}(?:app\w*|site|website|platform|product|service|system|game)|rewrite|migrat\w*|port(?:ing)? (?:the|this|our|it|from|to))\b/i,
+  ],
+])
+
+const steady = (env) => env.KRIYA_CONTEXT_ENGINE === "on"
+const EVERY_FAMILY = Object.freeze([...HEAVY_FAMILIES, ...JOB_FAMILIES])
+
+/** The families hidden until called for; without the context engine, the first four, as before H4-25 */
+export const heavyFamilies = (env = process.env) => (steady(env) ? EVERY_FAMILY : HEAVY_FAMILIES)
+
+const calledFor = (text, tuned, env) => heavyFamilies(env).filter(([, words]) => (tuned && otherScript(text)) || words.test(String(text ?? "")))
+const outside = (names, open, env) => names.filter((name) => heavyFamilies(env).some((family) => family[0].test(name) && !open.has(family)))
 
 /** The tools a lead whose latest message is `text` doesn't need: heavy families its words don't call for */
-export const smartDeny = (names, text, { tuned = process.env.KRIYA_MODES3 === "on" } = {}) =>
-  tuned && OTHER_SCRIPT.test(String(text ?? ""))
-    ? []
-    : names.filter((name) =>
-        HEAVY_FAMILIES.some(
-          ([tool, words]) => tool.test(name) && !words.test(String(text ?? "")),
-        ),
-      )
+export const smartDeny = (names, text, { tuned = process.env.KRIYA_MODES3 === "on", env = process.env } = {}) => outside(names, new Set(calledFor(text, tuned, env)), env)
+
+/**
+ * One lead's belt (H4-25): a family it has seen stays, so the tool list, which comes first in every request, changes
+ * only when it grows. `key` names the stretch of conversation (a compaction or /clear starts a new one, where the
+ * prompt is written again anyway): then the belt starts over with what the message calls for and what was in use.
+ * Without the context engine every message is judged alone, as before.
+ */
+export function leadBelt(env = process.env) {
+  let open = new Set()
+  let inUse = new Set()
+  let stretch
+  return {
+    /** A tool ran: its family is in use */
+    used(name) {
+      for (const family of heavyFamilies(env)) if (family[0].test(name)) inUse.add(family)
+    },
+    deny(names, text, { key, tuned = process.env.KRIYA_MODES3 === "on" } = {}) {
+      if (!steady(env)) open = new Set()
+      else if (key !== stretch) open = new Set(inUse)
+      stretch = key
+      inUse = new Set()
+      for (const family of calledFor(text, tuned, env)) open.add(family)
+      return outside(names, open, env)
+    },
+  }
+}
 
 // Cascade's lead (src/orchestra.js) designs and delegates: it reads, plans and runs steps; builders
 // write. Nothing that changes a file or runs a command, so its turns stay short and cheap
@@ -119,10 +168,10 @@ export const CASCADE_LEAD_TOOLS = Object.freeze([
 ])
 
 /** What a Cascade lead doesn't get: everything outside its planning set (the person's MCP servers stay, minus heavy ones) */
-export const cascadeLeadDeny = (names, text) =>
+export const cascadeLeadDeny = (names, text, heavy = smartDeny(names, text)) =>
   names.filter((name) =>
     name.startsWith("mcp__")
-      ? smartDeny([name], text).length > 0
+      ? heavy.includes(name)
       : !CASCADE_LEAD_TOOLS.includes(name),
   )
 

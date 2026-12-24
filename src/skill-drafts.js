@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { dirname, join } from "node:path"
 
 import { skillsDir } from "./local-skills.js"
-import { kriyaHome } from "./paths.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 import { redact } from "./runrecord.js"
 import { verdict } from "./verify.js"
 
@@ -33,9 +33,7 @@ const readJson = (file, fallback) => {
 }
 const writeJson = (file, value) => {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-  const temp = `${file}.${process.pid}.tmp`
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
-  renameSync(temp, file)
+  writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`)
 }
 
 const oneLine = (text, n) => redact(String(text ?? "").replace(/\s+/g, " ").trim()).slice(0, n)

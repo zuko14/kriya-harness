@@ -1,13 +1,15 @@
-import { execFile, spawn as spawnProcess } from "node:child_process"
-import { createHash, randomUUID } from "node:crypto"
+import { spawn as spawnProcess } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { basename, isAbsolute, join, normalize, relative, resolve, sep } from "node:path"
 
 import { PLAIN_DIFF } from "./checkpoints.js"
+import { git as runGit } from "./git.js"
 import { gitEnv, kriyaHome, PACKAGE_ROOT } from "./paths.js"
 import { secretFile } from "./project-secrets.js"
 import { childEnv, closeLease, heldDirs, openLease, readyWords, recipeFor, setUpStep } from "./ready.js"
 import { SECRET } from "./scout.js"
+import { projectKey } from "./runrecord.js"
 
 // Swarm (src/work.js, Kriya-Tavi docs/kriya-harness/WORK_MODES.md): 2–4 independent parts of
 // one job at once, each a `kriya run --work quick` in its own git worktree under ~/.kriya/swarm,
@@ -94,15 +96,11 @@ ${built.length ? `\nYour copy already has the finished work of: ${built.join("; 
 Change only these paths: ${part.paths.join(", ")}. Other parts of this job run at the same time in other copies of the project and change other files, so change nothing else. Finish by running the project's check.`
 }
 
-export const git = (cwd, args, input, env) =>
-  new Promise((done, fail) => {
-    const child = execFile("git", args, { cwd, maxBuffer: 64 * 1024 * 1024, env: gitEnv({ GIT_OPTIONAL_LOCKS: "0", ...env }) }, (error, out, err) =>
-      error ? fail(new SwarmError(`git ${args[0]}: ${String(err || error.message).trim().slice(0, 400)}`)) : done(String(out)),
-    )
-    // A git that ends early closes the pipe; its exit code says why
-    child.stdin?.on("error", () => {})
-    if (input !== undefined) child.stdin?.end(input)
-  })
+export const git = async (cwd, args, input, env) => {
+  const { code, stdout, stderr } = await runGit(args, { cwd, input, env: { GIT_OPTIONAL_LOCKS: "0", ...env } })
+  if (code !== 0) throw new SwarmError(`git ${args[0]}: ${stderr.trim().slice(0, 400)}`)
+  return stdout
+}
 
 /**
  * A builder's command line. Standalone stays standalone: the launcher never takes Standalone Mode
@@ -464,7 +462,7 @@ export async function runSwarm({ root, parts: input, run = runChild, signal, hom
   const parts = validateParts(input, root)
   const { head, base, untracked } = await worktreeBase(root)
   const id = randomUUID().slice(0, 8)
-  const dir = join(home, "swarm", createHash("sha256").update(root).digest("hex").slice(0, 16), id)
+  const dir = join(home, "swarm", projectKey(root), id)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   claimRunDir(dir)
   const trees = []
@@ -600,7 +598,7 @@ async function runSwarm2({ root, parts: input, run, signal, home, env, local, on
   const first = await worktreeBase(root)
   const { parts, waves: order } = validateParts2(input, root, first.untracked)
   const id = randomUUID().slice(0, 8)
-  const dir = join(home, "swarm", createHash("sha256").update(root).digest("hex").slice(0, 16), id)
+  const dir = join(home, "swarm", projectKey(root), id)
   mkdirSync(readCacheDir(dir), { recursive: true, mode: 0o700 })
   claimRunDir(dir)
   const partEnv = { ...env, KRIYA_READ_CACHE: readCacheDir(dir) }

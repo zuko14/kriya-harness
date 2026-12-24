@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { findSecrets, SECRET_RULES } from "../../src/gates/detectors.js"
+import { filteredByProject, filterText, git, hooksOf, toolEnv } from "../../src/git.js"
 import { parseRemote } from "../../src/overview.js"
 
 // Harness 2.0 W16, repository tools (Kriya-Tavi docs/kriya-harness/upgrade_2.0/
@@ -27,14 +28,17 @@ const GIT_MIN = [2, 23, 0]
 // No prompt can ever appear: a signed-out gh or a git asking for a password fails instead
 const ENV = { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" }
 
-/** The default runner: argv only, bounded, no prompts. Resolves { code, stdout, stderr }. */
+/** The default runner: argv only, bounded, no prompts; `hooks`: the Git hooks the person approved. Resolves { code, stdout, stderr }. */
 export function runner({ env = process.env, timeoutMs = 60_000 } = {}) {
-  return (file, args, cwd) =>
-    new Promise((done) =>
-      execFile(file, args, { cwd, env: { ...env, ...ENV }, timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) =>
+  return async (file, args, cwd, { hooks } = {}) => {
+    if (file === "git") return git(args, { cwd, base: env, env: ENV, timeout: timeoutMs, hooks })
+    const safe = await toolEnv(cwd, { ...env, ...ENV })
+    return new Promise((done) =>
+      execFile(file, args, { cwd, env: safe, timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) =>
         done({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), missing: error?.code === "ENOENT" })
       )
     )
+  }
 }
 
 /** Text from GitHub or CI: other people's words, data only. */
@@ -56,10 +60,10 @@ const parseVersion = (text) => {
 const atLeast = (v, min) => v && (v[0] - min[0] || v[1] - min[1] || v[2] - min[2]) >= 0
 
 export function createRepo({ run = runner(), root }) {
-  const git = (args) => run("git", args, root)
+  const git = (args, hooks) => run("git", args, root, { hooks })
   const gh = (args) => run("gh", args, root)
-  const must = async (args, what) => {
-    const r = await git(args)
+  const must = async (args, what, hooks) => {
+    const r = await git(args, hooks)
     if (r.code !== 0) throw new RepoError(`${what} failed: ${(r.stderr || r.stdout).trim().split("\n")[0] ?? ""}`.trim())
     return r.stdout
   }
@@ -153,6 +157,13 @@ export function createRepo({ run = runner(), root }) {
 
   /* ────────────────────────── local changes ────────────────────────── */
 
+  /** The hooks the person saw in the question, if they are still what Git would start */
+  async function approved(command, asked) {
+    if (!asked?.list.length) return undefined
+    if ((await hooksOf(command, root)).digest !== asked.digest) throw new RepoError("The repository's hooks changed after you were asked, so nothing was done. Ask again.")
+    return asked
+  }
+
   /** Checks a branch request; the caller asks the person, then calls `branch`. */
   async function planBranch(name) {
     await needGit()
@@ -161,9 +172,9 @@ export function createRepo({ run = runner(), root }) {
     if ((await git(["rev-parse", "--verify", "-q", `refs/heads/${full}`])).code === 0) throw new RepoError(`${full} already exists.`)
     const dirty = (await must(["status", "--porcelain"], "git status")).trim()
     if (dirty) throw new RepoError("There are uncommitted changes, and switching would carry them onto the new branch silently. Commit them (repo_commit) or let the person decide first.")
-    return { branch: full, from: await currentBranch() }
+    return { branch: full, from: await currentBranch(), hooks: await hooksOf("switch", root) }
   }
-  const branch = async (full) => (await must(["switch", "-c", full], "git switch"), { branch: full })
+  const branch = async (full, asked) => (await must(["switch", "-c", full], "git switch", await approved("switch", asked)), { branch: full })
 
   /**
    * Checks a commit request: Conventional Commit subject ≤ 72, files this
@@ -182,12 +193,15 @@ export function createRepo({ run = runner(), root }) {
     const mine = new Set(await sessionChanged())
     const other = list.find((p) => !mine.has(p))
     if (other) throw new RepoError(`${other} wasn't changed in this session, so it isn't committed here.`)
-    return { paths: list, message: msg, branch: await currentBranch() }
+    const filtered = await filteredByProject(root, list)
+    if (filtered) throw new RepoError(filterText(filtered))
+    return { paths: list, message: msg, branch: await currentBranch(), hooks: await hooksOf("commit", root) }
   }
-  async function commit({ paths, message }) {
+  async function commit({ paths, message, hooks }) {
+    const shown = await approved("commit", hooks)
     await must(["add", "--", ...paths], "git add")
     // --only semantics: these paths and nothing else the person may have staged
-    await must(["commit", "-m", message, "--", ...paths], "git commit")
+    await must(["commit", "-m", message, "--", ...paths], "git commit", shown)
     return { commit: (await must(["rev-parse", "--short", "HEAD"], "git rev-parse")).trim() }
   }
 
@@ -252,13 +266,13 @@ export function createRepo({ run = runner(), root }) {
     if (found.length) throw new RepoError(`G-SECRETS found what looks like a secret in the commits that would leave, so nothing was pushed:\n${found.slice(0, 10).join("\n")}\nRemove it from history (the value isn't shown here) and rotate it.`)
     const commits = (await must(["log", "--oneline", "--no-color", ...range(base)], "git log")).trim()
     if (!commits) throw new RepoError("Nothing to push: the branch has no commits of its own.")
-    return { branch: current, commits: commits.split("\n") }
+    return { branch: current, commits: commits.split("\n"), hooks: await hooksOf("push", root) }
   }
   // Never --force, never another branch: the argv is fixed
-  const push = async (branchName) => (await must(["push", "-u", "origin", branchName], "git push"), { pushed: branchName })
+  const push = async (branchName, asked) => (await must(["push", "-u", "origin", branchName], "git push", await approved("push", asked)), { pushed: branchName })
 
   /** Checks a draft pull request; the body is the proof receipt, then the branch and commits, then the agent's notes. */
-  async function planPr({ title, notes }, receipt, look) {
+  async function planPr({ title, notes }, receipt, look, broke) {
     await needGit()
     await needGh(["pr", "create"], "--body-file")
     const current = await currentBranch()
@@ -279,6 +293,8 @@ export function createRepo({ run = runner(), root }) {
       "",
       // H4-04: the changed files a reviewer should see first; "" adds nothing
       ...(look ? ["## Where to look first (computed by Kriya Harness, not written by the agent)", "", look, ""] : []),
+      // H4-35
+      ...(broke ? ["## Callers this may break (computed by Kriya Harness, not written by the agent)", "", broke, ""] : []),
       "## Agent's notes",
       "",
       typeof notes === "string" && notes.trim() ? notes.trim().slice(0, 4000) : "(none)",

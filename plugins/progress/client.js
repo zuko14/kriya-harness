@@ -67,6 +67,10 @@ window.__ModuleLoader__.load({
 .kh-pg-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 8px; }
 .kh-pg-pair > div { min-width: 0; }
 .kh-pg-old { margin: 2px 0 0; padding: 8px; border-radius: 8px; background: var(--dsw-alias-interactive-bg-hover); font: 12px/1.5 var(--dsw-font-code, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
+.kh-pg-reword { flex: 1 1 100%; min-width: 0; display: grid; gap: 8px; margin-top: 6px; }
+.kh-pg-field { display: grid; gap: 4px; }
+.kh-pg-field textarea { min-height: 44px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 13px; resize: vertical; width: 100%; box-sizing: border-box; }
+.kh-pg-field textarea:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 1px; }
 .kh-pg-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .kh-pg-cmd { display: block; overflow-wrap: anywhere; white-space: pre-wrap; user-select: all; }
 .kh-pg-sent > summary { min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; overflow-wrap: anywhere; }
@@ -186,6 +190,32 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // What the mode had to show when the turn ended, looked at by code (src/exit-checks.js). "Not checked" is no pass
+    const EXIT = { pass: ["pass", "✓", "shown"], failed: ["fail", "!", "not shown"], "not checked": ["skipped", "–", "not checked"] }
+    function Exits({ exits }) {
+      return h(
+        React.Fragment,
+        null,
+        exits.stale && h("div", { className: "kh-pg-check" }, "The files changed since this look."),
+        ...exits.results.map((r) => {
+          const [cls, mark, state] = EXIT[r.state] ?? EXIT["not checked"]
+          return h(
+            "div",
+            { key: r.name, className: "kh-pg-step" },
+            h("span", { className: `kh-pg-ico ${cls}`, "aria-hidden": true }, mark),
+            h(
+              "div",
+              { style: { minWidth: 0, overflowWrap: "anywhere" } },
+              h("div", { className: "kh-pg-title" }, `${r.title}: ${state}`),
+              h("div", { className: "kh-pg-sub" }, r.why),
+              r.confirm?.length > 0 && h("div", { className: "kh-pg-sub" }, "To confirm, in neither the result nor the answer:"),
+              ...(r.confirm ?? []).map((line) => h("div", { key: line, className: "kh-pg-sub kh-pg-mono" }, line))
+            )
+          )
+        })
+      )
+    }
+
     // Tests the check passes only with: old beside new, and the person's Approve for exactly that change. What was
     // deleted, skipped or weakened stands apart, with no button (src/expectations.js)
     function Expectation({ e, busy, approve }) {
@@ -278,20 +308,38 @@ window.__ModuleLoader__.load({
           h("div", { className: "kh-pg-sub" }, `Why: ${e.why}`),
           ...e.rejected.map((r, i) => h("div", { key: i, className: "kh-pg-sub" }, `Rejected: ${r}`)),
           h("div", { className: "kh-pg-sub kh-pg-mono" }, about),
+          (e.reworded || e.from === "page") && h("div", { className: "kh-pg-sub" }, [e.reworded && "Reworded by you", e.from === "page" && "From the page in Git"].filter(Boolean).join(" · ")),
           e.gone?.length > 0 && h("div", { className: "kh-pg-sub" }, `Gone since: ${e.gone.join(", ")}`),
-          e.untrusted && h("div", { className: "kh-pg-sub" }, "This session read text from outside (web pages, connectors): read this one with care."),
+          e.untrusted && h("div", { className: "kh-pg-sub" }, e.from === "page" ? "Someone else may have written this: read it with care." : "This session read text from outside (web pages, connectors): read this one with care."),
           h("div", { className: "kh-pg-acts" }, children)
         )
       )
     }
+    // F4-04: the same decision in the person's own words, before it is kept
+    function Reword({ e, busy, act, done }) {
+      const [what, setWhat] = useState(e.what)
+      const [why, setWhy] = useState(e.why)
+      const field = (label, value, set) => h("label", { className: "kh-pg-field" }, h("span", { className: "kh-pg-sub" }, label), h("textarea", { rows: 2, maxLength: 200, value, disabled: busy, dir: "auto", onChange: (ev) => set(ev.target.value) }))
+      return h(
+        "form",
+        { className: "kh-pg-reword", onSubmit: (ev) => (ev.preventDefault(), act({ keep: e.id, what, why })) },
+        field("What was decided", what, setWhat),
+        field("Why", why, setWhy),
+        h("div", { className: "kh-pg-acts" }, h("button", { type: "submit", className: "kh-pg-usebtn", disabled: busy || !what.trim() || !why.trim() }, "Keep in my words"), h("button", { type: "button", className: "kh-pg-usebtn", disabled: busy, onClick: done }, "Cancel"))
+      )
+    }
+    function Offer({ e, busy, act, button }) {
+      const [open, setOpen] = useState(false)
+      return h(Entry, { e, mark: ["next", "›"] }, open ? h(Reword, { e, busy, act, done: () => setOpen(false) }) : [button("Keep", { keep: e.id }, e), h("button", { key: "reword", type: "button", className: "kh-pg-usebtn", disabled: busy, onClick: () => setOpen(true), "aria-label": `Reword: ${e.what}` }, "Reword"), button("Drop", { decline: e.id }, e)])
+    }
     function Journal({ journal, busy, act }) {
-      const button = (label, what, e) => h("button", { type: "button", className: "kh-pg-usebtn", disabled: busy, onClick: () => act(what), "aria-label": `${label}: ${e.what}` }, label)
+      const button = (label, what, e) => h("button", { key: label, type: "button", className: "kh-pg-usebtn", disabled: busy, onClick: () => act(what), "aria-label": `${label}: ${e.what}` }, label)
       return h(
         React.Fragment,
         null,
         journal.error && h("div", { className: "kh-pg-check kh-pg-refused", role: "alert" }, journal.error),
         journal.offered.length > 0 && h("div", { className: "kh-pg-check" }, "Decided in this session. Keep one, and later sessions that work on these files are told. Nothing is kept until you say so."),
-        ...journal.offered.map((e) => h(Entry, { key: e.id, e, mark: ["next", "›"] }, button("Keep", { keep: e.id }, e), button("Drop", { decline: e.id }, e))),
+        ...journal.offered.map((e) => h(Offer, { key: e.id, e, busy, act, button })),
         journal.kept.length > 0 &&
           h(
             "details",
@@ -328,11 +376,17 @@ window.__ModuleLoader__.load({
     function Runs({ runs }) {
       return runs.map((r, i) =>
         h(
-          "div",
-          { key: `${r.at}-${i}`, className: "kh-pg-run", title: `${r.step}: ${r.status}, exit ${r.exitCode ?? "none"}` },
-          h("span", { className: `kh-pg-dot ${r.status}`, "aria-hidden": true }),
-          h("span", { className: "kh-pg-val" }, h("span", null, r.step), r.kind && h("span", { className: "kh-pg-dim" }, ` · ${r.kind}`), r.timedOut && h("span", { className: "kh-pg-dim" }, " · timed out")),
-          h("span", { className: "kh-pg-dim kh-pg-mono" }, `${r.status === "pass" ? "exit 0" : `exit ${r.exitCode ?? "–"}`} · ${secs(r.durationMs)} · ${time(r.at)}`)
+          React.Fragment,
+          { key: `${r.at}-${i}` },
+          h(
+            "div",
+            { className: "kh-pg-run", title: `${r.step}: ${r.status}, exit ${r.exitCode ?? "none"}` },
+            h("span", { className: `kh-pg-dot ${r.status}`, "aria-hidden": true }),
+            h("span", { className: "kh-pg-val" }, h("span", null, r.step), r.kind && h("span", { className: "kh-pg-dim" }, ` · ${r.kind}`), r.timedOut && h("span", { className: "kh-pg-dim" }, " · timed out")),
+            h("span", { className: "kh-pg-dim kh-pg-mono" }, `${r.status === "pass" ? "exit 0" : `exit ${r.exitCode ?? "–"}`} · ${secs(r.durationMs)} · ${time(r.at)}`)
+          ),
+          // H4-32: a line of its own, since the row above cuts long text off
+          r.flaky && h("div", { className: "kh-pg-sub", style: { overflowWrap: "anywhere" } }, r.flaky)
         )
       )
     }
@@ -507,6 +561,7 @@ window.__ModuleLoader__.load({
         data.plan
           ? h("section", { className: "kh-pg-sec", "aria-label": "Plan" }, h("h3", { className: "kh-pg-h" }, `Plan · ${data.plan.steps.length} step${data.plan.steps.length === 1 ? "" : "s"}${data.earlierPlans ? ` · plan ${data.earlierPlans + 1}` : ""}`), h(Steps, { plan: data.plan }))
           : h("section", { className: "kh-pg-sec" }, h("h3", { className: "kh-pg-h" }, "Plan"), h("div", { className: "kh-pg-dim" }, "No plan: the agent plans with kriya_plan when a task has several parts.")),
+        data.exits && h("section", { className: "kh-pg-sec", "aria-label": "At the end of the turn" }, h("h3", { className: "kh-pg-h" }, `At the end of the turn · ${data.exits.mode}`), h(Exits, { exits: data.exits })),
         (data.named?.length > 0 || data.copies?.length > 0) &&
           h(
             "section",

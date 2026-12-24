@@ -21,6 +21,7 @@
     "contract/",
     "cartridges/",
     "kriya-skills/",
+    "kriya-modes/",
     "studio/dist/",
     "install.sh",
     "SAFETY.md",

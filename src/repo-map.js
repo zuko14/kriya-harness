@@ -2,7 +2,8 @@ import { createHash } from "node:crypto"
 import { statSync } from "node:fs"
 import { extname, join } from "node:path"
 
-import { importGraph, outlineText } from "./recon.js"
+import { blindSpot, importGraph, outlineText } from "./recon.js"
+import { terms, weigh } from "./terms.js"
 
 // The repo map (Harness 3.0 HX12, under context-engine; Kriya-Tavi
 // docs/kriya-harness/upgrade_3.0/PERFORMANCE_ENGINE.md §7): a ranked map of the project built by
@@ -30,16 +31,6 @@ export function treeHash(root, files) {
   return h.digest("hex").slice(0, 16)
 }
 
-/** Words of a path, a name or a request: camelCase and separators split, plural and verb endings trimmed */
-const terms = (text) =>
-  new Set(
-    String(text)
-      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-      .toLowerCase()
-      .split(/[^\p{L}\p{N}]+/u)
-      .filter((w) => w.length > 2)
-      .map((w) => (w.length > 4 ? w.replace(/ies$/, "y").replace(/(?:es|s|ing|ed)$/, "") : w)),
-  )
 // A request word in the path, and in a symbol's name. Set on this repository's own commits (subject → files changed)
 // and checked on another's: the changed files were in the map 77% of the time there, 25% with raw substrings
 const IN_PATH = 3
@@ -56,10 +47,7 @@ export function rankedMap(graph, { request = "", now = Date.now() } = {}) {
     return { rel, symbols, path: terms(rel), names: terms(symbols.join(" ")) }
   })
   // Only words the project uses, each worth more the fewer files have it: "the" and "src" say nothing about where to look
-  const words = [...terms(request)]
-    .map((w) => ({ w, files: files.filter((f) => f.path.has(w) || f.names.has(w)).length }))
-    .filter((x) => x.files)
-    .map((x) => ({ w: x.w, weight: Math.log(files.length / x.files) }))
+  const words = weigh(terms(request), files.length, (w) => files.filter((f) => f.path.has(w) || f.names.has(w)).length)
   const scored = files.map(({ rel, symbols, path, names }, i) => {
     const by = graph.importedBy.get(rel)?.size ?? 0
     const uses = graph.importsOf.get(rel)?.size ?? 0
@@ -75,7 +63,9 @@ export function rankedMap(graph, { request = "", now = Date.now() } = {}) {
   scored.sort((a, b) => b.score - a.score || a.i - b.i)
   const budget = MAX_TOKENS * CHARS_PER_TOKEN
   const lines = ["Project map (ranked by Kriya from the import graph: most imported, recently changed and mentioned first):"]
-  let size = lines[0].length
+  const blind = [...new Set(graph.files.map(blindSpot).filter(Boolean))].sort()
+  if (blind.length) lines.push(`(Kriya can't follow imports in ${blind.join(", ")}: there, no "imported by" doesn't mean unused.)`)
+  let size = lines.join("\n").length
   for (const f of scored) {
     const symbols = f.symbols.slice(0, SYMBOLS).join(", ")
     const line = `- ${f.rel}${f.by ? ` (imported by ${f.by})` : ""}${symbols ? `: ${symbols}` : ""}`

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 
 import { kriyaHome, PACKAGE_ROOT } from "./paths.js"
@@ -81,6 +81,8 @@ export const LINKED = {
   "@kriya-ai/harness-agents": join(PACKAGE_ROOT, "plugins", "agents"),
   "@kriya-ai/harness-mission": join(PACKAGE_ROOT, "plugins", "mission"),
   "@kriya-ai/harness-automations": join(PACKAGE_ROOT, "plugins", "automations"),
+  "@kriya-ai/harness-campaigns": join(PACKAGE_ROOT, "plugins", "campaigns"),
+  "@kriya-ai/harness-stats": join(PACKAGE_ROOT, "plugins", "stats"),
   "@kriya-ai/harness-memory": join(PACKAGE_ROOT, "plugins", "memory"),
   "@kriya-ai/harness-hooks": join(PACKAGE_ROOT, "plugins", "hooks"),
   "@kriya-ai/harness-ux": join(PACKAGE_ROOT, "plugins", "ux"),
@@ -104,7 +106,9 @@ function link(dir, name, target) {
   }
   if (current === resolve(target)) return
   // Only ever our own link (or a stale one from an older install) is replaced
-  if (current !== null) rmSync(path, { force: true, recursive: current === "not-a-link" })
+  // unlinkSync for a link: Node 24.9's rmSync refuses one that points at a folder
+  if (current === "not-a-link") rmSync(path, { force: true, recursive: true })
+  else if (current !== null) unlinkSync(path)
   symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir")
 }
 

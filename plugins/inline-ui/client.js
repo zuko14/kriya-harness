@@ -5,7 +5,8 @@
 // allow-same-origin, top navigation, forms, popups or modals. The only message read from it is its height,
 // from that exact frame, a finite number clamped to 80–720 px. Kriya's theme reaches it as CSS variables
 // written into its own document. Harness 4.0 H4-20: the files Kriya saved from a connector show under the
-// turn's answer, each in a frame with no script at all (sandbox=""), from bytes Kriya checked. Off unless KRIYA_INLINE_UI=on (the row is disabled).
+// turn's answer, each in a frame with no script at all (sandbox=""), from bytes Kriya checked. Harness 4.x F4-05: so do
+// the turn's widgets, at most three, because DSH folds a finished turn's steps away; their rows then have the title. Off unless KRIYA_INLINE_UI=on (the row is disabled).
 window.__ModuleLoader__.load({
   id: "@kriya-ai/harness-inline-ui",
   factory: (require) => {
@@ -124,15 +125,38 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** What a result's widget shows: only a document Kriya's code built (the exact CSP prefix, a string, within the size cap) */
+    const widgetOf = (block) => {
+      const meta = block?.isError ? undefined : block?.meta
+      return meta && meta.kriyaWidget === 1 && typeof meta.srcdoc === "string" && meta.srcdoc.startsWith(CSP_PREFIX) && meta.srcdoc.length <= 256 * 1024 && typeof meta.title === "string" && typeof meta.summary === "string" ? meta : undefined
+    }
+
+    // The calls whose widget stands under an answer now, by how many tails draw it (two windows may show one chat)
+    const below = new Map()
+    const rows = new Set()
+    const place = (callId, by) => {
+      const n = (below.get(callId) ?? 0) + by
+      if (n > 0) below.set(callId, n)
+      else below.delete(callId)
+      for (const row of rows) row()
+    }
+
     /** The toolview: a widget once the result is in, a quiet line before, the error if the check refused it */
     function WidgetCall(props) {
+      const [, again] = useState(0)
+      useEffect(() => {
+        const row = () => again((n) => n + 1)
+        rows.add(row)
+        // The tail may have come between this row's drawing and now
+        row()
+        return () => void rows.delete(row)
+      }, [])
       if (props.phase !== "result") return h("div", { className: "kh-wg" }, h("div", { className: "kh-wg-note" }, "Preparing a widget…"))
       const block = props.block
-      const meta = block?.meta
       if (block?.isError) return h("div", { className: "kh-wg" }, h("div", { className: "kh-wg-err", role: "alert" }, `Widget refused: ${(block.content ?? []).filter((c) => c?.type === "text").map((c) => c.text).join(" ").slice(0, 400)}`))
-      // Only a document Kriya's code built: the exact CSP prefix, a string, within the size cap
-      const valid = meta && meta.kriyaWidget === 1 && typeof meta.srcdoc === "string" && meta.srcdoc.startsWith(CSP_PREFIX) && meta.srcdoc.length <= 256 * 1024 && typeof meta.title === "string" && typeof meta.summary === "string"
-      if (!valid) return h("div", { className: "kh-wg" }, h("div", { className: "kh-wg-note" }, (block?.content ?? []).filter((c) => c?.type === "text").map((c) => c.text).join(" ") || "A widget that can't be shown here."))
+      const meta = widgetOf(block)
+      if (!meta) return h("div", { className: "kh-wg" }, h("div", { className: "kh-wg-note" }, (block?.content ?? []).filter((c) => c?.type === "text").map((c) => c.text).join(" ") || "A widget that can't be shown here."))
+      if (below.has(props.callId ?? block.callId)) return h("div", { className: "kh-wg" }, h("div", { className: "kh-wg-note" }, meta.title))
       return h(Widget, { meta })
     }
 
@@ -166,14 +190,23 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Each result of one turn, those of the calls inside a call too, in order */
+    function* resultsOf(calls) {
+      for (const call of calls ?? []) {
+        const waiting = [call?.root]
+        while (waiting.length) {
+          const block = waiting.shift()
+          if (!block) continue
+          yield block
+          waiting.unshift(...(block.subCalls ?? []))
+        }
+      }
+    }
+
     /** The names of the files Kriya saved in one turn, from the results of its calls and of the calls inside them */
     function filesOf(calls) {
       const names = new Set()
-      const walk = (block) => {
-        if (block?.meta?.kriyaMedia === 1 && Array.isArray(block.meta.files)) for (const f of block.meta.files) if (typeof f === "string") names.add(f)
-        for (const sub of block?.subCalls ?? []) walk(sub)
-      }
-      for (const call of calls ?? []) walk(call?.root)
+      for (const block of resultsOf(calls)) if (block.meta?.kriyaMedia === 1 && Array.isArray(block.meta.files)) for (const f of block.meta.files) if (typeof f === "string") names.add(f)
       return [...names].join("\n")
     }
 
@@ -195,6 +228,33 @@ window.__ModuleLoader__.load({
       )
     }
 
+    const IN_TAIL = 3
+
+    /** One widget under the answer; its row knows for as long as it stands here */
+    function BelowWidget({ callId, meta }) {
+      useEffect(() => {
+        place(callId, 1)
+        return () => place(callId, -1)
+      }, [callId])
+      return h(Widget, { meta })
+    }
+
+    /** What a finished turn leaves in sight: its last widgets, then the files Kriya saved */
+    function TurnTail({ turn, useCalls }) {
+      const calls = useCalls(String(turn.turn), (all) => all)
+      const widgets = useMemo(() => [...resultsOf(calls)].map((block) => ({ callId: block.callId, meta: widgetOf(block) })).filter((w) => w.meta), [calls])
+      const files = filesOf(calls)
+      if (!widgets.length && !files) return null
+      const more = widgets.length - IN_TAIL
+      return h(
+        "div",
+        null,
+        more > 0 ? h("div", { className: "kh-wg-note" }, `${more} earlier widget${more === 1 ? " is" : "s are"} in this turn's steps.`) : null,
+        ...widgets.slice(-IN_TAIL).map((w) => h(BelowWidget, { key: w.callId, ...w })),
+        files ? h(MediaTail, { turn, useCalls }) : null
+      )
+    }
+
     const inject = ["slots"]
 
     function apply(ctx) {
@@ -212,12 +272,12 @@ window.__ModuleLoader__.load({
                 return { keyedHooks: { calls: (turn) => chat.getSnapshot().nodes.turnDataSource(Number(turn), "tool-call") } }
               },
             },
-            MediaTail
+            TurnTail
           )
         )
       )
     }
 
-    return { apply, inject, WidgetCall, Widget, MediaTail, filesOf, noteOf, mediaDoc, MEDIA_CSP, clamp, themed, SANDBOX, CSP_PREFIX }
+    return { apply, inject, WidgetCall, Widget, TurnTail, MediaTail, filesOf, noteOf, mediaDoc, MEDIA_CSP, clamp, themed, SANDBOX, CSP_PREFIX }
   },
 })

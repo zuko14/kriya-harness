@@ -1,14 +1,15 @@
-import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
+import { gitSync } from "./git.js"
 import { stepLabel } from "./loop.js"
 import { canonical } from "./mcp.js"
 import { CLIENT_VERSION, kriyaHome, writeAtomic } from "./paths.js"
 import { redact } from "../plugins/repo/repo.js"
 import { personSteps, stateText, waitingText } from "./release.js"
 import { progressFiles, readProgress, verdict, verdictText } from "./verify.js"
+import { projectKey } from "./runrecord.js"
 
 // Harness 2.0 W19, proof receipts (Kriya-Tavi docs/kriya-harness/upgrade_2.0/
 // DIFFERENTIATORS.md D1, WD-24). What Kriya Harness checked by code on this
@@ -59,6 +60,9 @@ export function receiptFrom(progress, meta) {
     }
   })
   const links = chainLinks(runs)
+  // H4-32: once a check gave both answers on the same files, it stays said, whatever passed later
+  const flaky = runs.filter((r) => r.flaky).map((r) => [{ at: r.flaky.at, status: r.flaky.was }, { at: r.at, status: r.flaky.now }])
+  const alone = (progress.alone ?? []).filter((a) => a.status === "pass").length
   return {
     receipt: 1,
     label: LABEL,
@@ -71,6 +75,8 @@ export function receiptFrom(progress, meta) {
     ...(Object.keys(cartridges).length && { cartridges }),
     steps,
     runs: runs.length,
+    ...(flaky.length && { flaky }),
+    ...(alone && { alone }),
     chain: `sha256:${links.at(-1) ?? sha(SEED)}`,
     links,
   }
@@ -84,6 +90,8 @@ export function receiptMarkdown(r) {
     "What Kriya Harness checked by code on this computer, copied from its own records. Evidence of what was checked, not a guarantee.",
     "",
     `- Verdict: **${r.verdict}**, ${r.runs} check run${r.runs === 1 ? "" : "s"}`,
+    ...(r.flaky ?? []).map((pair) => `- Flaky: the check gave both answers on the same files (${pair.map((x) => `${x.at} ${x.status}`).join(", ")})`),
+    ...(r.alone ? [`- A test that failed in the check passed when it was run alone on the same files: ${r.alone} time${r.alone === 1 ? "" : "s"}`] : []),
     ...(r.commit ? [`- Commit: \`${r.commit.slice(0, 12)}\``] : []),
     ...(r.cartridges ? [`- Cartridges: ${Object.entries(r.cartridges).map(([id, v]) => `${id}@${v}`).join(", ")}`] : []),
     `- Kriya Harness ${r.client}`,
@@ -96,13 +104,9 @@ export function receiptMarkdown(r) {
   return lines.join("\n")
 }
 
-const projectKey = (root) => sha(root).slice(0, 16)
 const headOf = (root) => {
-  try {
-    return execFileSync("git", ["rev-parse", "--verify", "-q", "HEAD"], { cwd: root, encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }, stdio: ["ignore", "pipe", "ignore"] }).trim()
-  } catch {
-    return undefined
-  }
+  const { code, stdout } = gitSync(["rev-parse", "--verify", "-q", "HEAD"], { cwd: root })
+  return code === 0 ? stdout.trim() : undefined
 }
 
 export const receiptFiles = (project, session) => {

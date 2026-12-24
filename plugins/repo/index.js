@@ -8,9 +8,12 @@ import { projectRoot } from "../../src/skill-switches.js"
 import { windowsCommand } from "../../src/strict.js"
 import { makeReceipt } from "../../src/receipts.js"
 import { createRepo, FOREIGN, redact, RepoError, runner } from "./repo.js"
+import { hooksText } from "../../src/git.js"
 import { DECLINED, outwardGuard } from "../../src/outward.js"
 import { ciCovers, ciDiff, ciText as differences, contentOf, missingChecks, recordCiFailures, recordRan, typed } from "../../src/ci.js"
+import { breaks, breaksText } from "../../src/breaks.js"
 import { lookFirst, lookText } from "../../src/look-first.js"
+import { renames, renameText } from "../../src/renames.js"
 import { confirmedCheck } from "../../src/verify.js"
 
 // Harness 2.0 W16, repository tools (Kriya-Tavi docs/kriya-harness/upgrade_2.0/
@@ -180,8 +183,8 @@ export function repoTools(host) {
         const { repo } = await repoOf(exec)
         if (host.readOnly(exec)) throw new RepoError("Read only mode makes no branch.")
         const plan = await repo.planBranch(args?.name)
-        if (!(await host.approve(exec, `Make branch ${plan.branch} from ${plan.from} and switch to it`))) throw new RepoError(DECLINED)
-        return repo.branch(plan.branch)
+        if (!(await host.approve(exec, `Make branch ${plan.branch} from ${plan.from} and switch to it${hooksText(plan.hooks)}`))) throw new RepoError(DECLINED)
+        return repo.branch(plan.branch, plan.hooks)
       },
       presentCall: (args) => ({ card: "generic", title: "Make a branch", kind: "execute", rawInput: String(args?.name ?? "") }),
     }),
@@ -197,7 +200,7 @@ export function repoTools(host) {
         const { root, repo } = await repoOf(exec)
         if (host.readOnly(exec)) throw new RepoError("Read only mode commits nothing.")
         const plan = await repo.planCommit(args ?? {}, sessionChanged(root, exec, host.run ?? runner()))
-        if (!(await host.approve(exec, `Commit on ${plan.branch}: "${plan.message.split("\n")[0]}" with ${plan.paths.join(", ")}`))) throw new RepoError(DECLINED)
+        if (!(await host.approve(exec, `Commit on ${plan.branch}: "${plan.message.split("\n")[0]}" with ${plan.paths.join(", ")}${hooksText(plan.hooks)}`))) throw new RepoError(DECLINED)
         return repo.commit(plan)
       },
       presentCall: (args) => ({ card: "generic", title: "Commit", kind: "execute", rawInput: String(args?.message ?? "").split("\n")[0] }),
@@ -212,8 +215,8 @@ export function repoTools(host) {
         if (host.readOnly(exec)) throw new RepoError("Read only mode pushes nothing.")
         const plan = await repo.planPush()
         const differs = await sameAsCi(exec, root)
-        if (!(await host.approve(exec, `Push ${plan.branch} to origin with ${plan.commits.length} commit(s):\n${plan.commits.join("\n")}${differs}`))) throw new RepoError(DECLINED)
-        return repo.push(plan.branch)
+        if (!(await host.approve(exec, `Push ${plan.branch} to origin with ${plan.commits.length} commit(s):\n${plan.commits.join("\n")}${differs}${hooksText(plan.hooks)}`))) throw new RepoError(DECLINED)
+        return repo.push(plan.branch, plan.hooks)
       },
       presentCall: () => ({ card: "generic", title: "Push", kind: "execute", rawInput: "" }),
     }),
@@ -236,8 +239,13 @@ export function repoTools(host) {
           receipt = "## Proof receipt\n\nNo Kriya check records for this session, so there is no receipt."
         }
         // The map orders the review; without it the pull request is as good as before
-        const look = await repo.mergeBase().then((from) => lookFirst(root, { from, to: "HEAD" })).then(lookText, () => "")
-        const plan = await repo.planPr(args ?? {}, receipt, look)
+        const map = await repo.mergeBase().then((from) => lookFirst(root, { from, to: "HEAD" })).then(lookText, () => "")
+        // H4-36, under steer: what of the change is only a rename; "" adds nothing
+        const renamed = process.env.KRIYA_STEER === "on" ? await repo.mergeBase().then((from) => renames(root, { from, to: "HEAD" })).then(renameText, () => "") : ""
+        const look = [map, renamed].filter(Boolean).join("\n\n")
+        // H4-35: what the branch takes away from a caller; "" adds nothing
+        const broke = await repo.mergeBase().then((from) => breaks(root, { from, to: "HEAD" })).then((r) => breaksText(r, { quiet: true }), () => "")
+        const plan = await repo.planPr(args ?? {}, receipt, look, broke)
         if (!(await host.approve(exec, `Open a draft pull request "${plan.title}" from ${plan.head} to ${plan.base}`))) throw new RepoError(DECLINED)
         const made = await repo.pr(plan)
         host.ci?.(root, repo)

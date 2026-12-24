@@ -135,6 +135,9 @@ export async function answer(handler, request, log = () => {}) {
 }
 
 export function apply(ctx, env = process.env) {
+  // DSH's workspace-changes is off in Kriya's bundle (HXR-180), and its file cards wait for this service. This one has
+  // no summary for any turn, which DSH reads as one that is gone: no card. Goes when that row does
+  ctx.provide("workspaceChanges", { summary: () => undefined, diff: async () => undefined })
   // A live Session's header, else the stored one (a Session not open now)
   const headerOf = async (id) => {
     const live = ctx.sessions.get(id)?.header

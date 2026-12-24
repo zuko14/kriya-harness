@@ -1,7 +1,7 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
-import { kriyaHome } from "./paths.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 
 // Harness 2.0 W11 (Kriya-Tavi docs/kriya-harness/upgrade_2.0/SELF_EVOLUTION.md
 // §6; HD-24, WD-15): the person's sharing opt-in, and the outcome counts it
@@ -23,9 +23,7 @@ const readJson = (file) => {
 }
 function writeJson(file, value) {
   mkdirSync(dirname(file), { recursive: true })
-  const temp = `${file}.${process.pid}.tmp`
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
-  renameSync(temp, file)
+  writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`)
 }
 
 /** The person's choice: on only when they turned it on. */

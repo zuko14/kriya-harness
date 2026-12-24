@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
 
     const KEY = "kriya.sidebar.pins.v1"
     // Shown by default: the pages people open most. Every other page (and any added later) starts in More.
-    const VISIBLE = Object.freeze(["kriya-projects", "kriya-edit", "kriya-skills", "kriya-mission", "kriya-automations"])
+    const VISIBLE = Object.freeze(["kriya-projects", "kriya-edit", "kriya-skills", "kriya-mission", "kriya-campaigns", "kriya-automations", "kriya-stats"])
     // DSH never folds its Plugins page (setPinned ignores it)
     const FIXED = "plugins"
 

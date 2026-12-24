@@ -12,7 +12,36 @@ export const VOLATILE = /^kriya:(?:loop-state|anchor|digest|repo-map|work|memory
 export const MAX_BREAKS = 50
 export const MAX_SECTIONS = 400
 const MAX_SESSIONS = 200
+/** Providers cache in blocks of up to 1,024 tokens: less than one block not found again is no loss */
+export const CACHE_BLOCK = 1024
+/** How long providers keep a cached prompt at least; a longer pause may lose it */
+export const PAUSE_MS = 5 * 60_000
 const hash = (value) => createHash("sha256").update(typeof value === "string" ? value : JSON.stringify(value ?? null)).digest("hex").slice(0, 16)
+
+/** Why this request could not start with the cached one before it; undefined when it did, so the loss has no known cause */
+function why(s, options, { system, changed, at }) {
+  const messages = (options?.messages ?? []).filter((m) => m?.role !== "system")
+  const digest = createHash("sha256")
+  let head
+  for (const [i, m] of messages.entries()) {
+    if (i === s.sent?.count) head = digest.copy().digest("hex")
+    digest.update(JSON.stringify([m?.role, m?.content]) ?? "")
+  }
+  const all = digest.digest("hex")
+  if (messages.length === s.sent?.count) head = all
+  const before = s.sent
+  const compactions = messages.filter((m) => m?.source?.kind === "compact-checkpoint").map((m) => String(m.source.compactionId ?? "")).join()
+  // A tool that is only loaded on demand isn't in the prompt
+  const tools = hash((options?.tools ?? []).filter((t) => !t?.deferLoading).map((t) => [t?.name, t?.description, t?.parameters]))
+  s.sent = { model: options?.model, compactions, tools, system: hash(system), count: messages.length, digest: all, at }
+  if (!before) return undefined
+  if (before.model !== s.sent.model) return "model"
+  if (compactions && before.compactions !== compactions) return "compaction"
+  if (before.system !== s.sent.system) return `section:${changed ?? "system prompt"}`
+  if (before.tools !== tools) return "tools"
+  if (head !== before.digest) return "history"
+  return at - before.at > PAUSE_MS ? "pause" : undefined
+}
 
 /** Records the latest text of each named system-prompt section in a bounded Map */
 export function collectSections(sections, result) {
@@ -25,9 +54,10 @@ export function collectSections(sections, result) {
 }
 
 /**
- * @param {{ sections: Map<string, string>, onEvent?: (sessionId: string, event: { event: "break" | "expose", section?: string, tool?: string }) => void }} host
+ * `usage` returns what this request lost of the cache and why, when the provider reports cached tokens (H4-26).
+ * @param {{ now?: () => number, sections: Map<string, string>, onEvent?: (sessionId: string, event: { event: "break" | "expose", section?: string, tool?: string }) => void }} host
  */
-export function cacheTracker({ sections, onEvent = () => {} }) {
+export function cacheTracker({ sections, onEvent = () => {}, now = Date.now }) {
   const sessions = new Map()
   const of = (id) => {
     // LRU: a busy long session is never evicted by many short ones
@@ -47,26 +77,29 @@ export function cacheTracker({ sections, onEvent = () => {} }) {
       const s = of(id)
       s.requests++
       s.last = null
+      let changed
       // DSH sends the system prompt as options.system; older callers as system messages
       const system = (typeof options?.system === "string" ? options.system : "") + (options?.messages ?? []).filter((m) => m?.role === "system").map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content))).join("")
       for (const [name, text] of sections) {
-        if (VOLATILE.test(name)) continue
         const probe = String(text ?? "").split("{{")[0]
         if (probe.length < 40 || !system.includes(probe)) continue
         const h = hash(text)
         const before = s.sections.get(name)
         s.sections.set(name, h)
-        if (before !== undefined && before !== h) note(id, s, { event: "break", section: name })
+        if (before === undefined || before === h) continue
+        changed ??= name
+        if (!VOLATILE.test(name)) note(id, s, { event: "break", section: name })
       }
       const tools = new Map((options?.tools ?? []).map((t) => [String(t?.name), hash([t?.description, t?.parameters ?? t?.inputSchema])]))
       if (s.tools) {
         const added = [...tools.keys()].filter((n) => !s.tools.has(n))
         // An exposure (tool search, HXS-6) also shortens tool_search's own list: part of the same expose
-        const changed = [...s.tools].some(([n, h]) => (tools.has(n) ? tools.get(n) !== h && !(n === "tool_search" && added.length) : true))
-        if (changed) note(id, s, { event: "break", section: "tools" })
+        const broke = [...s.tools].some(([n, h]) => (tools.has(n) ? tools.get(n) !== h && !(n === "tool_search" && added.length) : true))
+        if (broke) note(id, s, { event: "break", section: "tools" })
         else for (const tool of added) note(id, s, { event: "expose", tool })
       }
       s.tools = tools
+      s.why = why(s, options, { system, changed, at: now() })
     },
     usage(id, usage) {
       const s = of(id)
@@ -76,11 +109,15 @@ export function cacheTracker({ sections, onEvent = () => {} }) {
       s.last = reported ? { cached: n(usage.cacheReadTokens), input } : { cached: null, input }
       s.spentIn += input
       s.spentOut += n(usage?.outputTokens)
-      if (reported) {
-        s.reported = true
-        s.cached += n(usage.cacheReadTokens)
-        s.input += input
-      }
+      const before = s.prompt
+      s.prompt = input
+      if (!reported) return undefined
+      s.reported = true
+      s.cached += n(usage.cacheReadTokens)
+      s.input += input
+      // What the request before had sent and this one could have read from the cache
+      const lost = before === undefined ? 0 : Math.min(before, input) - n(usage.cacheReadTokens)
+      return lost >= CACHE_BLOCK ? { tokens: lost, cause: s.why ?? "unknown" } : undefined
     },
     child(parentId, usage) {
       const n = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : 0)

@@ -140,13 +140,13 @@ test("HXT-CM-08: project beats personal; paths add the scope check; the picker's
   }
 })
 
-test("HX5 templates: Docs, Incident, Data and Performance each load and narrow", () => {
+test("HX5 templates: Docs, Incident, Data, Performance, Debug and Resolve each load and narrow", () => {
   const files = readdirSync(join(ROOT, "kriya-modes")).sort()
-  assert.deepEqual(files, ["data.md", "docs.md", "incident.md", "performance.md"])
+  assert.deepEqual(files, ["contract.md", "data.md", "debug.md", "docs.md", "incident.md", "legacy.md", "performance.md", "resolve.md", "split.md"])
   const dir = project(Object.fromEntries(files.map((f) => [`.kriya/modes/${f}`, readFileSync(join(ROOT, "kriya-modes", f), "utf8")])))
   const { modes, refused } = loadCustomModes(dir, builtIn, { home: freshHome(), reserved: RESERVED_COMMANDS })
   assert.deepEqual(refused, [])
-  assert.deepEqual(Object.keys(modes).sort(), ["data", "docs", "incident", "performance"])
+  assert.deepEqual(Object.keys(modes).sort(), ["contract", "data", "debug", "docs", "incident", "legacy", "performance", "resolve", "split"])
 })
 
 const cmd = (body, front = {}) => `${Object.keys(front).length ? `---\n${Object.entries(front).map(([k, v]) => `${k}: ${v}`).join("\n")}\n---\n` : ""}${body}\n`

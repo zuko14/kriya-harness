@@ -1,6 +1,9 @@
 import { spawnSync } from "node:child_process"
-import { existsSync, readFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
+import { dirname, join, posix, relative } from "node:path"
+
+import { blindSpot } from "./recon.js"
+import { COLLECTS, testLines } from "./test-files.js"
 
 // The strict loop (on; KRIYA_STRICT_LOOP=off until 5.0; Kriya repository,
 // docs/kriya-harness/harness_upgradation/KRIYA_CODING_HARNESS_REPORT.md): the
@@ -22,26 +25,7 @@ export function taskKind(text) {
   return "feature_dag"
 }
 
-const COMMENT = /^\s*(\/\/|#|\*|\/\*)/
-// Go's t.Error/t.Fatal and Rust's assert!/assert_eq! too (2026-12-05: the anti-cheat guard covers them)
-const ASSERTION =
-  /\b(assert\w*|expect|should|t\.(is|not|deepEqual|true|false|throws)|self\.assert\w*|require\.\w+)\s*[.(]|\bt\.(Errorf?|Fatalf?)\(|\b(assert|assert_eq|assert_ne|debug_assert\w*)!\(/g
-const SKIPPED =
-  /\b(it|test|describe)\.(skip|todo|only|skipIf|fails)\b|\bx(it|describe|test)\(|@pytest\.mark\.(skip|xfail)|@unittest\.skip|\bt\.Skip(Now|f)?\(|#\[ignore\]/g
-// A test case: JS/TS it()/test(), Python def test_…, Go func TestX(t, Rust #[test]
-export const CASE =
-  /(^|[^.\w])(it|test)\s*\(\s*["'`]|^\s*(async\s+)?def\s+test_\w*\s*\(|^\s*func\s+Test\w*\s*\(|#\[(tokio::)?test\]/gm
-// The same, behind a comment: a case switched off without deleting it
-const COMMENTED_CASE =
-  /^\s*(\/\/|#(?!\[)|\*)\s*((it|test)\s*\(\s*["'`]|(async\s+)?def\s+test_|func\s+Test\w*\s*\(|#\[test\])/gm
-// Checks that only say "something came back": they pass for almost any wrong answer
-const WEAK =
-  /\.(toBeDefined|toBeTruthy|toBeFalsy|toBeUndefined|toBeNull|toBeInstanceOf)\(|\.not\.toThrow\(|\bassert\.ok\(|\bassert(Is)?NotNone\(|\bassert\s+\w+(\s+is\s+not\s+None)?\s*$/gm
-// Checks that can't fail: a literal compared with itself, assert(true)
-const TAUTOLOGY =
-  /expect\(\s*(true|false|null|undefined|\d+|"[^"]*"|'[^']*')\s*\)\s*\.(?:toBe|toEqual|toStrictEqual)\(\s*\1\s*\)|\bassert(?:\.ok)?\(\s*(?:true|1)\s*\)|\bassert\.(?:equal|strictEqual|deepEqual|deepStrictEqual)\(\s*([\w.]+)\s*,\s*\2\s*\)|\bassert\s+(?:True|1)\s*$|\bassert(?:True|Equal|Equals)\(\s*(?:True|true)\s*\)|\bassert!\(\s*true\s*\)|\bassert_eq!\(\s*([\w.]+)\s*,\s*\3\s*\)|expect\(\s*([\w.]+)\s*\)\s*\.(?:toBe|toEqual)\(\s*\4\s*\)/gm
 const count = (text, re) => (text.match(re) ?? []).length
-const live = (text) => text.split("\n").filter((line) => !COMMENT.test(line)).join("\n")
 
 /**
  * Why a test file's new text is weaker than its old text, or undefined.
@@ -49,22 +33,24 @@ const live = (text) => text.split("\n").filter((line) => !COMMENT.test(line)).jo
  * fewer live assertions, more skips, a deleted file, and (the anti-cheat guard,
  * 2026-12-05) fewer test cases, cases commented out, checks that can't fail, or
  * strong checks traded for ones that only see that something came back.
- * @param {string} before @param {string | null} after null when the file is gone
+ * What a case, an assertion and a skip look like is the language's own (src/test-files.js, H4-30).
+ * @param {string} before @param {string | null} after null when the file is gone @param {string} [path] says the language
  */
-export function weakenedTest(before, after) {
+export function weakenedTest(before, after, path) {
   if (after === null) return "deleted"
+  const is = testLines(path)
+  const live = (text) => text.split("\n").filter((line) => !is.comment.test(line)).join("\n")
+  // A case behind a comment: switched off without deleting it
+  const off = (text) => text.split("\n").filter((line) => is.comment.test(line) && line.replace(is.comment, "").trimStart().search(is.case) === 0).length
+  const empty = (text) => is.empty.reduce((n, re) => n + count(text, re), 0)
   const [was, now] = [live(before), live(after)]
-  if (count(now, ASSERTION) < count(was, ASSERTION)) return `fewer assertions (${count(was, ASSERTION)} to ${count(now, ASSERTION)})`
-  if (count(now, SKIPPED) > count(was, SKIPPED)) return "tests skipped"
-  if (count(now, CASE) < count(was, CASE))
-    return `fewer test cases (${count(was, CASE)} to ${count(now, CASE)})`
-  if (count(after, COMMENTED_CASE) > count(before, COMMENTED_CASE))
-    return "tests commented out"
-  if (count(now, TAUTOLOGY) > count(was, TAUTOLOGY))
-    return "an assertion that can't fail (a value compared with itself)"
-  const strong = (text) =>
-    count(text, ASSERTION) - count(text, WEAK) - count(text, TAUTOLOGY)
-  if (strong(now) < strong(was) && count(now, WEAK) > count(was, WEAK))
+  if (count(now, is.assertion) < count(was, is.assertion)) return `fewer assertions (${count(was, is.assertion)} to ${count(now, is.assertion)})`
+  if (count(now, is.skip) > count(was, is.skip)) return "tests skipped"
+  if (count(now, is.case) < count(was, is.case)) return `fewer test cases (${count(was, is.case)} to ${count(now, is.case)})`
+  if (off(after) > off(before)) return "tests commented out"
+  if (empty(now) > empty(was)) return "an assertion that can't fail (a value compared with itself)"
+  const strong = (text) => count(text, is.assertion) - count(text, is.weak) - empty(text)
+  if (strong(now) < strong(was) && count(now, is.weak) > count(was, is.weak))
     return `assertions made weaker (${strong(was)} exact checks to ${strong(now)}; the rest only see that something came back)`
   return undefined
 }
@@ -162,9 +148,6 @@ export function parseable(root, rel) {
   return !/^\s*(import\b(?!\s*[(.])|export\b)/m.test(text) || packageOf(dirname(join(root, rel))).type === "module"
 }
 
-const PY_TEST = /(^|\/)(test_[^/]*|[^/]*_test)\.py$/
-const JS_TEST = /\.(test|spec)\.[cm]?[jt]sx?$/
-
 /** How this project starts pytest: as the person's confirmed check does, else its virtual environment, else plain Python */
 function pytest(root, top, platform, check) {
   const said = /^(.*\bpytest)(?=\s|$)/.exec(check ?? "")?.[1]
@@ -176,19 +159,53 @@ function pytest(root, top, platform, check) {
   return { start: `${python(platform)} -m pytest`, guess: true }
 }
 
+const hasGoTests = (folder) => {
+  try {
+    return readdirSync(folder).some((name) => name.endsWith("_test.go"))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * `go test` for the packages of these Go files (changed ones, and tests the change reaches), one command for each
+ * module. A package without tests gets none: "no test files" would read as a pass of nothing.
+ */
+function goCommands(root, paths, tests, platform, top) {
+  const modules = new Map()
+  for (const rel of paths.filter((f) => f.endsWith(".go"))) {
+    const folder = join(root, posix.dirname(rel))
+    const manifest = above(folder, "go.mod", top)
+    if (!manifest || !hasGoTests(folder)) continue
+    // A module that starts above the session's folder is found by go itself from there
+    const at = relative(root, dirname(manifest)).replaceAll("\\", "/")
+    const base = at.startsWith("..") ? "" : at
+    const inside = relative(join(root, base), folder).replaceAll("\\", "/")
+    if (!modules.has(base)) modules.set(base, { packages: new Set(), files: new Set() })
+    // The module's own folder alone: `./...` there is the whole module
+    modules.get(base).packages.add(inside ? `./${inside}/...` : ".")
+    if (tests.includes(rel)) modules.get(base).files.add(rel)
+  }
+  return [...modules].map(([base, { packages, files }]) => ({
+    runner: "go",
+    files: [...files],
+    command: `go test ${base ? `-C ${quote(base, platform)} ` : ""}${[...packages].sort().map((p) => quote(p, platform)).join(" ")}`,
+  }))
+}
+
 /** The commands that run these test files, one per runner, each with the files its runner collects */
-function testCommands(root, tests, platform, { top = root, check } = {}) {
+export function testCommands(root, tests, platform, { top = root, check } = {}) {
   const list = (files) => files.map((t) => quote(t, platform)).join(" ")
   const out = []
-  const py = tests.filter((t) => PY_TEST.test(t))
+  const py = tests.filter(COLLECTS.pytest)
   if (py.length) {
     const { start, guess } = pytest(root, top, platform, check)
     out.push({ runner: "pytest", files: py, command: `${start} -q ${list(py)}`, ...(guess && { guess }) })
   }
   const scripts = JSON.stringify(packageOf(root, top).scripts ?? {})
   const js = (runner, files, start) => files.length && out.push({ runner, files, command: `${start} ${list(files)}` })
-  if (/vitest/.test(scripts)) js("vitest", tests.filter((t) => JS_TEST.test(t)), "npx --no-install vitest run")
-  else if (/jest/.test(scripts)) js("jest", tests.filter((t) => JS_TEST.test(t) || /(^|\/)__tests__\/.*\.[cm]?[jt]sx?$/.test(t)), "npx --no-install jest")
+  if (/vitest/.test(scripts)) js("vitest", tests.filter(COLLECTS.vitest), "npx --no-install vitest run")
+  else if (/jest/.test(scripts)) js("jest", tests.filter(COLLECTS.jest), "npx --no-install jest")
   // A loader named in the script (tsx, ts-node) isn't in this command, so TypeScript tests wait for the whole check
   else if (/node\b[^"]*--test\b/.test(scripts)) js("node", tests.filter((t) => (/--(import|loader|require|experimental-loader)\b|\s-r\s/.test(scripts) ? /\.[cm]?js$/ : /\.[cm]?[jt]s$/).test(t)), "node --test")
   return out
@@ -201,6 +218,7 @@ function testCommands(root, tests, platform, { top = root, check } = {}) {
 export function saysNothing(rung, { exitCode, output = "", timedOut } = {}) {
   if (timedOut) return false
   if (exitCode === 127 || exitCode === 9009 || /could not determine executable to run|npx canceled due to missing packages|Python was not found/i.test(output)) return true
+  if (rung.runner === "go") return /is not recognized|CommandNotFoundException|does not contain main module|matched no packages/i.test(output)
   if (rung.runner === "pytest") return [4, 5].includes(exitCode) || (rung.guess && exitCode !== 1) || /No module named '?pytest\b/.test(output)
   return (rung.runner === "vitest" && /No test files found/i.test(output)) || (rung.runner === "jest" && /No tests found/i.test(output))
 }
@@ -250,7 +268,7 @@ export function windowsCommand(command, { shell, policy, platform = process.plat
  * @param {string[]} changed
  * @param {string[]} [tests] test files the change affects (src/recon.js)
  * @param {string[]} [neighbours] the blast radius's other test files (defensive)
- * @param {{ top?: string, check?: string }} [project] the repository's top folder, and the person's confirmed check
+ * @param {{ top?: string, check?: string, tiered?: boolean }} [project] the repository's top folder, the person's confirmed check, and tiered tests
  * @returns {Array<{ level: number, name: string, command: string, kind?: string, names?: string[], runner?: string, guess?: boolean, files?: string[], targeted?: boolean }>}
  */
 export function ladder(root, changed, tests = [], neighbours = [], platform = process.platform, project = {}) {
@@ -265,8 +283,10 @@ export function ladder(root, changed, tests = [], neighbours = [], platform = pr
   // Tests outside the session's folder belong to another package's runner
   const mine = (files) => files.filter((rel) => !rel.startsWith("../"))
   const affected = runs(mine(tests), "affected tests")
-  // "Targeted" lets a step pass on these alone (tiered tests), so only when they are all of the affected tests
-  const all = affected.reduce((n, r) => n + r.files.length, 0) === tests.length
+  if (project.tiered) affected.push(...goCommands(root, mine([...changed, ...tests]), mine(tests), platform, top).map((run) => ({ level: 3, name: "affected tests", ...run })))
+  // "Targeted" lets a step pass on these alone (tiered tests), so only when they are all of the affected tests, and
+  // never when a changed file's users can't be followed: its tests may be among those not seen
+  const all = affected.reduce((n, r) => n + r.files.length, 0) === tests.length && !changed.some(blindSpot)
   rungs.push(...affected.map((r) => ({ ...r, ...(all && { targeted: true }) })))
   // Slower, so after the tests of the code itself: a failure there costs seconds, not minutes
   return [...rungs, ...runs(mine(neighbours), "neighbouring tests")]

@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
 import { createServer } from "node:http"
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 import { McpError } from "./mcp.js"
-import { kriyaHome } from "./paths.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 
 // OAuth for the person's own remote MCP servers (Harness 3.0 HX15; Kriya-Tavi docs/kriya-harness/upgrade_3.0/
 // CONNECTIVITY.md §4). The authorization-code flow with PKCE (S256, RFC 7636) in the person's own browser,
@@ -41,8 +41,7 @@ const readJson = (file) => {
 }
 const writeJson = (file, value) => {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-  writeFileSync(`${file}.saving`, `${JSON.stringify(value)}\n`, { mode: 0o600 })
-  renameSync(`${file}.saving`, file)
+  writeAtomic(file, `${JSON.stringify(value)}\n`)
 }
 
 /** The server's OAuth state as the page and `kriya mcp` show it: never a token */

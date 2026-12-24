@@ -1,9 +1,8 @@
-import { execFile } from "node:child_process"
 import { lstatSync, openSync, readSync, closeSync } from "node:fs"
 import { join } from "node:path"
-import { promisify } from "node:util"
 
 import { sessionBase, snapshot, trackedRoot, treeChanges, treeFileDiff } from "./checkpoints.js"
+import { git as runGit, gitSync } from "./git.js"
 
 // The Changes tab (plugins/changes): what the agent (or you) changed in a
 // session's folder, as git sees it against HEAD — staged, unstaged and
@@ -11,7 +10,6 @@ import { sessionBase, snapshot, trackedRoot, treeChanges, treeFileDiff } from ".
 // array (never a shell), without optional locks, and a file's diff is only
 // ever produced for a path git itself listed as changed.
 
-const run = promisify(execFile)
 // git's own tree for "nothing": the base of a repository with no commit yet
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 const MAX_FILES = 500
@@ -22,18 +20,10 @@ const MAX_COUNT_BYTES = 1024 * 1024
 export class ChangesError extends Error {}
 
 async function git(root, args, { okCodes = [0], maxBuffer = 8 * 1024 * 1024 } = {}) {
-  try {
-    const { stdout } = await run("git", ["-C", root, ...args], {
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
-      maxBuffer,
-      timeout: 15_000,
-    })
-    return stdout
-  } catch (error) {
-    // `git diff --no-index` exits 1 when the files differ
-    if (okCodes.includes(error.code) && typeof error.stdout === "string") return error.stdout
-    throw error
-  }
+  const { code, stdout, stderr } = await runGit(args, { cwd: root, env: { GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" }, maxBuffer, timeout: 15_000 })
+  // `git diff --no-index` exits 1 when the files differ
+  if (okCodes.includes(code)) return stdout
+  throw new Error(stderr.trim() || `git ${args[0]} failed`)
 }
 
 /** The repository holding `cwd`, or null when it isn't in one (or git is missing). */
@@ -162,6 +152,22 @@ export async function listChanges(cwd, sessionId, since) {
     added: sum("added"),
     deleted: sum("deleted"),
   }
+}
+
+/**
+ * What isn't committed under `root`, with line counts, waiting for it: for a text that DSH asks for at once (H4-24).
+ * Empty outside a repository and before its first commit.
+ * @returns {{ path: string, added?: number, deleted?: number, binary?: boolean }[]}
+ */
+export function changeSizes(root) {
+  const run = (args) => {
+    const { code, stdout } = gitSync(args, { cwd: root, env: { GIT_OPTIONAL_LOCKS: "0" }, timeout: 5000 })
+    return code === 0 ? stdout : undefined
+  }
+  const tracked = run(["diff", "--numstat", "-z", "-M", "HEAD", "--"])
+  if (tracked === undefined) return []
+  const fresh = (run(["ls-files", "--others", "--exclude-standard", "-z"]) ?? "").split("\0").filter(Boolean)
+  return [...[...parseNumstat(tracked)].map(([path, n]) => ({ path, ...n })), ...fresh.map((path, i) => ({ path, ...(i < 50 && countLines(join(root, path))) }))]
 }
 
 /**
