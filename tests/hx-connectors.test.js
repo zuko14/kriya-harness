@@ -56,7 +56,7 @@ test("HXC-01: every catalogue entry names its source, its sign-in and what it ca
     assert.equal(s.trust, "ask", c.id)
     assert.equal(c.signIn, s.oauth ? "oauth" : s.bearer || s.env ? "key" : "none", c.id)
     // A program that is downloaded is pinned: an exact version or a whole commit, never "latest"
-    if (s.transport === "stdio") assert.match(s.args.join(" "), /@\d+\.\d+\.\d+(\s|$)|@[0-9a-f]{40}(\s|$)/, c.id)
+    if (s.transport === "stdio") assert.match(s.args.join(" "), /@\d+\.\d+\.\d+(\s|$)|@[0-9a-f]{40}(#subdirectory=[\w./-]+)?(\s|$)/, c.id)
   }
   // Media generators are optional connectors that spend the person's credits, and nothing in the Editing Studio names them
   for (const c of CATALOG.filter((x) => x.domain === "media")) assert.ok(c.spends && /never part of the Editing Studio/.test(c.about), c.id)

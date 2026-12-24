@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -128,8 +128,9 @@ export function neverGuard(exec, cwd, list) {
  * DSH's confined command line with the listed paths closed as well; the same object when there is nothing to close or
  * this system's runner can't.
  * @param {{ argv: string[] }} confined what ctx.sandbox.confine returned
+ * @param {{ writes?: boolean }} [only] `writes`: the paths stay readable and can't be changed (footage, H4-42)
  */
-export function wallAround(confined, list) {
+export function wallAround(confined, list, { writes = false } = {}) {
   if (!list.length) return confined
   const [runner = "", ...rest] = confined.argv
   const end = rest.indexOf("--")
@@ -137,6 +138,8 @@ export function wallAround(confined, list) {
     // After DSH's own mounts, so nothing it binds shows them again. What doesn't exist can't be mounted over
     const hide = list.flatMap((path) => {
       const found = statSync(path, { throwIfNoEntry: false })
+      // bwrap mounts nothing over a link; what it leads to is on the list too (withTargets, src/video-footage.js)
+      if (writes) return !found || lstatSync(path).isSymbolicLink() ? [] : ["--ro-bind", path, path]
       return !found ? [] : found.isDirectory() ? ["--tmpfs", path, "--remount-ro", path] : ["--ro-bind", "/dev/null", path]
     })
     return hide.length ? { ...confined, argv: [runner, ...rest.slice(0, end), ...hide, ...rest.slice(end)] } : confined
@@ -147,7 +150,7 @@ export function wallAround(confined, list) {
     const above = new Set()
     for (const path of list) for (let dir = dirname(path); dirname(dir) !== dir; dir = dirname(dir)) above.add(dir)
     // Seatbelt's last matching rule decides, so these stand after DSH's own
-    const closed = `(deny file-read-data file-write* file-link ${list.map((p) => `(subpath ${quoted(p)})`).join(" ")})${above.size ? ` (deny file-write-unlink ${[...above].map((p) => `(literal ${quoted(p)})`).join(" ")})` : ""}`
+    const closed = `(deny ${writes ? "" : "file-read-data "}file-write* file-link ${list.map((p) => `(subpath ${quoted(p)})`).join(" ")})${above.size ? ` (deny file-write-unlink ${[...above].map((p) => `(literal ${quoted(p)})`).join(" ")})` : ""}`
     return { ...confined, argv: [runner, "-p", `${rest[1]} ${closed}`, ...rest.slice(2)] }
   }
   return confined

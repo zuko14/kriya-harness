@@ -33,14 +33,14 @@ const plain = (v) => JSON.parse(JSON.stringify(v))
 
 const PAGES = ["kriya-projects", "kriya-edit", "kriya-skills", "kriya-crew", "kriya-mcp-servers", "kriya-mission", "kriya-automations", "kriya-memory", "kriya-hooks", "kriya-settings", "schedules", "plugins"]
 
-function host() {
+function host(pages = PAGES) {
   const pins = new Map()
   const listeners = new Map()
   const registered = []
   const ctx = {
     slots: {
       entriesOfSlot: (key) =>
-        key === "sidebar" ? [{ inject: () => ({ setPinned: (id, pinned) => (id === "plugins" ? undefined : pins.set(id, pinned)) }) }] : key === "sidebar.panellist" ? PAGES.map((id) => ({ options: { id } })) : [],
+        key === "sidebar" ? [{ inject: () => ({ setPinned: (id, pinned) => (id === "plugins" ? undefined : pins.set(id, pinned)) }) }] : key === "sidebar.panellist" ? pages.map((id) => ({ options: { id } })) : [],
       subscribe: (key, fn) => {
         listeners.set(key, fn)
         return () => listeners.delete(key)
@@ -111,4 +111,38 @@ test("no DSH file is edited; the CSS only touches the sidebar column while it's 
   const pkg = JSON.parse(readFileSync(join(ROOT, "plugins", "sidebar-more", "package.json"), "utf8"))
   assert.equal(pkg.name, "@kriya-ai/harness-sidebar-more")
   assert.equal(pkg.dsh.client.platform, "web")
+})
+
+test("H4-43r: with Video there, the Editing Studio has no row of its own, not in More nor in the editor, and no saved choice brings it back", () => {
+  const saved = JSON.stringify({ "kriya-edit": true, "kriya-crew": true })
+  const storage = new Map([["kriya.sidebar.pins.v1", saved]])
+  const { plugin } = load(storage)
+  const withVideo = host([...PAGES, "kriya-video"])
+  plugin.apply(withVideo.ctx)
+  assert.deepEqual([withVideo.pins.get("kriya-edit"), withVideo.pins.get("kriya-video"), withVideo.pins.get("kriya-crew")], [false, true, true])
+  assert.equal(storage.get("kriya.sidebar.pins.v1"), saved, "what was saved stays, for the day Video isn't there")
+  const { component: More } = withVideo.registered[0]
+  const said = (ids) => JSON.stringify(More({ entries: ids.map((id) => ({ id, label: `Label of ${id}`, pinned: false })), onOpen() {}, onDismiss() {} }))
+  assert.ok(!said(["kriya-edit", "kriya-video", "kriya-crew"]).includes("Label of kriya-edit"))
+  assert.ok(said(["kriya-edit", "kriya-crew"]).includes("Label of kriya-edit"), "without Video it is listed as before")
+  const without = host()
+  plugin.apply(without.ctx)
+  assert.equal(without.pins.get("kriya-edit"), true)
+})
+
+test("H4-43r: Video folds the Studio's row away itself, also with the tidy sidebar off, and gives it back when it goes", () => {
+  let video
+  const source = readFileSync(join(ROOT, "plugins", "video", "client.js"), "utf8")
+  runInContext(source, createContext({ window: { __ModuleLoader__: { load: (m) => (video = m.factory(() => ({ createElement: () => null }))) } } }))
+  const h = host([...PAGES, "kriya-video"])
+  const undo = []
+  video.apply({ ...h.ctx, effect: (fn) => undo.push(fn()) })
+  assert.equal(h.pins.get("kriya-edit"), false)
+  assert.ok(h.registered.some((r) => r.options.id === "kriya-video"))
+  // The sidebar came later, or the person's choices were applied again
+  h.pins.set("kriya-edit", true)
+  h.listeners.get("sidebar.panellist")()
+  assert.equal(h.pins.get("kriya-edit"), false)
+  undo.forEach((d) => d?.())
+  assert.equal(h.pins.get("kriya-edit"), true)
 })

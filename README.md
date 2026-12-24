@@ -541,6 +541,26 @@ For your own MCP servers, such as fal or Higgsfield. All optional, and separate 
 - **Waiting for a job** (with `--long-jobs`). When a service answers "queued", Kriya looks at the job itself, for at most 10 minutes, with that server's own tools that only look. The model isn't called while it waits, and the job isn't started twice.
 - **Files** (with `--inline-ui`). Pictures, video and sound a paid call makes are saved in the project's `kriya-media/` folder, which git ignores, and shown under the answer. Kriya names them and never replaces a file. Only https addresses on the public internet are fetched, checked again at every redirect, with no key or cookie sent. SVG and HTML are never saved. At most 8 files and 500 MB per call, 200 MB each; a file too large to show is listed with its size.
 
+### Video (4.0)
+
+**Video** in the sidebar has two tools that share nothing: no projects, no memory, no connectors, no sessions.
+
+- **Video Agent.** Open the folder your footage is in, write what the video should be, and an ordinary Kriya session makes it with the tools on this computer (FFmpeg, Whisper, Chrome, Motion Canvas, Manim). The page shows your clips as one strip with what `ffprobe` says of each, what is installed and the command for what isn't (Kriya installs nothing), your sessions with their tokens and cost, and what they made.
+  - **Styles and notes** are how you like your videos: words and numbers, never someone else's pictures. Only what you confirmed goes with a session. What an agent writes waits for you, and is marked when that session had read the web or a connector.
+  - **Connectors** added here are for Video only and ask before they act; your coding sessions can't see them, and Video can't see yours unless you let it use one. Each says in one word how it is (Ready, Needs sign-in, Local app not detected, Disabled, Over limit, Unreachable, Error), and "Test it" asks for its tools without using one.
+    - *Verified official* (with `--mcp-oauth`; Standalone has it on): Blender, Descript, OpusClip, Agent Opus, invideo, Eddie AI, Tella, HyperFrames, JSON2Video, Creatomate, Shotstack, Scriptivox, VideoDB, Cloudglue, Cloudinary, Envato, fal and Higgsfield. Checked at the maker's page, not signed in to by us.
+    - *Official, by hand*: DaVinci Resolve Studio 21.1, ChatCut Desktop and ElevenLabs, with the steps.
+    - *Unofficial*: bridges other people wrote for Resolve, Premiere Pro, After Effects, CapCut and Final Cut Pro. Kriya hasn't run them. Read one before you add it: it runs as you.
+    - *Your own*: any MCP server, by address or command, with a limit on paid calls if you like.
+    - A checklist for five kinds of video says what goes together and what you have. It adds nothing by itself.
+  - **A new session** starts on the model, the way of working and the connectors you pick, with its own limit on paid calls. A project remembers them. Your coding sessions keep their own defaults.
+  - **Guides** come from a folder on this computer: a Claude Code plugin or a folder of skills. You see what is in it first; nothing in it is run, and Kriya never downloads one.
+  - **Your footage is only read.** What was there when a session began can't be written, moved or deleted by it: the file tools refuse, and so does the system sandbox around its commands on macOS and on Linux with bubblewrap. On Windows, on Linux without it and in Full access only the names in a command are checked, so keep a copy.
+  - A long video can go to **Campaigns** as a draft of phases.
+- **Editing Studio** is the separate timeline editor, opened from here. Its own row in the sidebar is gone while Video is there. It runs on Macs with Apple silicon and Windows x64; elsewhere the page says so, and Video Agent works in full.
+
+`kriya video` does the same from a terminal (`kriya video help`). It is refused in a session's own shell. Video is part of the run record (`run-record`).
+
 ### Your steps, same as CI, where to look first, what was sent (4.0)
 
 - **Your steps** (`kriya steps`, with `--deploy`): when Kriya refuses something only

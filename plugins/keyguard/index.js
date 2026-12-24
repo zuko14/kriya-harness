@@ -166,7 +166,8 @@ export function fileGuard(exec, home = kriyaHome(), platform = process.platform)
 // Harness 4.0 (add-only, H4-13, H4-15): which repositories the person linked, and the jobs they keep running
 // Harness 4.0 (add-only, H4-14, H4-20): the project journal, which only the person writes, and the count of paid calls
 // Harness 4.x (add-only, H4-40): the activity ledger, which names every project on this computer
-export const PROTECTED_DIRS = Object.freeze(["memory", "trust", "side", "web-browse", "egress", "journal", "connectors", "linked", "jobs", "scenarios", "activity", "campaigns"])
+// Harness 4.x (add-only, H4-42): Video's styles, notes and sessions, which only the person confirms
+export const PROTECTED_DIRS = Object.freeze(["memory", "trust", "side", "web-browse", "egress", "journal", "connectors", "linked", "jobs", "scenarios", "activity", "campaigns", "video"])
 const STORE = new RegExp(`\\.kriya(?:\\\\|/)+(?:${PROTECTED_DIRS.join("|")})(?![\\w.-])`)
 const STORE_ANY_CASE = new RegExp(STORE.source, "i")
 
@@ -176,7 +177,7 @@ export function storeGuard(exec, home = kriyaHome(), platform = process.platform
   const raw = JSON.stringify(exec?.arguments ?? "")
   const args = fold(raw)
   const named = (foldsCase(platform) ? STORE_ANY_CASE : STORE).test(raw) || homesOf(home, fold).some((at) => PROTECTED_DIRS.some((d) => args.includes(`${at}/${d}`) || args.includes(`${at}\\\\${d}`)))
-  return named ? "Kriya keeps its memory, hook trust, side answers, web browser profile, project journal, linked repositories, kept jobs, replayed scenarios, campaigns and records of what was sent and spent out of the agent's reach: no tool reads or changes them." : undefined
+  return named ? "Kriya keeps its memory, hook trust, side answers, web browser profile, project journal, linked repositories, kept jobs, replayed scenarios, campaigns, Video library and records of what was sent and spent out of the agent's reach: no tool reads or changes them." : undefined
 }
 
 // Where each secret file keeps its values

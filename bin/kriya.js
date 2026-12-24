@@ -347,6 +347,8 @@ Your own modes (part of --modes3): .kriya/modes/<id>.md
   kriya automations [add|remove|queue|show|apply|discard|tick]  scheduled runs, Read only or Ask (--automations).
   kriya campaign [plan|add|start|show|retry|run|…]      plans whose phases run by themselves, each in a fresh session,
     checked and joined on a new branch (part of --automations). kriya campaign help lists all of it.
+  kriya video [add|show|run|style|note|connect|…]       Video Agent's projects, styles, connectors and sessions, apart
+    from your coding ones (part of --run-record). kriya video help lists all of it.
   kriya memory [confirm|forget|export|import|draft]    this computer's memory, you confirm (--local-memory).
   kriya hooks [trust|untrust|import --from <file>]     your commands at lifecycle events, trusted by hash (--hooks).
   kriya plugins [add <folder>|remove <name>]           Claude Code plugin folders: skills, commands, agents.
@@ -506,7 +508,7 @@ function signedIn() {
 
 // The commands that show or manage a feature, as the app would have it: a switch before the command
 // (kriya --mcp-oauth mcp catalog), the person's saved choice, and signed out, Standalone's own defaults
-const MANAGE = new Set(["mcp", "hooks", "memory", "automations", "commands", "agents", "modes", "governor", "mission", "diagnostics", "campaign"])
+const MANAGE = new Set(["mcp", "hooks", "memory", "automations", "commands", "agents", "modes", "governor", "mission", "diagnostics", "campaign", "video"])
 function manageEnv(argv, env = process.env) {
   const at = argv.findIndex((a) => !a.startsWith("--"))
   if (!MANAGE.has(argv[at])) return argv
@@ -951,6 +953,25 @@ async function main(given) {
       }
       const { campaignCommand, USAGE } = await import("../src/campaign-cli.js")
       return args[0] === "help" ? (say(USAGE), 0) : campaignCommand(args, { say })
+    }
+    case "video": {
+      // Harness 4.x (H4-42): what Video Agent's page does, in a terminal. Its styles, notes and connectors are the
+      // person's to change, and its files are out of an agent's reach, so an agent's shell gets none of it
+      try {
+        personOnly("kriya video")
+      } catch (error) {
+        process.stderr.write(`kriya video: ${error.message}\n`)
+        return 1
+      }
+      const { videoCommand, USAGE } = await import("../src/video-cli.js")
+      if (args[0] === "help") return say(USAGE), 0
+      const run = (folder, value, brief, mode) => {
+        process.chdir(folder)
+        // Without the run record there is no Video in the session, and it would be a coding one
+        Object.assign(process.env, { KRIYA_VIDEO: value, KRIYA_RUN_RECORD: "on" })
+        return main(["run", ...(mode ? ["--mode", mode] : []), "--", brief])
+      }
+      return videoCommand(args, { say, run })
     }
     case "presets": {
       // Harness 3.0 HX4 (MODES §5): Kriya's presets, the qualified list, and `qualify <model>`
@@ -2353,6 +2374,8 @@ function finish(code) {
   setTimeout(() => process.exit(code), EXIT_GRACE_MS).unref()
 }
 
+// Which project a run is for in Video is said by `kriya video run` alone, which an agent's shell is refused (H4-42)
+delete process.env.KRIYA_VIDEO
 main(process.argv.slice(2)).then(
   (code) => finish(code),
   (error) => {

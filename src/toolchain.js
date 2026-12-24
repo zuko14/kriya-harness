@@ -146,7 +146,7 @@ function project(root) {
 /** The domains a folder's files show */
 export const domainsOf = (root, seen = project(root)) => Object.keys(DOMAINS).filter((d) => DOMAINS[d].when(seen))
 
-const findOnPath = (bins, path) => {
+export const findOnPath = (bins, path) => {
   const dirs = String(path ?? "").split(delimiter).filter(Boolean)
   const exts = process.platform === "win32" ? [".exe", ".cmd", ".bat"] : [""]
   for (const bin of bins) for (const dir of dirs) for (const ext of exts) if (existsSync(join(dir, bin + ext))) return { bin, dir, path: join(dir, bin + ext) }
@@ -208,9 +208,9 @@ const storeStub = ({ dir }) => process.platform === "win32" && /\\WindowsApps\b/
  * Looks for tools, and asks the ones it finds for their version.
  * @returns {Promise<Record<string, { state: "ready" | "missing" | "broken", version?: string, as?: string }>>}
  */
-export async function probe(ids, { env = process.env, timeoutMs = LIMIT_MS } = {}) {
+export async function probe(ids, { env = process.env, timeoutMs = LIMIT_MS, tools = TOOLS } = {}) {
   const one = async (id) => {
-    const tool = TOOLS[id]
+    const tool = tools[id]
     const found = findOnPath(tool.bins, env.PATH ?? env.Path)
     if (!found || macStub(found) || storeStub(found)) return { state: "missing" }
     const as = found.bin !== id ? { as: found.bin } : {}

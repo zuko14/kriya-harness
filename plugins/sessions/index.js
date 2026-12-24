@@ -5,6 +5,7 @@ import { dropSpend } from "../../src/connector-spend.js"
 import { dropNotes } from "../../src/decisions.js"
 import { dropSent } from "../../src/egress.js"
 import { kriyaHome } from "../../src/paths.js"
+import { dropBinding } from "../../src/video-session.js"
 import { running as remoteControl } from "../remote/index.js"
 
 // Delete session: DSH keeps sessions for good and offers archive only, so
@@ -58,6 +59,7 @@ async function runDelete(id, host) {
     dropNotes(one, host.root ? dirname(host.root) : undefined)
     dropSent(one, host.root ? dirname(host.root) : undefined)
     dropSpend(one, host.root ? dirname(host.root) : undefined)
+    dropBinding(one, host.root ? dirname(host.root) : undefined)
   }
   await host.unarchive(id)
   return { deleted: ids.length }

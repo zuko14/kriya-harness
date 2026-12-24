@@ -53,12 +53,20 @@ export const CATALOG = Object.freeze(JSON.parse(readFileSync(new URL("./mcp-cata
 /** A catalogue entry as a server to add; only with mcp-oauth, the catalogue's switch */
 const catalogServer = (id, env = process.env) => {
   const entry = env.KRIYA_MCP_OAUTH === "on" ? CATALOG.find((c) => c.id === id && c.server) : undefined
-  return entry && { id: entry.id, name: entry.name, exclude: [], trust: "ask", ...entry.server }
+  // One for video belongs to Video from every way in, the terminal's too (H4-43 D2)
+  return entry && { id: entry.id, name: entry.name, exclude: [], trust: "ask", ...(entry.domain === "video" && { scope: "video" }), ...entry.server }
 }
 
 /** The catalogue entry a stored server is, by its preset or its address (so a pasted address is known too) */
 export const catalogEntry = (server) =>
   CATALOG.find((c) => c.id === server?.preset) ?? (server?.transport === "http" ? CATALOG.find((c) => c.server?.url && new URL(c.server.url).host === new URL(server.url).host) : undefined)
+
+/**
+ * The catalogue entry a stored server is to the letter: the same address, or the same program with the same arguments
+ * (H4-43 D3). A name, a preset's id in the file or another path on the same host doesn't make it the maker's own
+ */
+export const officialOf = (server) =>
+  CATALOG.find((c) => c.server && (server?.transport === "http" ? c.server.url !== undefined && new URL(c.server.url).href === server.url : c.server.command === server?.command && JSON.stringify(c.server.args) === JSON.stringify(server?.args)))
 
 /** What a server can spend on the person's account ("fal balance"), or undefined. Money always asks (mayRun). */
 export const spends = (server) => catalogEntry(server)?.spends ?? server?.spends
@@ -68,8 +76,12 @@ export const SECRET_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/
 export const BEARER = "token"
 
 export const SERVER_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/
+// Of each: coding's and Video's are counted apart (H4-43 D16)
 export const MAX_SERVERS = 12
+const kindOf = (server) => (server.scope === "video" ? "video" : "coding")
 const TRUST = ["ask", "allow"]
+/** Which sessions a server is for (H4-42): Video's only, or both; without one, coding sessions, as ever */
+export const SCOPES = Object.freeze(["video", "both"])
 
 export class ServersError extends Error {}
 
@@ -89,8 +101,9 @@ export function checkServer(raw) {
   const { limit } = raw
   const whole = (n) => n === undefined || (Number.isSafeInteger(n) && n >= 0)
   if (limit !== undefined && (!limit || typeof limit !== "object" || !whole(limit.calls) || !whole(limit.micros) || (limit.calls === undefined && limit.micros === undefined))) throw new ServersError("A limit is a whole number of calls, an amount, or both.")
+  if (raw.scope !== undefined && !SCOPES.includes(raw.scope)) throw new ServersError("A server is for coding sessions, for video, or for both.")
   const paid = { ...(text(raw.spends, 60) && { spends: text(raw.spends, 60) }), ...(limit && { limit: { ...(limit.calls !== undefined && { calls: limit.calls }), ...(limit.micros !== undefined && { micros: limit.micros }) } }) }
-  const base = { id, name, trust, exclude, enabled: raw.enabled !== false, ...(raw.preset && (PRESETS[raw.preset] || CATALOG.some((c) => c.id === raw.preset)) && { preset: raw.preset }), ...paid }
+  const base = { id, name, trust, exclude, enabled: raw.enabled !== false, ...(raw.preset && (PRESETS[raw.preset] || CATALOG.some((c) => c.id === raw.preset)) && { preset: raw.preset }), ...paid, ...(raw.scope && { scope: raw.scope }) }
   if (raw.transport === "http") {
     try {
       // HX15: `oauth` signs in through the person's browser (src/mcp-oauth.js) instead of a pasted token
@@ -171,6 +184,16 @@ export function setServerKey(id, name, value, home = kriyaHome()) {
   return keyStatus(server, home)
 }
 
+/** Why the servers file can't be read, or undefined. Nothing in it runs then, and nothing is written over it */
+export function serversDamage(home = kriyaHome()) {
+  try {
+    if (Array.isArray(JSON.parse(readFileSync(file(home), "utf8"))?.servers)) return undefined
+  } catch (error) {
+    if (error.code === "ENOENT") return undefined
+  }
+  return `${file(home)} can't be read, so none of your servers run. Kriya left it as it is. Put back a good copy, or move the file away to begin again without it.`
+}
+
 /** The person's servers; none when the file is missing or broken (a bad entry is skipped). */
 export function readServers(home = kriyaHome()) {
   let list
@@ -188,10 +211,13 @@ export function readServers(home = kriyaHome()) {
       // A hand edit that doesn't validate is left out, never run
     }
   }
-  return out.slice(0, MAX_SERVERS)
+  const count = { video: 0, coding: 0 }
+  return out.filter((s) => ++count[kindOf(s)] <= MAX_SERVERS)
 }
 
 function writeServers(servers, home) {
+  const damage = serversDamage(home)
+  if (damage) throw new ServersError(damage)
   const path = file(home)
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   writeAtomic(path, `${JSON.stringify({ servers }, null, 2)}\n`)
@@ -202,11 +228,13 @@ function writeServers(servers, home) {
 export function addServer(input, home = kriyaHome()) {
   const preset = typeof input?.preset === "string" ? (PRESETS[input.preset] ?? catalogServer(input.preset)) : undefined
   if (input?.preset !== undefined && !preset) throw new ServersError("There's no such preset.")
-  const server = checkServer(preset ? { ...preset, preset: preset.id, ...(input.trust && { trust: input.trust }), ...(input.oauth === true && preset.transport === "http" && !preset.bearer && { oauth: true }) } : input)
+  const server = checkServer(preset ? { ...preset, preset: preset.id, ...(input.trust && { trust: input.trust }), ...(input.oauth === true && preset.transport === "http" && !preset.bearer && { oauth: true }), ...(input.scope !== undefined && { scope: input.scope }) } : input)
+  // A limit is the person's word that it costs money, as in updateServer: without `spends` nothing would hold it to one
+  if (server.limit && !spends(server)) Object.assign(server, { spends: "your credits", trust: "ask" })
   mayTrust(server)
   const list = readServers(home)
   if (list.some((s) => s.id === server.id)) throw new ServersError(`There's already a server named ${server.id}.`)
-  if (list.length >= MAX_SERVERS) throw new ServersError(`At most ${MAX_SERVERS} servers.`)
+  if (list.filter((s) => kindOf(s) === kindOf(server)).length >= MAX_SERVERS) throw new ServersError(`At most ${MAX_SERVERS} servers${server.scope === "video" ? " for Video" : ""}.`)
   return writeServers([...list, server], home)
 }
 
@@ -215,7 +243,7 @@ function mayTrust(server) {
   if (server.trust === "allow" && spends(server)) throw new ServersError(`${server.name} can spend ${spends(server)}, so its actions always ask you first.`)
 }
 
-/** Changes a server's `enabled`, `trust` or `limit`; nothing else can change in place. */
+/** Changes a server's `enabled`, `trust`, `limit` or `scope` (null: coding sessions); nothing else can change in place. */
 export function updateServer(id, change, home = kriyaHome()) {
   const list = readServers(home)
   const i = list.findIndex((s) => s.id === id)
@@ -236,6 +264,10 @@ export function updateServer(id, change, home = kriyaHome()) {
       delete next.spends
       if (next.limit) Object.assign(next, { spends: "your credits", trust: "ask" })
     }
+  }
+  if (change?.scope !== undefined) {
+    if (change.scope === null) delete next.scope
+    else next.scope = change.scope
   }
   // A key the person's own server needs, named after it was added (the MCP page's form names them first)
   if (change?.key !== undefined) {

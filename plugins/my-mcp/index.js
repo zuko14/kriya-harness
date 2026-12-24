@@ -5,7 +5,7 @@ import { mkdirSync, watch } from "node:fs"
 
 import { isLook, lookers, objectsOf, readJob, unfinished, waitForJob, waitText } from "../../src/connector-jobs.js"
 import { mediaMeta, mediaOf, mediaText, saveMedia } from "../../src/connector-media.js"
-import { addSpent, overLimit, priceOf, reportedMicros, spendNote, spentOn, takeCall } from "../../src/connector-spend.js"
+import { addSpent, overLimit, priceOf, reportedMicros, spendNote, spentOn, takeCall, tighter } from "../../src/connector-spend.js"
 import { noteConnector } from "../../src/egress.js"
 import { parsePromptInput, promptText, resourceTools } from "../../src/mcp-extras.js"
 import { capResult, definitionHash } from "../../src/mcp.js"
@@ -13,7 +13,7 @@ import { markSessionUntrusted } from "../../src/memory-local.js"
 import { acceptTools, changedTools, keysHash, mayRun, offered, readServers, sessionFor, spends, UNTRUSTED } from "../../src/my-mcp.js"
 import { kriyaHome } from "../../src/paths.js"
 import { record } from "../../src/runrecord.js"
-import { schemaChars, searchTool, shouldDefer, waiting } from "../../src/tool-search.js"
+import { schemaChars, searchTool, shouldDefer, TOOL_NAME, waiting } from "../../src/tool-search.js"
 
 // Your MCP servers, runtime half (Kriya-Tavi docs/kriya-harness/MCP_SERVERS.md):
 // every enabled server in ~/.kriya/mcp-servers.json is started and its tools
@@ -36,7 +36,9 @@ const hub = { ctx: null, entries: new Map(), queue: Promise.resolve(), oauthErro
   jobLimits: undefined,
   // Tool search (HX11, tool-search on): whether the person's tools are deferred, and tool_search's registration
   deferring: false,
-  search: null }
+  search: null,
+  // Video Agent's sessions (H4-42): agent → the connector tools in its own layer, and what is masked there
+  video: new Map() }
 
 const searchOn = () => process.env.KRIYA_TOOL_SEARCH === "on"
 
@@ -60,9 +62,40 @@ export function oauthFailed(id, error) {
 export function serverStatus(home = hub.home) {
   return readServers(home).map((server) => {
     const e = hub.entries.get(server.id)
-    const status = e && e.server.enabled ? { ...describe(e), names: e.tools.map((t) => t.tool.name), ...(e.changed?.size && { changed: [...e.changed.keys()] }) } : { id: server.id, state: server.enabled ? "waiting" : "off", tools: 0, error: null, names: [] }
+    const status = e && e.server.enabled ? { ...describe(e), names: e.tools.map((t) => t.tool.name), ...(e.changed?.size && { changed: [...e.changed.keys()] }), ...(e.pinged && { pinged: e.pinged }) } : { id: server.id, state: server.enabled ? "waiting" : "off", tools: 0, error: null, names: [] }
     return hub.oauthErrors.has(server.id) ? { ...status, oauthError: hub.oauthErrors.get(server.id) } : status
   })
+}
+
+/** A connected server's tools as the person may read them: which only read, and each one's own words */
+export const toolsOf = (id) => (hub.entries.get(id)?.tools ?? []).map(({ tool }) => ({ name: tool.name, reads: tool.annotations?.readOnlyHint === true, about: String(tool.description ?? "").replace(/\s+/g, " ").trim().slice(0, 160) }))
+
+export const PING_MS = 20_000
+/**
+ * Asks a server whether it is there (H4-43 D8): one that is down is opened again, one that is up lists its tools. No tool
+ * is called and nothing is spent. What came of it is kept for serverStatus until the next answer.
+ */
+export async function pingServer(id, ms = PING_MS) {
+  const entry = hub.entries.get(id)
+  if (!entry) return undefined
+  const at = Date.now()
+  let timer
+  const late = new Promise((_, no) => (timer = setTimeout(() => no(new Error(`It didn't answer within ${ms / 1000} s.`)), ms)))
+  const work = async () => {
+    if (entry.state === "connected") return void (entry.session?.running ? await entry.session.tools() : await reconnect(entry))
+    if (entry.state !== "connecting") entry.connecting = connect(entry, entry.options)
+    await entry.connecting
+    if (entry.state !== "connected") throw new Error(entry.error ?? "It isn't connected.")
+  }
+  try {
+    await Promise.race([work(), late])
+    entry.pinged = { at, ms: Date.now() - at }
+  } catch (error) {
+    entry.pinged = { at, error: String(error?.message ?? error).slice(0, 300) }
+  } finally {
+    clearTimeout(timer)
+  }
+  return entry.pinged
 }
 
 function stop(entry) {
@@ -73,7 +106,47 @@ function stop(entry) {
       // Already gone
     }
   }
+  for (const name of entry.made?.keys() ?? []) takeBack(name)
   entry.session?.close()
+}
+
+/* Video Agent (H4-42 D4): a server for Video only is never registered for everyone. Its tools are in the layer of each
+   Video session, and only there; a coding server's are masked in that session, and refused if they are called anyway */
+
+/** Whether a server is this session's to use; a Video session may have been given some of Video's only (H4-43 D10) */
+const given = (own, server) => Boolean(server.scope) && (!own.only || own.only.has(server.id))
+const isFor = (server, agent) => (hub.video.has(agent) ? given(hub.video.get(agent), server) : server.scope !== "video")
+
+const mask = ({ agent, masked, undo }, names) => {
+  const fresh = names.filter((n) => !masked.has(n))
+  if (!fresh.length) return
+  undo.push(agent.ctx.tools.restrict({ deny: fresh }))
+  for (const n of fresh) masked.add(n)
+}
+function takeBack(name) {
+  for (const { given } of hub.video.values()) {
+    given.get(name)?.()
+    given.delete(name)
+  }
+}
+
+/**
+ * Makes `agent` a Video session's: Video's connectors, now and as they join, and no other. Returns how to take it back.
+ * @param {{ only?: string[], limit?: { calls?: number, micros?: number } }} [choice] the connectors chosen for this session
+ *   (without it, all of Video's), and its own limit on paid calls to each
+ */
+export function joinVideo(agent, { only, limit } = {}) {
+  if (hub.video.has(agent)) return hub.video.get(agent).leave
+  const own = { agent, given: new Map(), masked: new Set(), undo: [], ...(only && { only: new Set(only) }), limit }
+  own.leave = () => {
+    hub.video.delete(agent)
+    for (const dispose of [...own.given.values(), ...own.undo]) dispose?.()
+  }
+  hub.video.set(agent, own)
+  for (const entry of hub.entries.values()) if (given(own, entry.server)) for (const [name, definition] of entry.made) own.given.set(name, agent.ctx.tools.register(definition()))
+  mask(own, agent.ctx.tools.schemas(agent).map((t) => t.name).filter((n) => (n.startsWith("mcp__") || n === TOOL_NAME) && !own.given.has(n)))
+  own.undo.push(agent.ctx.tools.guard((exec) => (String(exec?.name).startsWith("mcp__") && !own.given.has(exec.name) ? "This connector isn't one of Video's, or it wasn't chosen for this session. The person adds it in Video, under Connectors, and picks it when a session starts." : undefined)))
+  return own.leave
 }
 
 /** Which tools differ from what the person added (src/my-mcp.js pins; with mcp-oauth on) */
@@ -95,6 +168,10 @@ function offer(entry, t) {
     const made = plain()
     return process.env.KRIYA_INLINE_UI === "on" ? { ...made, output: { ...made.output, presentationMeta: (_args, value) => mediaMeta(value) ?? {} } } : made
   }
+  entry.made?.set(t.name, definition)
+  if (entry.server.scope) for (const own of hub.video.values()) if (given(own, entry.server)) own.given.set(t.name, own.agent.ctx.tools.register(definition()))
+  // shortcut: Video's connectors are never deferred to tool_search; if a person's grow past a few dozen tools, give Video a search of its own
+  if (entry.server.scope === "video") return
   // Tool search on: placed by placeTools (registered now, or deferred to tool_search); off, as before
   if (searchOn()) entry.pending.push({ name: t.name, description: String(t.tool.description ?? "").slice(0, 2000), inputSchema: t.tool.inputSchema ?? { type: "object" }, definition })
   else register(entry, t.name, definition)
@@ -104,6 +181,7 @@ function register(entry, name, definition) {
   const dispose = hub.ctx.tools.register(definition())
   entry.live.set(name, dispose)
   entry.disposers.push(dispose)
+  for (const own of hub.video.values()) if (!given(own, entry.server)) mask(own, [name])
 }
 
 /**
@@ -122,6 +200,8 @@ function toolsChanged(entry) {
         entry.pending = entry.pending.filter((p) => p.name !== t.name)
         entry.live.get(t.name)?.()
         entry.live.delete(t.name)
+        takeBack(t.name)
+        entry.made?.delete(t.name)
       }
       entry.changed = compare(entry, next)
       entry.tools = next
@@ -175,7 +255,7 @@ export function placeTools() {
   const { ctx } = hub
   if (!ctx) return
   const pending = pendingTools()
-  const registered = [...hub.entries.values()].flatMap((e) => e.tools.filter((t) => !(e.pending ?? []).some((p) => p.name === t.name)).map((t) => ({ name: t.name, description: t.tool.description, inputSchema: t.tool.inputSchema })))
+  const registered = [...hub.entries.values()].filter((e) => e.server.scope !== "video").flatMap((e) => e.tools.filter((t) => !(e.pending ?? []).some((p) => p.name === t.name)).map((t) => ({ name: t.name, description: t.tool.description, inputSchema: t.tool.inputSchema })))
   hub.deferring ||= shouldDefer([...registered, ...pending])
   if (!hub.deferring) {
     for (const p of pending) expose(p)
@@ -188,6 +268,7 @@ export function placeTools() {
   hub.search = null
   if (!pending.length) return
   hub.search = { names, dispose: ctx.tools.register(searchTool({ catalog: () => pendingTools(), expose: (list, exec) => exposeNames(list, exec) })) }
+  for (const own of hub.video.values()) mask(own, [TOOL_NAME])
 }
 
 function expose(p) {
@@ -222,7 +303,7 @@ waiting.load = loadTool
 /** What tool search is doing, for the run record and the Context tab */
 export function searchState() {
   const pending = pendingTools()
-  const all = [...hub.entries.values()].flatMap((e) => e.tools)
+  const all = [...hub.entries.values()].filter((e) => e.server.scope !== "video").flatMap((e) => e.tools)
   return { on: searchOn(), deferring: hub.deferring, deferred: pending.length, tools: all.length, chars: all.reduce((n, t) => n + schemaChars({ name: t.name, description: t.tool.description, inputSchema: t.tool.inputSchema }), 0) }
 }
 
@@ -245,6 +326,7 @@ export function reconnect(entry) {
 
 async function run(entry, tool, args, exec) {
   const { ctx } = hub
+  if (!isFor(entry.server, exec?.agent)) throw new Error(`${entry.server.name} is ${entry.server.scope && hub.video.has(exec?.agent) ? "not one of the connectors chosen for this session" : entry.server.scope === "video" ? "for Video sessions only" : "for coding sessions, not for Video"}.`)
   let mode
   try {
     mode = ctx.get("sandboxPolicy")?.resolve({ session: exec.agent.session })?.mode
@@ -256,7 +338,8 @@ async function run(entry, tool, args, exec) {
   // read from the file each time, so a new one holds from the next call
   const free = tool.annotations?.readOnlyHint === true && entry.changed?.get(tool.name)?.readOnly !== false
   const session = rootSession(exec)
-  const payer = spends(server) && !free && { ...server, limit: readServers(hub.home).find((s) => s.id === server.id)?.limit }
+  const own = hub.video.get(exec?.agent)?.limit
+  const payer = spends(server) && !free && { ...server, limit: tighter(readServers(hub.home).find((s) => s.id === server.id)?.limit, own), own }
   const spent = payer && spentOn(session, server.id, hub.home)
   const over = payer && overLimit(payer, spent)
   if (over) throw new Error(over)
@@ -278,6 +361,8 @@ async function run(entry, tool, args, exec) {
   if (late) throw new Error(late)
   noteConnector(exec, entry.server.name, args)
   let raw = await entry.session.call(tool.name, args, exec?.signal)
+  // It answered, so an earlier test that didn't get through is out of date
+  if (entry.pinged?.error) delete entry.pinged
   let cost = payer ? reportedMicros(objectsOf(raw)) : 0
   const said = []
   let waited = false
@@ -359,7 +444,7 @@ export function syncServers(options = {}) {
     const starting = []
     for (const [id, server] of wanted) {
       if (hub.entries.has(id)) continue
-      const entry = { server, print: print(server), session: null, tools: [], pending: [], live: new Map(), changed: new Map(), disposers: [], state: "connecting", options: { ...options, home: hub.home } }
+      const entry = { server, print: print(server), session: null, tools: [], pending: [], live: new Map(), made: new Map(), changed: new Map(), disposers: [], state: "connecting", options: { ...options, home: hub.home } }
       hub.entries.set(id, entry)
       entry.connecting = connect(entry, options)
       starting.push(entry.connecting)
@@ -441,7 +526,7 @@ export function apply(ctx) {
   ctx.effect?.(() => watchServers(), "kriya-my-mcp: watch")
   // HX15 (mcp-oauth): resources (read only, untrusted) and the person's /mcp-prompt on Kriya's own sessions
   if (process.env.KRIYA_MCP_OAUTH === "on") {
-    const sessions = () => [...hub.entries.values()].filter((e) => e.state === "connected" && typeof e.session?.rpc === "function").map((e) => ({ id: e.server.id, name: e.server.name, rpc: e.session.rpc }))
+    const sessions = (exec) => [...hub.entries.values()].filter((e) => e.state === "connected" && typeof e.session?.rpc === "function" && isFor(e.server, exec?.agent)).map((e) => ({ id: e.server.id, name: e.server.name, rpc: e.session.rpc }))
     for (const tool of resourceTools({ sessions })) ctx.tools.register(tool)
     ctx.inject?.(["commands"], (c) =>
       c.commands.register({
@@ -458,6 +543,7 @@ export function apply(ctx) {
     hub.search?.dispose()
     hub.search = null
     hub.deferring = false
+    hub.video.clear()
     if (hub.ctx === ctx) hub.ctx = null
   })
 }
@@ -466,7 +552,7 @@ export function apply(ctx) {
 export function mcpPromptHandler({ agent, rawInput = "" }, sessions, log = () => {}, markUntrusted = markSessionUntrusted) {
   const input = parsePromptInput(rawInput)
   if (!input) return { kind: "error", text: "Usage: /mcp-prompt <server> <prompt> [name=value …]" }
-  const s = sessions().find((x) => x.id === input.server)
+  const s = sessions({ agent }).find((x) => x.id === input.server)
   if (!s) return { kind: "error", text: `No connected MCP server "${input.server.slice(0, 40)}".` }
   s.rpc("prompts/get", { name: input.prompt, arguments: input.args })
     .then((result) => {

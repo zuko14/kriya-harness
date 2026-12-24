@@ -714,6 +714,9 @@
 - id: kriya-stats
   name: '@kriya-ai/harness-stats'
   disabled: !!js process.env.KRIYA_RUN_RECORD !== 'on'
+- id: kriya-video
+  name: '@kriya-ai/harness-video'
+  disabled: !!js process.env.KRIYA_RUN_RECORD !== 'on'
 - id: kriya-memory
   name: '@kriya-ai/harness-memory'
   disabled: !!js >-
