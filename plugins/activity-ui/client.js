@@ -257,9 +257,9 @@ window.__ModuleLoader__.load({
   align-items: center;
   gap: 8px;
   color: var(--dsw-alias-label-secondary);
-  font-family: var(--dsw-font-code, ui-monospace, monospace);
+  font-family: var(--ds-font-family-code, ui-monospace, monospace);
   font-variant-numeric: tabular-nums;
-  font-size: 11.5px;
+  font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -267,9 +267,9 @@ window.__ModuleLoader__.load({
 .kh-ac-timer {
   flex: none;
   color: var(--dsw-alias-label-secondary);
-  font-family: var(--dsw-font-code, ui-monospace, monospace);
+  font-family: var(--ds-font-family-code, ui-monospace, monospace);
   font-variant-numeric: tabular-nums;
-  font-size: 11.5px;
+  font-size: 12px;
   white-space: nowrap;
 }
 .kh-ac-meta + .kh-ac-timer {
@@ -287,7 +287,7 @@ window.__ModuleLoader__.load({
   background: var(--dsw-alias-bg-layer-2);
   color: var(--dsw-alias-label-primary);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 560;
   line-height: 1.3;
   white-space: nowrap;
 }
@@ -353,7 +353,7 @@ window.__ModuleLoader__.load({
   align-items: center;
   gap: 6px;
   color: var(--dsw-alias-label-secondary);
-  font-family: var(--dsw-font-code, ui-monospace, monospace);
+  font-family: var(--ds-font-family-code, ui-monospace, monospace);
   font-variant-numeric: tabular-nums;
   font-size: 11px;
   white-space: nowrap;
@@ -386,7 +386,7 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-link);
   font: inherit;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 560;
   cursor: pointer;
 }
 .kh-ac-link:hover { background: var(--dsw-alias-interactive-bg-hover); }
@@ -409,7 +409,7 @@ window.__ModuleLoader__.load({
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   text-align: left;
 }
 .kh-ac-row-btn { min-height: 44px; cursor: pointer; }
@@ -423,8 +423,8 @@ window.__ModuleLoader__.load({
   border: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-2);
   color: var(--dsw-alias-label-secondary);
-  font-family: var(--dsw-font-code, ui-monospace, monospace);
-  font-size: 10.5px;
+  font-family: var(--ds-font-family-code, ui-monospace, monospace);
+  font-size: 11px;
   font-weight: 500;
 }
 .kh-ac-detail {
@@ -433,8 +433,8 @@ window.__ModuleLoader__.load({
   border-radius: 6px;
   background: var(--dsw-alias-bg-layer-2);
   color: var(--dsw-alias-label-secondary);
-  font-family: var(--dsw-font-code, ui-monospace, monospace);
-  font-size: 11.5px;
+  font-family: var(--ds-font-family-code, ui-monospace, monospace);
+  font-size: 12px;
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -462,7 +462,7 @@ window.__ModuleLoader__.load({
 .kh-ac-drawer-label {
   min-width: 0;
   color: var(--dsw-alias-label-secondary);
-  font-family: var(--dsw-font-code, ui-monospace, monospace);
+  font-family: var(--ds-font-family-code, ui-monospace, monospace);
   font-size: 11px;
   font-weight: 500;
   white-space: nowrap;
@@ -479,7 +479,7 @@ window.__ModuleLoader__.load({
   background: transparent;
   color: var(--dsw-alias-label-primary);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;

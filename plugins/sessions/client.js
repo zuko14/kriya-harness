@@ -15,10 +15,10 @@ window.__ModuleLoader__.load({
         const dialog = document.createElement("dialog")
         dialog.style.cssText = "max-width:360px;border:1px solid var(--dsw-alias-border-l2);border-radius:14px;padding:18px;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary)"
         const heading = document.createElement("h2")
-        heading.style.cssText = "margin:0 0 6px;font-size:15px"
+        heading.style.cssText = "margin:0 0 6px;font-size: 15px"
         heading.textContent = `Delete ${title ? `"${title}"` : "this session"}?`
         const text = document.createElement("p")
-        text.style.cssText = "margin:0 0 14px;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-secondary)"
+        text.style.cssText = "margin:0 0 14px;font-size: 13px;line-height:1.5;color:var(--dsw-alias-label-secondary)"
         text.textContent = "Its conversation and history are removed from this computer, and any work in it stops. This can't be undone. Files in the folder stay."
         const row = document.createElement("div")
         row.style.cssText = "display:flex;gap:8px;justify-content:flex-end"

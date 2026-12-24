@@ -43,22 +43,22 @@ window.__ModuleLoader__.load({
 .kh-ca-need > :first-child { flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .kh-ca-facts { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 12px 24px; }
 .kh-ca-facts div { min-width: 0; }
-.kh-ca-facts dt { color: var(--dsw-alias-label-secondary); font-size: 12.5px; }
-.kh-ca-facts dd { margin: 0; font-size: 17px; line-height: 25px; font-weight: 540; letter-spacing: -0.015em; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.kh-ca-facts dd small { display: block; font-size: 12.5px; line-height: 18px; font-weight: 400; letter-spacing: 0; color: var(--dsw-alias-label-secondary); }
+.kh-ca-facts dt { color: var(--dsw-alias-label-secondary); font-size: 13px; }
+.kh-ca-facts dd { margin: 0; font-size: 18px; line-height: 25px; font-weight: 560; letter-spacing: -0.015em; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.kh-ca-facts dd small { display: block; font-size: 13px; line-height: 18px; font-weight: 400; letter-spacing: 0; color: var(--dsw-alias-label-secondary); }
 .kh-ca-two { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; align-items: start; }
 .kh-ca-plan { position: relative; min-width: 0; }
 .kh-ca-plan > svg { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
 .kh-ca-plan path { fill: none; stroke: var(--dsw-alias-border-l4, var(--dsw-alias-label-secondary)); stroke-width: 1.5; stroke-dasharray: 5 4; stroke-linecap: round; }
 .kh-ca-plan path.done { stroke: var(--dsw-alias-state-success-primary); stroke-dasharray: none; stroke-width: 2; }
 .kh-ca-plan path.on { stroke: var(--dsw-alias-link); stroke-width: 2.5; }
-.kh-ca-band { position: absolute; box-sizing: border-box; border-radius: 20px; background: var(--kh-well, var(--dsw-alias-bg-layer-1)); padding: 5px 14px; font-size: 12.5px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
+.kh-ca-band { position: absolute; box-sizing: border-box; border-radius: 20px; background: var(--kh-well, var(--dsw-alias-bg-layer-1)); padding: 5px 14px; font-size: 13px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
 .kh-ca-node { position: absolute; box-sizing: border-box; padding: 10px 12px; border: 0; border-radius: 14px; background: var(--dsw-alias-bg-layer-1); box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3), 0 1px 2px var(--kh-shade, transparent); color: inherit; font: inherit; text-align: left; cursor: pointer; display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 0 9px; align-content: center; }
 .kh-ca-node:hover { background: var(--dsw-alias-bg-layer-2); }
 .kh-ca-node.needs { box-shadow: inset 0 0 0 1.5px var(--dsw-alias-state-warn-primary); }
 .kh-ca-node[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--dsw-alias-link); }
-.kh-ca-node b { font-weight: 540; font-size: 13.5px; line-height: 18px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-.kh-ca-node small { grid-column: 2; font-size: 12.5px; line-height: 17px; color: var(--dsw-alias-label-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kh-ca-node b { font-weight: 560; font-size: 14px; line-height: 18px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.kh-ca-node small { grid-column: 2; font-size: 13px; line-height: 17px; color: var(--dsw-alias-label-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kh-ca-mark { width: 18px; height: 18px; margin-top: 1px; flex: none; }
 .kh-ca-mark circle, .kh-ca-mark path { fill: none; stroke: var(--dsw-alias-label-secondary); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: none; }
 .kh-ca-mark.done circle { fill: var(--dsw-alias-state-success-primary); stroke: var(--dsw-alias-state-success-primary); }
@@ -67,11 +67,10 @@ window.__ModuleLoader__.load({
 .kh-ca-mark.needs path { stroke: var(--dsw-alias-bg-layer-1); stroke-width: 2; }
 .kh-ca-mark.running circle { stroke: var(--dsw-alias-link); stroke-width: 2.2; stroke-dasharray: 4 3.1; transform-origin: 9px 9px; }
 .kh-ca-side { display: flex; flex-direction: column; gap: 14px; padding: 18px; min-width: 0; scroll-margin: 16px; }
-.kh-ca-side > h2 { font-size: 16px; line-height: 23px; }
 .kh-ca-why { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .kh-ca-ask { border-radius: 14px; padding: 14px; background: var(--dsw-alias-state-warn-tertiary); display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .kh-ca-ask .kh-page-pre { background: var(--dsw-alias-bg-layer-1); max-height: 220px; }
-.kh-ca-tick { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; font-size: 13.5px; }
+.kh-ca-tick { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; font-size: 14px; }
 .kh-ca-tick input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--dsw-alias-link); }
 .kh-ca-ticks { border: 0; margin: 0; padding: 0; min-width: 0; }
 .kh-ca-ticks legend { padding: 0; font-weight: 500; font-size: 13px; }
@@ -87,7 +86,7 @@ window.__ModuleLoader__.load({
 .kh-ca-time button:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .kh-ca-time button[aria-pressed="true"] { background: var(--kh-well, var(--dsw-alias-bg-layer-2)); }
 .kh-ca-time button > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kh-ca-time button > :last-child { text-align: right; color: var(--dsw-alias-label-secondary); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.kh-ca-time button > :last-child { text-align: right; color: var(--dsw-alias-label-secondary); font-size: 13px; font-variant-numeric: tabular-nums; }
 .kh-ca-track { position: relative; height: 12px; border-radius: 4px; background: var(--kh-well, var(--dsw-alias-bg-layer-2)); overflow: hidden; }
 .kh-ca-track i { position: absolute; top: 0; bottom: 0; min-width: 3px; border-radius: 3px; background: var(--dsw-alias-label-secondary); }
 .kh-ca-track i.done { background: var(--dsw-alias-state-success-primary); }

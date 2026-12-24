@@ -23,7 +23,7 @@ window.__ModuleLoader__.load({
     const CSS = `
 .kh-wg { border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; margin: 6px 0; overflow: hidden; max-width: 100%; color: var(--dsw-alias-label-primary); font-size: 13px; }
 .kh-wg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--dsw-alias-border-l2); }
-.kh-wg-title { flex: 1 1 160px; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.kh-wg-title { flex: 1 1 160px; min-width: 0; font-weight: 560; overflow-wrap: anywhere; }
 .kh-wg-btn { min-width: 44px; min-height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; cursor: pointer; }
 .kh-wg-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .kh-wg-btn:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }

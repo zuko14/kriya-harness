@@ -30,7 +30,7 @@ test("HT-REL-01: THIRD_PARTY_NOTICES.md is current and carries DeepSeek Harness'
   assert.equal(readFileSync(join(ROOT, "THIRD_PARTY_NOTICES.md"), "utf8"), markdown)
   assert.match(markdown, /## DeepSeek Harness\n\nMIT License\n\nCopyright \(c\) 2026 DeepSeek/)
   // The fonts inlined into the theme carry their license
-  for (const font of ["fraunces", "geist", "jetbrains-mono"])
+  for (const font of ["newsreader", "geist", "jetbrains-mono"])
     assert.match(markdown, new RegExp(`### @fontsource-variable/${font}@[\\d.]+ \\(OFL-1\\.1\\)\\n\\n\`\`\`text\\n.*SIL OPEN FONT LICENSE`, "s"))
 })
 

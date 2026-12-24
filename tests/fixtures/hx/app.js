@@ -3,7 +3,7 @@ import { spawn } from "node:child_process"
 import { createServer } from "node:http"
 import { join } from "node:path"
 
-import { freshHome, ROOT } from "../../helpers.js"
+import { freshHome, ROOT, stopped } from "../../helpers.js"
 import { QUIET } from "./spike.js"
 
 // The Kriya app itself (`kriya --standalone` on the real, pinned DSH) with a scripted model beside it, driven as its
@@ -37,13 +37,20 @@ export async function scriptedModel(reply, contextLength = 1_000_000) {
 
 /** The app in `cwd`; the same `home` again resumes its sessions. Without Node's own mark, or a project's `node --test` would run nothing */
 export async function app(url, cwd, { home = freshHome(), env = {}, args = ["--standalone", "--kriya-presets", "--local-model", url] } = {}) {
-  const probe = createServer().listen(0, "127.0.0.1")
-  await new Promise((done) => probe.on("listening", done))
-  const { port } = probe.address()
-  await new Promise((done) => probe.close(done))
-  const child = spawn(process.execPath, [join(ROOT, "bin", "kriya.js"), ...args, "--no-open", "--port", String(port)], { cwd, env: { ...process.env, ...QUIET, NODE_TEST_CONTEXT: undefined, KRIYA_HOME: home, ...env } })
-  let output = ""
-  for (const stream of [child.stdout, child.stderr]) stream.on("data", (d) => (output += d))
+  let port, child, output, ended
+  const start = async () => {
+    const probe = createServer().listen(0, "127.0.0.1")
+    await new Promise((done) => probe.on("listening", done))
+    port = probe.address().port
+    await new Promise((done) => probe.close(done))
+    output = ""
+    ended = false
+    child = spawn(process.execPath, [join(ROOT, "bin", "kriya.js"), ...args, "--no-open", "--port", String(port)], { cwd, env: { ...process.env, ...QUIET, NODE_TEST_CONTEXT: undefined, KRIYA_HOME: home, ...env } })
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", (d) => (output += d))
+    child.on("close", () => (ended = true))
+    await until(() => ended || token(), "the Web UI didn't start", 120)
+  }
+  const token = () => new RegExp(`http://127\\.0\\.0\\.1:${port}/\\?token=([\\w-]+)`).exec(output)?.[1]
   const until = async (find, what, seconds = 60) => {
     for (let i = 0; i < seconds * 10; i++) {
       const found = await find()
@@ -52,9 +59,17 @@ export async function app(url, cwd, { home = freshHome(), env = {}, args = ["--s
     }
     throw new Error(`${what}\n${output.replace(/token=[\w-]+/g, "token=<token>").slice(-3000)}`)
   }
-  const [, token] = await until(() => new RegExp(`http://127\\.0\\.0\\.1:${port}/\\?token=([\\w-]+)`).exec(output), "the Web UI didn't start", 120)
+  try {
+    await start()
+    // Another test took the port between the probe and the start
+    for (let i = 0; i < 3 && ended && output.includes("EADDRINUSE"); i++) await start()
+    assert.ok(!ended, `the app ended at its start\n${output.slice(-3000)}`)
+  } catch (error) {
+    await stopped(child)
+    throw error
+  }
   const origin = `http://127.0.0.1:${port}`
-  const first = await fetch(`${origin}/?token=${token}`, { redirect: "manual" })
+  const first = await fetch(`${origin}/?token=${token()}`, { redirect: "manual" })
   const cookie = first.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ")
   // DSH's own session API, as its page calls it
   const rpc = async (method, args) => {
@@ -64,12 +79,13 @@ export async function app(url, cwd, { home = freshHome(), env = {}, args = ["--s
     return result.value
   }
   return {
-    url: `${origin}/?token=${token}`,
+    url: `${origin}/?token=${token()}`,
     until,
     output: () => output,
     call: (method, request) => rpc(method, { request }),
+    get: (path) => fetch(`${origin}${path}`, { headers: { cookie, origin } }),
     say: (sessionId, text) => rpc("session/prompt", { request: { requestId: crypto.randomUUID(), sessionId, mode: "queue", content: [{ type: "text", text }] } }),
     command: (agentId, line) => rpc("commands/execute", { agentId, line, submittedAttachments: [] }),
-    stop: () => new Promise((done) => (child.on("exit", done), child.kill("SIGTERM"))),
+    stop: () => stopped(child),
   }
 }

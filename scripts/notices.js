@@ -155,9 +155,9 @@ const OFL_TEXT = readFileSync(join(ROOT, "scripts", "OFL-1.1.txt"), "utf8")
 // The font packages scripts/build-brand.js inlines (OFL-1.1 permits bundling
 // with software when the license accompanies it)
 export const EMBEDDED_FONTS = [
-  "@fontsource-variable/fraunces",
   "@fontsource-variable/geist",
   "@fontsource-variable/jetbrains-mono",
+  "@fontsource-variable/newsreader",
 ]
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

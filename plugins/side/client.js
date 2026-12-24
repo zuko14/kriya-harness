@@ -52,7 +52,7 @@ window.__ModuleLoader__.load({
 .kh-sd-err { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); font-size: 12px; line-height: 1.45; }
 .kh-sd-ov { position: relative; display: inline-flex; }
 .kh-sd-card { box-sizing: border-box; position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 49; width: min(420px, calc(100vw - 24px)); max-height: min(45vh, 420px); overflow: auto; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-l1, var(--dsw-alias-bg-primary, Canvas)); color: var(--dsw-alias-label-primary); box-shadow: 0 8px 28px rgba(0,0,0,.18); font-size: 13px; }
-.kh-sd-card h3 { display: flex; align-items: center; justify-content: space-between; margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
+.kh-sd-card h3 { display: flex; align-items: center; justify-content: space-between; margin: 0 0 6px; font-size: 12px; font-weight: 560; color: var(--dsw-alias-label-secondary); }
 .kh-sd-card p { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
 @media (max-width: 480px) { .kh-sd-card { position: fixed; left: 12px; right: 12px; bottom: 84px; width: auto; } }
 `

@@ -37,7 +37,7 @@ window.__ModuleLoader__.load({
 
     const FONT_TEXT = `"KH Geist", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", Helvetica, Arial, sans-serif`
     const FONT_CODE = `"KH JetBrains Mono", "JetBrains Mono", "SF Mono", Consolas, "Liberation Mono", Menlo, monospace`
-    const FONT_DISPLAY = `"KH Fraunces", Georgia, "Times New Roman", serif`
+    const FONT_DISPLAY = `"KH Newsreader", Georgia, "Times New Roman", serif`
 
     const TOKENS = {
       // Surfaces
@@ -159,8 +159,24 @@ window.__ModuleLoader__.load({
       // The ground: paper lit teal from the top left, warm from the bottom right
       "--kh-ground-a": teal([0.12, 0.1]),
       "--kh-ground-b": saffron([0.09, 0.06]),
-      // The pool of light the start screen's K sits in
-      "--kh-halo": ["rgb(255 255 255 / 0.9)", "rgb(108 192 184 / 0.09)"],
+      // The start screen (DESIGN.md, The one memorable thing): its own, deeper light over the whole window,
+      // so the panes have something to bend. Light at the K, a little of it again low down, depth at the edges
+      "--kh-dawn": ["rgb(120 196 186 / 0.3)", "rgb(8 108 97 / 0.4)"],
+      "--kh-deep": ["rgb(214 201 180 / 0.3)", "rgb(1 8 9 / 0.88)"],
+      "--kh-horizon": ["rgb(224 154 98 / 0.18)", "rgb(8 112 100 / 0.3)"],
+      "--kh-halo": ["rgb(255 255 255 / 0.85)", "rgb(12 150 130 / 0.22)"],
+      // The lens the K sits in: its body, the light on its top, the warmth it gathers, its thicker edge
+      "--kh-lens": ["rgb(255 255 255 / 0.42)", "rgb(4 44 41 / 0.5)"],
+      "--kh-lens-shine": ["rgb(255 255 255 / 0.95)", "rgb(214 255 248 / 0.3)"],
+      "--kh-lens-warm": ["rgb(238 158 92 / 0.42)", "rgb(244 150 78 / 0.42)"],
+      "--kh-lens-edge": ["rgb(31 99 98 / 0.16)", "rgb(108 192 184 / 0.24)"],
+      "--kh-lens-glow": [
+        "0 18px 40px -14px rgb(19 74 73 / 0.3), 0 0 70px rgb(255 255 255 / 0.6)",
+        "0 24px 48px -16px rgb(0 0 0 / 0.75), 0 0 90px rgb(46 168 152 / 0.24)",
+      ],
+      "--kh-orbit": teal([0.34, 0.42]),
+      // The start screen's composer: clearer than elsewhere, there is light behind it
+      "--kh-glass-clear": ["rgb(253 251 247 / 0.66)", "rgb(12 34 35 / 0.64)"],
       // Panes: thin for the sidebar, thick where text is typed or read
       "--kh-glass": ["rgb(251 248 243 / 0.55)", "rgb(18 32 33 / 0.5)"],
       "--kh-glass-thick": ["rgb(253 251 247 / 0.76)", "rgb(21 37 38 / 0.74)"],
@@ -345,12 +361,28 @@ window.__ModuleLoader__.load({
       })
     }
 
+    // Running stitches round the lens, like threads round a hoop; the page's light fades them out before the text
+    function Orbits() {
+      return jsxs("svg", {
+        className: "kh-orbits",
+        viewBox: "-320 -320 640 640",
+        "aria-hidden": true,
+        children: [
+          ...[104, 158, 222, 296].map((r, i) => jsx("circle", { r, style: { opacity: 1 - i * 0.22 } }, r)),
+          // A bead on two of the threads: the leaf's saffron, and teal
+          jsx("circle", { className: "kh-bead kh-bead-leaf", cx: 122.8, cy: -99.4, r: 3.5 }, "leaf"),
+          jsx("circle", { className: "kh-bead", cx: -199.4, cy: -97.6, r: 2.5 }, "teal"),
+        ],
+      })
+    }
+
     function KriyaHero() {
       return jsxs("span", {
         className: "kh-hero",
         "data-kriya-hero": "",
         children: [
-          jsx(StitchedK, {}),
+          jsx(Orbits, {}),
+          jsx("span", { className: "kh-lens", children: jsx(StitchedK, {}) }),
           jsx("span", { className: "kh-hero-question", children: "What are we working on?" }),
           jsx("span", {
             className: "kh-hero-note",
@@ -403,17 +435,20 @@ window.__ModuleLoader__.load({
 .kh-page-in { box-sizing: border-box; max-width: 1104px; padding: 32px 32px 56px; display: flex; flex-direction: column; gap: 24px; }
 .kh-page-head { display: flex; flex-wrap: wrap; gap: 14px 24px; align-items: flex-end; justify-content: space-between; }
 .kh-page-head > :first-child { flex: 1 1 320px; min-width: 0; }
-.kh-page h1 { margin: 0 0 6px; font-family: var(--dsw-font-family-brand); font-size: 30px; line-height: 36px; font-weight: 420; font-variation-settings: "opsz" 72, "SOFT" 80; letter-spacing: -0.016em; }
-.kh-page h2 { margin: 0; font-size: 15px; line-height: 22px; font-weight: 600; letter-spacing: -0.01em; display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.kh-page h1 { margin: 0 0 6px; }
+.kh-page h2 { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+/* The display face, once for every Kriya page: a page's title, a section's heading, an empty state's first line */
+:is(.kh-page h1, .kh-pj-title, .kh-cw-title, .kh-sk-title, .kh-mp-title, .kh-mc-title, .kh-ed-title) { font-family: var(--dsw-font-family-brand); font-size: 34px; line-height: 40px; font-weight: 400; font-variation-settings: "opsz" 72; letter-spacing: -0.022em; overflow-wrap: anywhere; }
+:is(.kh-page h2, .kh-page-empty > b, .kh-cw-h2, .kh-mp-h2, .kh-dv-title, .kh-dv-dlg-h h2) { font-family: var(--dsw-font-family-brand); font-size: 20px; line-height: 26px; font-weight: 460; font-variation-settings: "opsz" 36; letter-spacing: -0.012em; }
 .kh-page h3 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 560; letter-spacing: -0.01em; overflow-wrap: anywhere; }
 .kh-page p { margin: 0; }
-.kh-page-sub { max-width: 64ch; color: var(--dsw-alias-label-secondary); }
+.kh-page-sub { max-width: 64ch; color: var(--dsw-alias-label-secondary); text-wrap: pretty; }
 .kh-page-sec { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .kh-page-bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; }
 .kh-page-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
-.kh-page-dim { color: var(--dsw-alias-label-secondary); font-size: 12.5px; overflow-wrap: anywhere; }
-.kh-page h2 .kh-page-dim { font-weight: 400; letter-spacing: 0; }
-.kh-page code, .kh-page-mono { font-family: var(--dsw-font-family-code, ui-monospace, monospace); font-size: 12.5px; overflow-wrap: anywhere; }
+.kh-page-dim { color: var(--dsw-alias-label-secondary); font-size: 13px; overflow-wrap: anywhere; }
+.kh-page h2 .kh-page-dim { font-family: var(--dsw-font-family); font-weight: 400; font-variation-settings: normal; letter-spacing: 0; }
+.kh-page code, .kh-page-mono { font-family: var(--ds-font-family-code, ui-monospace, monospace); font-size: 13px; overflow-wrap: anywhere; }
 .kh-page-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 .kh-page-cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 10px; }
 .kh-page-card { box-sizing: border-box; min-width: 0; padding: 14px 16px; border-radius: 16px; background: var(--kh-glass-thick, var(--dsw-alias-bg-layer-1)); box-shadow: var(--kh-rim, inset 0 0 0 1px var(--dsw-alias-border-l2)), 0 1px 2px var(--kh-shade, transparent); display: flex; flex-direction: column; gap: 8px; }
@@ -456,8 +491,8 @@ textarea.kh-page-ctl { min-height: 96px; resize: vertical; }
 .kh-page-alert.bad { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent); }
 .kh-page-alert > span { flex: 1 1 200px; min-width: 0; }
 .kh-page-empty { padding: 28px 24px; border-radius: 16px; background: var(--kh-well, var(--dsw-alias-bg-layer-1)); color: var(--dsw-alias-label-secondary); display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
-.kh-page-empty > b { color: var(--dsw-alias-label-primary); font-weight: 560; }
-.kh-page-pre { margin: 0; padding: 12px 14px; max-height: 320px; overflow: auto; border-radius: 12px; background: var(--kh-well, var(--dsw-alias-interactive-bg-hover)); font-family: var(--dsw-font-family-code, ui-monospace, monospace); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.kh-page-empty > b, .kh-page-empty .kh-page-btn:not(.primary, .quiet, .danger) { color: var(--dsw-alias-label-primary); }
+.kh-page-pre { margin: 0; padding: 12px 14px; max-height: 320px; overflow: auto; border-radius: 12px; background: var(--kh-well, var(--dsw-alias-interactive-bg-hover)); font-family: var(--ds-font-family-code, ui-monospace, monospace); font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .kh-page-more > summary { display: inline-flex; align-items: center; min-height: 44px; padding: 0 4px; border-radius: 8px; color: var(--dsw-alias-link); font-weight: 500; cursor: pointer; }
 .kh-page-more > summary::before { content: "▸"; width: 1.1em; }
 .kh-page-more[open] > summary::before { content: "▾"; }
@@ -465,6 +500,7 @@ textarea.kh-page-ctl { min-height: 96px; resize: vertical; }
 .kh-page-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 @media (max-width: 760px) {
   .kh-page-in { padding: 20px 16px 32px; gap: 20px; }
+  :is(.kh-page h1, .kh-pj-title, .kh-cw-title, .kh-sk-title, .kh-mp-title, .kh-mc-title, .kh-ed-title) { font-size: 28px; line-height: 34px; }
   .kh-page-search { width: 100%; }
   /* One row that slides, never a block of wrapped filters */
   .kh-page-seg { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
@@ -589,10 +625,10 @@ ${G} .VOzbGW_panel { --kh-pane: var(--kh-glass-thick); box-shadow: var(--kh-lift
 ${G} .VOzbGW_nav { background: var(--kh-well); box-shadow: inset -0.5px 0 0 var(--kh-edge); }
 ${G} .VOzbGW_navTitle {
   font-family: var(--dsw-font-family-brand);
-  font-size: 22px;
-  line-height: 28px;
-  font-weight: 440;
-  font-variation-settings: "opsz" 48, "SOFT" 60;
+  font-size: 24px;
+  line-height: 30px;
+  font-weight: 420;
+  font-variation-settings: "opsz" 48;
   letter-spacing: -0.016em;
 }
 ${G} .VOzbGW_navCell { border-radius: 10px; transition: background-color .16s var(--kh-ease); }
@@ -605,6 +641,8 @@ ${G} .VOzbGW_navCell.VOzbGW_active svg { color: var(--dsw-alias-link); }
 ${G} .VOzbGW_close { border-radius: 999px; }
 
 /* ── The conversation ── */
+/* A reply's headings: only the family and weight. DSH's shorthand keeps their size, which follows the reader's setting */
+${G} [class*="_markdown_"] :is(h1, h2, h3) { font-family: var(--dsw-font-family-brand); font-weight: 500; letter-spacing: -0.012em; }
 ${G} .wSkVaW_crumbCurrent { font-weight: 560; letter-spacing: -0.011em; }
 /* Chat and Trajectory: a segmented control instead of underlines */
 ${G} .wSkVaW_viewTabs {
@@ -655,18 +693,33 @@ ${G} .EvIC1a_runningIcon::before {
 }
 
 /* ── The start screen ── */
+/* DSH paints the conversation solid, over the ground: here it lets the light through */
+${G} .wSkVaW_root:has(.kh-hero) { background: transparent; }
+${G} .pI_x6G_frame:has(.kh-hero) .pI_x6G_sidebarCol { border-color: transparent; }
+${G} .pI_x6G_frame:has(.kh-hero) {
+  background-image:
+    radial-gradient(74vmax 56vmax at 60% 36%, transparent 30%, var(--kh-deep)),
+    url("${GRAIN}"),
+    radial-gradient(60vmax 44vmax at 60% 34%, var(--kh-dawn), transparent 74%),
+    radial-gradient(76vmax 26vmax at 60% 108%, var(--kh-horizon), transparent 72%);
+}
 ${G} .kh-hero::before {
   content: "";
   position: absolute;
-  z-index: -1;
-  top: -56px;
+  z-index: -2;
+  top: calc(var(--kh-lens-size) / 2);
   left: 50%;
-  width: min(440px, 100%);
-  height: 260px;
-  transform: translateX(-50%);
+  /* As much as fits above the lens: the scroller would cut the rest off in a line */
+  width: min(560px, 100%, 125vh - 435px);
+  aspect-ratio: 1.25;
+  transform: translate(-50%, -50%);
   pointer-events: none;
   background: radial-gradient(closest-side, var(--kh-halo), transparent);
 }
+${G} .uV2eYG_hero .uV2eYG_card {
+  --kh-pane: linear-gradient(180deg, var(--kh-chip), transparent 46%), var(--kh-glass-clear);
+}
+${G} .uV2eYG_hero .uV2eYG_placeholder { color: var(--dsw-alias-label-tertiary); }
 
 @media (prefers-reduced-motion: no-preference) {
   ${G} .EvIC1a_runningIcon::before { animation: kh-running 0.7s linear infinite; }
@@ -679,13 +732,17 @@ ${G} .kh-hero::before {
   ${G} body {
     --kh-glass: var(--dsw-alias-bg-layer-1) !important;
     --kh-glass-thick: var(--dsw-alias-bg-layer-2) !important;
+    --kh-glass-clear: var(--dsw-alias-bg-layer-2) !important;
+    --kh-lens: var(--dsw-alias-bg-layer-1) !important;
     --kh-blur: none !important;
+    --kh-lens-blur: none;
   }
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   ${G} body {
     --kh-glass: var(--dsw-alias-bg-layer-1) !important;
     --kh-glass-thick: var(--dsw-alias-bg-layer-2) !important;
+    --kh-glass-clear: var(--dsw-alias-bg-layer-2) !important;
   }
 }
 @media (prefers-contrast: more) {
@@ -701,9 +758,9 @@ __KRIYA_FONT_FACES__
 
 .kh-name {
   font-family: var(--dsw-font-family-brand);
-  font-size: 16px;
-  font-weight: 560;
-  font-variation-settings: "opsz" 24, "SOFT" 50;
+  font-size: 17px;
+  font-weight: 500;
+  font-variation-settings: "opsz" 24;
   letter-spacing: -0.012em;
   white-space: nowrap;
   color: var(--dsw-alias-label-primary);
@@ -729,18 +786,64 @@ span:has(.kh-hero) + span { display: none !important; }
    must fit the column instead, down to phone width */
 span:has(> div > .kh-hero) { flex: 1 1 auto; min-width: 0; max-width: 100%; }
 .kh-hero {
+  --kh-lens-size: 128px;
   position: relative;
   isolation: isolate;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
-  max-width: 100%;
+  gap: 12px;
+  width: 100%;
   text-align: center;
 }
+/* The lens: a hoop of glass. Its rim is drawn on ::after, as a ring cut out of a cone of light */
+.kh-lens {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--kh-lens-size);
+  height: var(--kh-lens-size);
+  margin-bottom: 10px;
+  border-radius: 50%;
+  corner-shape: round;
+  background:
+    radial-gradient(64% 34% at 50% 3%, var(--kh-lens-shine), transparent),
+    radial-gradient(58% 26% at 56% 101%, var(--kh-lens-warm), transparent),
+    radial-gradient(circle, transparent 50%, var(--kh-lens-edge) 72%),
+    var(--kh-lens);
+  -webkit-backdrop-filter: var(--kh-lens-blur, blur(5px) saturate(160%));
+  backdrop-filter: var(--kh-lens-blur, blur(5px) saturate(160%));
+  box-shadow: var(--kh-lens-glow);
+}
+.kh-lens::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.25px;
+  border-radius: inherit;
+  corner-shape: inherit;
+  background: conic-gradient(from -50deg, var(--kh-lens-shine), var(--kh-lens-shine) 70deg, var(--kh-lens-edge) 130deg, var(--kh-lens-warm) 190deg, var(--kh-lens-edge) 260deg, var(--kh-lens-shine));
+  -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+.kh-orbits {
+  position: absolute;
+  z-index: -1;
+  top: calc(var(--kh-lens-size) / 2);
+  left: 50%;
+  width: min(640px, 100%, 100vh - 340px);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  -webkit-mask: linear-gradient(#000 34%, transparent 58%);
+  mask: linear-gradient(#000 34%, transparent 58%);
+}
+.kh-orbits circle { fill: none; stroke: var(--kh-orbit); stroke-width: 1; stroke-linecap: round; stroke-dasharray: 5 6; }
+.kh-orbits .kh-bead { fill: var(--dsw-alias-link); stroke: none; }
+.kh-orbits .kh-bead-leaf { fill: #E09A62; }
 .kh-stitch {
-  width: 76px;
-  height: 76px;
+  width: 68px;
+  height: 68px;
   overflow: visible;
 }
 .kh-cloth path { fill: var(--dsw-alias-label-primary); }
@@ -764,11 +867,11 @@ span:has(> div > .kh-hero) { flex: 1 1 auto; min-width: 0; max-width: 100%; }
 }
 .kh-hero-question {
   font-family: var(--dsw-font-family-brand);
-  font-size: 34px;
-  line-height: 40px;
+  font-size: 44px;
+  line-height: 50px;
   font-weight: 380;
-  font-variation-settings: "opsz" 96, "SOFT" 100;
-  letter-spacing: -0.018em;
+  font-variation-settings: "opsz" 72;
+  letter-spacing: -0.024em;
   color: var(--dsw-alias-label-primary);
   text-wrap: balance;
 }
@@ -776,14 +879,16 @@ span:has(> div > .kh-hero) { flex: 1 1 auto; min-width: 0; max-width: 100%; }
   max-width: min(46ch, 100%);
   font-size: 13px;
   line-height: 20px;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
+  text-wrap: balance;
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .kh-stitch-play .kh-reveal { animation: kh-sew 0.8s cubic-bezier(.55, .1, .35, 1) both; }
   .kh-stitch-play .kh-cloth { animation: kh-dye 0.45s ease-out 0.75s both; }
-  .kh-stitch-play ~ .kh-hero-question { animation: kh-rise 0.45s ease-out 0.9s both; }
-  .kh-stitch-play ~ .kh-hero-note { animation: kh-rise 0.45s ease-out 1s both; }
+  .kh-lens:has(.kh-stitch-play) ~ .kh-hero-question { animation: kh-rise 0.45s ease-out 0.9s both; }
+  .kh-lens:has(.kh-stitch-play) ~ .kh-hero-note { animation: kh-rise 0.45s ease-out 1s both; }
+  .kh-orbits:has(~ .kh-lens .kh-stitch-play) { animation: kh-dye 0.9s ease-out 0.6s both; }
 }
 @keyframes kh-sew { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
 @keyframes kh-dye { from { opacity: 0; } to { opacity: 1; } }
@@ -791,9 +896,13 @@ span:has(> div > .kh-hero) { flex: 1 1 auto; min-width: 0; max-width: 100%; }
 
 ::selection { background: var(--dsw-alias-bg-document-selection); }
 @media (max-width: 520px) {
-  .kh-hero-question { font-size: 28px; line-height: 34px; }
-  .kh-stitch { width: 64px; height: 64px; }
+  .kh-hero-question { font-size: 30px; line-height: 36px; }
 }
+@media (max-width: 520px), (max-height: 640px) {
+  .kh-hero { --kh-lens-size: 96px; }
+  .kh-stitch { width: 52px; height: 52px; }
+}
+@media (max-height: 640px) { .kh-orbits { display: none; } }
 ${GLASS_CSS}
 ${PAGE_CSS}
 `

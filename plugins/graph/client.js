@@ -60,7 +60,7 @@ window.__ModuleLoader__.load({
 .kh-gr-tip { fill: var(--dsw-alias-label-tertiary); }
 .kh-gr-tip.done { fill: var(--dsw-alias-state-success-primary); }
 .kh-gr-info { flex: 0 1 auto; max-height: 45%; overflow: auto; padding: 12px 14px 16px; border-top: 1px solid var(--dsw-alias-border-l2); display: flex; flex-direction: column; gap: 8px; }
-.kh-gr-info h3 { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.kh-gr-info h3 { margin: 0; font-size: 14px; font-weight: 560; line-height: 1.35; overflow-wrap: anywhere; }
 .kh-gr-info dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; line-height: 1.45; }
 .kh-gr-info dt { color: var(--dsw-alias-label-secondary); }
 .kh-gr-info dd { margin: 0; overflow-wrap: anywhere; }

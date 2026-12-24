@@ -40,5 +40,9 @@ export function violations(schema, value) {
  */
 export const privateFile = (path) => (process.platform === "win32" ? statSync(path).isFile() : (statSync(path).mode & 0o777) === 0o600)
 
+/** Ends a program a test started. One that has already ended is done: its exit is never announced again, and a test that waits for it hangs its whole run */
+export const stopped = (child) =>
+  child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : new Promise((done) => (child.on("exit", done), child.kill("SIGTERM")))
+
 /** A text file as written in the repository, whatever line endings a Windows checkout gave it. */
 export const readText = (path) => readFileSync(path, "utf8").replace(/\r\n/g, "\n")

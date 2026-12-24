@@ -38,27 +38,28 @@ window.__ModuleLoader__.load({
 .kh-ux-err { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); font-size: 12px; }
 .kh-ux-ok { color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .kh-ux-btn { min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; cursor: pointer; }
-.kh-ux-btn.primary { border-color: var(--dsw-alias-link); color: var(--dsw-alias-link); font-weight: 600; }
+.kh-ux-btn.primary { border-color: var(--dsw-alias-link); color: var(--dsw-alias-link); font-weight: 560; }
 .kh-ux-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .kh-ux-btn:disabled { opacity: .55; cursor: default; }
 .kh-ux-btn:focus-visible, .kh-ux-ver:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 1px; }
 .kh-ux-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .kh-ux-ver { min-height: 44px; min-width: 44px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit; font: inherit; cursor: pointer; }
-.kh-ux-ver[aria-pressed="true"] { border-color: var(--dsw-alias-link); color: var(--dsw-alias-link); font-weight: 600; }
+.kh-ux-ver[aria-pressed="true"] { border-color: var(--dsw-alias-link); color: var(--dsw-alias-link); font-weight: 560; }
 .kh-ux-sec { border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.kh-ux-sec h3 { margin: 0; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.kh-ux-sec h3 { margin: 0; font-size: 13px; font-weight: 560; display: flex; align-items: center; gap: 8px; justify-content: space-between; }
 .kh-ux-body { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .kh-ux-step { display: flex; gap: 6px; align-items: flex-start; justify-content: space-between; overflow-wrap: anywhere; }
 .kh-ux-step span { padding-top: 12px; }
 .kh-ux-ta { width: 100%; box-sizing: border-box; min-height: 64px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1, transparent); color: inherit; font: inherit; padding: 8px; resize: vertical; }
 .kh-ux-ta:focus-visible { outline: 2px solid var(--dsw-alias-link); }
-.kh-ux-sev { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--dsw-alias-label-primary); padding-left: 8px; border-left: 3px solid var(--dsw-alias-label-tertiary); }
+.kh-ux-sev::first-letter { text-transform: uppercase; }
+.kh-ux-sev { color: var(--dsw-alias-label-primary); padding-left: 8px; border-left: 3px solid var(--dsw-alias-label-tertiary); }
 .kh-ux-sev.critical, .kh-ux-sev.high { border-left-color: var(--dsw-alias-state-error-primary); }
 .kh-ux-sev.medium { border-left-color: var(--dsw-alias-state-warn-label); }
-.kh-ux-code { margin: 0; padding: 6px 8px; border-radius: 8px; background: var(--dsw-alias-bg-layer-1); font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 11.5px; white-space: pre; overflow: auto; max-height: 180px; }
-.kh-ux-loc { font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12px; overflow-wrap: anywhere; }
+.kh-ux-code { margin: 0; padding: 6px 8px; border-radius: 8px; background: var(--dsw-alias-bg-layer-1); font-family: var(--ds-font-family-code, ui-monospace, monospace); font-size: 12px; white-space: pre; overflow: auto; max-height: 180px; }
+.kh-ux-loc { font-family: var(--ds-font-family-code, ui-monospace, monospace); font-size: 12px; overflow-wrap: anywhere; }
 .kh-ux-steer { display: inline-flex; align-items: center; min-height: 32px; padding: 0 10px; border-radius: 999px; font-size: 12px; color: var(--dsw-alias-label-secondary); border: 1px dashed var(--dsw-alias-border-l2); white-space: nowrap; }
-.kh-ux-steer kbd { font: inherit; font-weight: 600; color: var(--dsw-alias-label-primary); }
+.kh-ux-steer kbd { font: inherit; font-weight: 560; color: var(--dsw-alias-label-primary); }
 `
     function installStyles() {
       const tag = document.createElement("style")

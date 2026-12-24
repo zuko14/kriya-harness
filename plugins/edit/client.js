@@ -17,7 +17,7 @@ window.__ModuleLoader__.load({
 
     const CSS = `
 .kh-ed { display: flex; flex-direction: column; gap: 14px; padding: 32px; color: var(--dsw-alias-label-primary); font-size: 14px; max-width: 64ch; }
-.kh-ed-title { margin: 0; font-family: var(--dsw-font-family-brand); font-size: 30px; line-height: 36px; font-weight: 420; letter-spacing: -0.016em; }
+.kh-ed-title { margin: 0; }
 .kh-ed-note { margin: 0; color: var(--dsw-alias-label-secondary); line-height: 1.5; }
 .kh-ed-error { margin: 0; color: var(--dsw-alias-state-error-primary); }
 .kh-ed-btn { align-self: flex-start; min-height: 44px; padding: 0 16px; border-radius: 12px; border: 0; background: var(--dsw-alias-button-info-fill); color: var(--dsw-alias-label-primary-foreground); font: inherit; font-weight: 500; cursor: pointer; }

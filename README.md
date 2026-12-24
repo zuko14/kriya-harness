@@ -649,7 +649,7 @@ For your own MCP servers, such as fal or Higgsfield. All optional, and separate 
   rows disabled.
 - `plugins/brand/` is the Kriya look for the Web UI ([DESIGN.md](plugins/brand/DESIGN.md)):
   Kriya's palette through DeepSeek Harness's theme token layer, Geist,
-  Fraunces and JetBrains Mono embedded, the brand slots (sidebar mark and
+  Newsreader and JetBrains Mono embedded, the brand slots (sidebar mark and
   name), the start screen where the K is stitched in, and Kriya's tab title
   and icon. The bundle turns DeepSeek's official brand row off. Edit
   `plugins/brand/src/client.js`, then `npm run build:brand`.

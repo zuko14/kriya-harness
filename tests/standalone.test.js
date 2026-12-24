@@ -15,7 +15,7 @@ import { applyWorkforce, STANDALONE_SWITCHES, SWITCHES, WORKFORCE_SWITCHES } fro
 import { addModel, launchOwn, saveKey, setOrchestra } from "../src/own-models.js"
 import { activeDevice, writeDevice } from "../src/store.js"
 import { confirmCheck } from "../src/verify.js"
-import { freshHome, ROOT } from "./helpers.js"
+import { freshHome, ROOT, stopped } from "./helpers.js"
 
 // Standalone Mode: no Kriya account (no device.json), `--standalone`, or Kriya
 // unreachable (network error, timeout, 5xx such as Render's 503 for a suspended
@@ -338,8 +338,7 @@ test("SA-WEB: plain `kriya` boots the real Web UI signed out, every plugin activ
     const tab = await fetch(`http://127.0.0.1:${port}/api/kriya.models`, { headers: { cookie } })
     assert.deepEqual([tab.status, (await tab.json()).mode?.standalone], [200, true], shown)
   } finally {
-    child.kill("SIGTERM")
-    await new Promise((done) => child.on("exit", done))
+    await stopped(child)
   }
 })
 

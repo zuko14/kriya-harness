@@ -23,7 +23,7 @@ test("ET-LOOK-01: the three faces are the brand's own files, served by the Host 
   }
   assert.doesNotMatch(css, /url\(data:font|url\("data:font/, "no data: font: the Studio's policy is 'self'")
   const notices = readFileSync(join(ROOT, "THIRD_PARTY_NOTICES.md"), "utf8")
-  for (const pkg of ["@fontsource-variable/geist", "@fontsource-variable/fraunces", "@fontsource-variable/jetbrains-mono"]) assert.ok(notices.includes(pkg), `${pkg} in the notices`)
+  for (const pkg of ["@fontsource-variable/geist", "@fontsource-variable/newsreader", "@fontsource-variable/jetbrains-mono"]) assert.ok(notices.includes(pkg), `${pkg} in the notices`)
 })
 
 test("ET-LOOK-02: glass has solid fallbacks, never sits on the monitor, and follows the brand's rules", () => {

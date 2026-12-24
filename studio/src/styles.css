@@ -561,11 +561,11 @@ label.style-label { cursor: pointer; }
    Glass is drawn on a ::before behind each pane, never on the pane, so the Plan Card's fixed sheet keeps working.
    Rules: no gradient but the ground's light; no all-caps labels; monospace only for data (timecodes, ids, keys). */
 @font-face { font-family: "KS Geist"; font-style: normal; font-weight: 100 900; font-display: swap; src: url("/fonts/geist.woff2") format("woff2"); }
-@font-face { font-family: "KS Fraunces"; font-style: normal; font-weight: 100 900; font-display: swap; src: url("/fonts/fraunces.woff2") format("woff2"); }
+@font-face { font-family: "KS Newsreader"; font-style: normal; font-weight: 200 800; font-display: swap; src: url("/fonts/newsreader.woff2") format("woff2"); }
 @font-face { font-family: "KS JetBrains Mono"; font-style: normal; font-weight: 100 800; font-display: swap; src: url("/fonts/jetbrains-mono.woff2") format("woff2"); }
 :root {
   --font-ui: "KS Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-display: "KS Fraunces", "Iowan Old Style", Georgia, serif;
+  --font-display: "KS Newsreader", "Iowan Old Style", Georgia, serif;
   --font-mono: "KS JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --radius: 16px;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -616,8 +616,9 @@ body {
   background-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%27180%27%20height%3D%27180%27%3E%3Cfilter%20id%3D%27g%27%3E%3CfeTurbulence%20type%3D%27fractalNoise%27%20baseFrequency%3D%27.85%27%20numOctaves%3D%272%27%20stitchTiles%3D%27stitch%27%2F%3E%3CfeColorMatrix%20values%3D%270%200%200%200%20.5%200%200%200%200%20.5%200%200%200%200%20.5%20.09%200%200%200%200%27%2F%3E%3C%2Ffilter%3E%3Crect%20width%3D%27100%25%27%20height%3D%27100%25%27%20filter%3D%27url%28%23g%29%27%2F%3E%3C%2Fsvg%3E"), radial-gradient(80vmax 60vmax at 30% -10%, var(--ground-a), transparent 62%), radial-gradient(70vmax 55vmax at 100% 100%, var(--ground-b), transparent 60%);
   background-attachment: fixed;
 }
-h1 { font-family: var(--font-display); font-weight: 520; font-size: 34px; line-height: 1.15; letter-spacing: -0.022em; font-variation-settings: "opsz" 72, "SOFT" 50; }
+h1 { font-family: var(--font-display); font-weight: 400; font-size: 36px; line-height: 1.15; letter-spacing: -0.022em; font-variation-settings: "opsz" 72; }
 h2 { font-size: 13.5px; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--ink-2); }
+.home h2 { font-family: var(--font-display); font-size: 20px; line-height: 26px; font-weight: 460; font-variation-settings: "opsz" 36; letter-spacing: -0.012em; color: var(--ink); }
 :is(.sb-head, .style-head, .openings-head, .opening-tag, .replay-title, .score-title, .score-head, .keys-head, .msg .who, .sentence .tag, .wipe-tag) { text-transform: none; letter-spacing: 0.005em; }
 :is(.label-mono, .time, .time-link, .scene-time, .badge, .chip.mention, .director-strip .gate, .tl-tip, .shortcuts kbd, .score-id, .order-n) { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
@@ -625,7 +626,7 @@ h2 { font-size: 13.5px; font-weight: 600; text-transform: none; letter-spacing: 
 /* The bar: a thin pane along the top, the name in Kriya's display face */
 .bar { position: sticky; top: 0; z-index: 20; background: transparent; border-bottom: 0; padding: 10px 16px; gap: 14px; }
 .bar::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--glass); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); box-shadow: inset 0 -0.5px 0 var(--edge); pointer-events: none; }
-.bar .brand { font-family: var(--font-display); font-weight: 640; font-size: 19px; letter-spacing: -0.015em; font-variation-settings: "opsz" 36, "SOFT" 100; }
+.bar .brand { font-family: var(--font-display); font-weight: 500; font-size: 20px; letter-spacing: -0.012em; font-variation-settings: "opsz" 24; }
 .bar .title { font-weight: 600; letter-spacing: -0.01em; }
 .bar .project-name { padding-left: 14px; box-shadow: inset 1px 0 0 var(--edge); }
 /* Modes and tabs: a well, the chosen one a raised chip on it */
@@ -737,7 +738,7 @@ dialog.sheet.in { opacity: 1; transform: none; }
 dialog.sheet::backdrop { background: rgb(10 18 19 / 0.44); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
 @media (prefers-color-scheme: dark) { dialog.sheet { background: rgb(17 30 31 / 0.97); } }
 .sheet-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 22px 24px 14px; }
-.sheet-title { margin: 0; color: var(--ink); font-family: var(--font-display); font-size: 27px; font-weight: 540; line-height: 1.15; letter-spacing: -0.02em; font-variation-settings: "opsz" 48, "SOFT" 60; }
+.sheet-title { margin: 0; color: var(--ink); font-family: var(--font-display); font-size: 28px; font-weight: 420; line-height: 1.15; letter-spacing: -0.018em; font-variation-settings: "opsz" 48; }
 .sheet-lead { margin: 6px 0 0; max-width: 72ch; color: var(--ink-2); }
 .sheet-close { flex: none; border-radius: 999px; }
 .sheet-row { padding: 0 24px 14px; }

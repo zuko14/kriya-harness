@@ -23,7 +23,7 @@ window.__ModuleLoader__.load({
 .kh-me-pair p { margin: 6px 0 0; overflow-wrap: anywhere; }
 .kh-me-note > p { overflow-wrap: anywhere; }
 .kh-me-foot { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; justify-content: space-between; }
-.kh-me-draft { min-height: 200px; font-family: var(--dsw-font-family-code, ui-monospace, monospace); font-size: 12.5px; }
+.kh-me-draft { min-height: 200px; font-family: var(--ds-font-family-code, ui-monospace, monospace); font-size: 13px; }
 .kh-page .kh-me-project { width: auto; max-width: 100%; text-overflow: ellipsis; }
 `
     function installStyles() {

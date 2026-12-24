@@ -16,30 +16,30 @@ window.__ModuleLoader__.load({
     const POLL_MS = 2500
 
     const CSS = `
-.kh-mp { height: 100%; overflow: auto; box-sizing: border-box; padding: clamp(20px, 4vw, 40px) clamp(16px, 4vw, 48px) 56px; color: var(--dsw-alias-label-primary); font-size: 14px; }
-.kh-mp-in { max-width: 920px; margin: 0 auto; }
+.kh-mp { height: 100%; overflow: auto; box-sizing: border-box; padding: 32px 32px 56px; color: var(--dsw-alias-label-primary); font-size: 14px; }
+.kh-mp-in { max-width: 920px; }
 .kh-mp * { box-sizing: border-box; }
-.kh-mp-title { margin: 0 0 8px; font-family: var(--dsw-font-family-brand); font-size: 30px; line-height: 36px; font-weight: 420; font-variation-settings: "opsz" 72, "SOFT" 80; letter-spacing: -0.016em; text-wrap: balance; }
+.kh-mp-title { margin: 0 0 8px; text-wrap: balance; }
 .kh-mp-sub { margin: 0; max-width: 62ch; color: var(--dsw-alias-label-secondary); line-height: 1.55; text-wrap: pretty; }
-.kh-mp-h2 { margin: 32px 0 12px; font-size: 13px; line-height: 20px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
+.kh-mp-h2 { margin: 32px 0 12px; }
 .kh-mp-card { margin-bottom: 12px; padding: 16px 18px; border-radius: 18px; background: var(--kh-chip, var(--dsw-alias-bg-layer-1)); box-shadow: var(--kh-rim, inset 0 0 0 1px var(--dsw-alias-border-l3)); }
 .kh-mp-row { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; }
-.kh-mp-name { font-weight: 600; font-size: 15px; min-width: 0; overflow-wrap: anywhere; }
-.kh-mp-what { color: var(--dsw-alias-label-secondary); font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12px; overflow-wrap: anywhere; margin-top: 4px; }
-.kh-mp-state { font-variant-numeric: tabular-nums; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 10px; border-radius: 999px; font-size: 12.5px; box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3); color: var(--dsw-alias-label-secondary); }
+.kh-mp-name { font-weight: 560; font-size: 15px; min-width: 0; overflow-wrap: anywhere; }
+.kh-mp-what { color: var(--dsw-alias-label-secondary); font-family: var(--ds-font-family-code, ui-monospace, monospace); font-size: 12px; overflow-wrap: anywhere; margin-top: 4px; }
+.kh-mp-state { font-variant-numeric: tabular-nums; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 10px; border-radius: 999px; font-size: 13px; box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3); color: var(--dsw-alias-label-secondary); }
 .kh-mp-state[data-state="connected"] { color: var(--dsw-alias-link); box-shadow: inset 0 0 0 1px var(--dsw-alias-link); }
 .kh-mp-state[data-state="failed"] { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); box-shadow: inset 0 0 0 1px var(--dsw-alias-state-error-primary); }
 .kh-mp-state[data-state="connecting"], .kh-mp-state[data-state="waiting"], .kh-mp-state[data-state="needs-key"] { color: var(--dsw-alias-state-warn-label, var(--dsw-alias-label-primary)); box-shadow: inset 0 0 0 1px var(--dsw-alias-state-warn-primary); }
-.kh-mp-err { margin: 8px 0 0; color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); font-size: 12.5px; overflow-wrap: anywhere; }
+.kh-mp-err { margin: 8px 0 0; color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); font-size: 13px; overflow-wrap: anywhere; }
 .kh-mp-tools { margin-top: 10px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .kh-mp-ctl { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
 .kh-mp button, .kh-mp select, .kh-mp input, .kh-mp textarea { min-height: 44px; min-width: 44px; border-radius: 12px; font: inherit; color: var(--dsw-alias-label-primary); }
 .kh-mp button { padding: 0 14px; border: 0; background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-layer-1)); box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3); cursor: pointer; }
-.kh-mp button.primary { background: var(--dsw-alias-link); color: var(--dsw-alias-label-primary-foreground, #fff); box-shadow: none; font-weight: 600; }
+.kh-mp button.primary { background: var(--dsw-alias-link); color: var(--dsw-alias-label-primary-foreground, #fff); box-shadow: none; font-weight: 560; }
 .kh-mp button.danger { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 .kh-mp button:disabled { opacity: .55; cursor: default; }
 .kh-mp select, .kh-mp input, .kh-mp textarea { padding: 0 12px; border: 0; background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-layer-1)); box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3); }
-.kh-mp textarea { padding: 10px 12px; min-height: 88px; width: 100%; font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12.5px; }
+.kh-mp textarea { padding: 10px 12px; min-height: 88px; width: 100%; font-family: var(--ds-font-family-code, ui-monospace, monospace); font-size: 13px; }
 .kh-mp input { width: 100%; }
 .kh-mp :is(button, select, input, textarea):focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
 .kh-mp-form { display: grid; gap: 10px; max-width: 640px; }
@@ -52,10 +52,10 @@ window.__ModuleLoader__.load({
 .kh-mp-more[open] > summary { color: var(--dsw-alias-label-primary); }
 .kh-mp-keys { display: grid; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--dsw-alias-border-l2); }
 .kh-mp-key { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.kh-mp-key > code { font-family: var(--dsw-font-code, ui-monospace, monospace); font-size: 12.5px; min-width: 7em; }
+.kh-mp-key > code { font-family: var(--ds-font-family-code, ui-monospace, monospace); font-size: 13px; min-width: 7em; }
 .kh-mp-key input { flex: 1 1 14em; width: auto; }
 .kh-mp-key .kh-mp-set { color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }
-@media (max-width: 767px) { .kh-mp { padding: 20px 16px; } .kh-mp-title { font-size: 26px; line-height: 32px; } .kh-mp-ctl > * { flex: 1 1 auto; } }
+@media (max-width: 767px) { .kh-mp { padding: 20px 16px; } .kh-mp-ctl > * { flex: 1 1 auto; } }
 `
 
     function installStyles() {

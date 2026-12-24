@@ -12,7 +12,7 @@ export const DIST = join(HERE, "dist")
 // Copied as files, never bundled code: the Host serves them from the Studio's own origin
 export const FONTS = {
   "geist.woff2": "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2",
-  "fraunces.woff2": "@fontsource-variable/fraunces/files/fraunces-latin-full-normal.woff2",
+  "newsreader.woff2": "@fontsource-variable/newsreader/files/newsreader-latin-opsz-normal.woff2",
   "jetbrains-mono.woff2": "@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2",
 }
 
