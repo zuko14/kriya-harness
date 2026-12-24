@@ -96,8 +96,8 @@ test("H4-41: a plan runs through the real app: two side by side, a report, then 
     assert.equal(row.name, "Shop")
     assert.deepEqual(row.phases, [4, 4])
     assert.equal(row.reported, settled.use.reported)
-    // Nothing left behind
-    assert.ok(!existsSync(copiesDir(id, home)))
+    // Nothing left behind. The campaign reads "finished" a moment before its copies are deleted
+    await run.until(async () => !existsSync(copiesDir(id, home)), "the copies weren't removed", 30)
     assert.equal(g(root, "worktree", "list").split("\n").length, 1)
     const sessions = () => readdirSync(join(home, "sessions")).filter((n) => n.includes(`-phases-${id}-`)).length
     assert.equal(sessions(), 4)
