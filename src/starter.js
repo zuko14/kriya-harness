@@ -189,7 +189,7 @@ function wrong(b, now) {
   if (b.kind === "page") {
     if (now.blank) return "shows nothing"
     const fresh = [...now.errors.filter((e) => !b.errors.includes(e)).map((e) => `console error: ${e}`), ...now.failed.filter((f) => !b.failed.includes(f)).map((f) => `missing file: ${f}`)]
-    const calls = now.refused.length ? ` (Kriya blocked its call to ${now.refused.join(", ")}: a starter check stays on this computer)` : ""
+    const calls = now.refused.length ? ` (Kriya blocked its call to ${[...now.refused].sort().join(", ")}: a starter check stays on this computer)` : ""
     return fresh.length ? `${fresh.slice(0, 6).join("; ")}${calls}` : undefined
   }
   if (b.kind === "command") {
@@ -332,7 +332,7 @@ function kept(spec, a, b, asked) {
   if (spec.kind === "scenario") return a.ok && b.ok ? { behaviour: spec } : { why: `it ${wrong(spec, a) ?? wrong(spec, b)}` }
   if (spec.kind === "page") {
     if (a.blank) return { why: "it shows nothing" }
-    if (!asked && a.refused.length) return { why: `it calls ${a.refused.join(" and ")}, which isn't on this computer` }
+    if (!asked && a.refused.length) return { why: `it calls ${[...a.refused].sort().join(" and ")}, which isn't on this computer` }
     if (!asked && (a.errors.length || a.failed.length)) return { why: `it already has ${a.failed.length ? `a missing file (${a.failed[0]})` : `a console error (${firstLine(a.errors[0])})`}; fix it first, or add it as it is` }
     return { behaviour: { ...spec, errors: [...new Set([...a.errors, ...b.errors])], failed: [...new Set([...a.failed, ...b.failed])] } }
   }
