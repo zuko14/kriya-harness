@@ -40,9 +40,19 @@ test("H4-41c: a chain runs in order, each phase in a copy of its own on the tip 
 })
 
 test("H4-41d: phases that share nothing run at the same time, never more than the cap; a local model runs one", async () => {
-  const slow = (name) => async ({ cwd }) => (await sleep(400), put(cwd, { [name]: "1\n" }))
   const most = (seen) => Math.max(...seen.map((a) => seen.filter((b) => b.from < a.to && b.to > a.from && b.from <= a.from).length))
   for (const [tier, cap] of [[undefined, 3], ["local", 1]]) {
+    // Each session stays until as many run as may, then a while longer: preparing a copy takes longer on some computers than a session
+    let live = 0
+    let reached
+    const full = new Promise((done) => (reached = done))
+    const slow = (name) => async ({ cwd }) => {
+      if (++live >= cap) reached()
+      await Promise.race([full, new Promise((done) => setTimeout(done, 30_000).unref())])
+      await sleep(400)
+      live--
+      return put(cwd, { [name]: "1\n" })
+    }
     const home = freshHome()
     const root = repo({ "a/x": "", "b/x": "", "c/x": "", "d/x": "" })
     const r = runner(home, { p1: slow("a/n.txt"), p2: slow("b/n.txt"), p3: slow("c/n.txt"), p4: slow("d/n.txt") }, { options: { env: { ...ON, KRIYA_START_TIER: tier } } })

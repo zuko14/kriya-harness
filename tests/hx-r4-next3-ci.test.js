@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { test } from "node:test"
 
 import { readCi } from "../src/ci.js"
@@ -75,7 +75,7 @@ test("F4-06c: what calls itself, straight or round a corner, and what is nested 
 
 test("F4-06d: a path out of the repository, by dots or through a link, is never read", () => {
   const outside = project({ "action.yml": "runs:\n  using: composite\n  steps:\n    - run: npm run stolen\n      shell: bash\n", "w.yml": callee("  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run stolen\n") })
-  const up = outside.split("/").at(-1)
+  const up = basename(outside)
   const dir = project({
     [`${FLOWS}/ci.yml`]: top(`  a:\n    uses: ./../${up}/w.yml\n  b:\n    uses: ./.github/workflows/linked.yml\n  c:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./../${up}\n      - uses: ./tools/../../${up}\n      - uses: ./linked\n`),
   })

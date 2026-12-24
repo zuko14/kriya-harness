@@ -4,6 +4,7 @@ import { dirname, join } from "node:path"
 import { breaks, breaksText } from "./breaks.js"
 import { trackedRoot } from "./checkpoints.js"
 import { git } from "./git.js"
+import { projectRoot } from "./skill-switches.js"
 import { fingerprintOf, progressFiles, verdict, verdictText, VerifyError } from "./verify.js"
 
 // Harness 4.x H4-37, release notes from what was proved: `kriya notes --since <tag>`. The commits since the tag, by
@@ -105,7 +106,8 @@ export async function releaseNotes(cwd, { since }) {
     return { sha, parents: parents.split(" ").filter(Boolean), subject: plain(subject), body }
   })
   const commits = all.slice(0, MAX_COMMITS)
-  const { found, unread } = checkedRuns(root)
+  // By the folder's own spelling, as verifyStep files a run: on Windows Git's has other separators, and nothing would be found
+  const { found, unread } = checkedRuns(projectRoot(cwd))
   const label = new Map()
   const exact = async (c) => {
     if (!label.has(c.sha)) {
