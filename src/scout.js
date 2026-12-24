@@ -5,10 +5,10 @@
 // head asks kriya_scout, which a bounded read-only child answers on the cheapest level (this
 // computer's model). Both are facts to plan from, never evidence: only kriya_verify passes a step.
 
-import { execFileSync } from "node:child_process"
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import { basename, extname, join } from "node:path"
 
+import { gitSync } from "./git.js"
 import { contextPack } from "./local-lead.js"
 import { importGraph, outlineText } from "./recon.js"
 import { confirmedCheck } from "./verify.js"
@@ -86,19 +86,8 @@ export function terms(request) {
 }
 
 const listed = (root) => {
-  try {
-    return execFileSync("git", ["ls-files", "-co", "--exclude-standard"], {
-      cwd: root,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 64 * 1024 * 1024,
-      timeout: 5000
-    })
-      .split("\n")
-      .filter(Boolean)
-  } catch {
-    return []
-  }
+  const { code, stdout } = gitSync(["ls-files", "-co", "--exclude-standard"], { cwd: root, timeout: 5000 })
+  return code === 0 ? stdout.split("\n").filter(Boolean) : []
 }
 
 /** Files whose path names the request's words, best first; never secrets */

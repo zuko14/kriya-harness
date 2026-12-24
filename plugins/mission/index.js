@@ -1,3 +1,4 @@
+import { listCampaigns, waitingFor } from "../../src/campaigns.js"
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import nodePath, { join } from "node:path"
 
@@ -209,7 +210,9 @@ export function missionRoute({ board, projects, env = process.env, home }) {
         return reply({ error: "Unknown action." }, 400)
       }
       const g = env.KRIYA_GOVERNOR === "on" ? governorState(home) : null
-      return reply({ cards, attention: attention(cards), summary: summary(cards, settings.maxSessions, g), projects: list.map(({ directory, ...p }) => p), modes: workNames(env), modeLabels: Object.fromEntries(workNames(env).map((m) => [m, modeOf(m, env)?.label ?? m])), queue: board.queue.list(), next: board.queue.next(free), settings, insights: env.KRIYA_RUN_RECORD === "on" ? recordInsights(home) : [], governor: g && { rpm: g.rpm, ceiling: g.ceiling, inFlight: g.inFlight, queued: g.queued, limited: g.limited, bypassed: g.bypassed } })
+      // H4-41: how many phases of campaigns need the person; the page says it and leads there, the board's own count stays
+      const campaigns = env.KRIYA_AUTOMATIONS === "on" ? listCampaigns(home).campaigns.reduce((n, c) => n + waitingFor(c), 0) : 0
+      return reply({ cards, campaigns, attention: attention(cards), summary: summary(cards, settings.maxSessions, g), projects: list.map(({ directory, ...p }) => p), modes: workNames(env), modeLabels: Object.fromEntries(workNames(env).map((m) => [m, modeOf(m, env)?.label ?? m])), queue: board.queue.list(), next: board.queue.next(free), settings, insights: env.KRIYA_RUN_RECORD === "on" ? recordInsights(home) : [], governor: g && { rpm: g.rpm, ceiling: g.ceiling, inFlight: g.inFlight, queued: g.queued, limited: g.limited, bypassed: g.bypassed } })
     } catch (error) {
       if (error instanceof MissionError || error instanceof SyntaxError || /governor setting|can't be/.test(error.message)) return reply({ error: error.message }, 400)
       process.stderr.write(`kriya mission: ${error.message}\n`)

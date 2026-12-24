@@ -51,6 +51,14 @@ export function apply(ctx) {
     return { childId: String(activation.childId), output: text(result?.output) }
   }
 
+  // H4-28: what the person answers to a question card, or no card at all
+  if (spike === "answer")
+    ctx.on("user-questions/request", async (request) => {
+      const [q] = request.questions
+      note({ event: "question", id: q.id, question: q.question, detail: q.detail })
+      return { answers: [{ id: q.id, selected: [process.env.HX_SPIKE_ANSWER] }] }
+    })
+
   // HXS-1: a fork child started while the parent's turn is in flight
   if (spike === "fork")
     ctx.tools.register(

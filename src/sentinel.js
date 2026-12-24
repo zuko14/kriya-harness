@@ -6,10 +6,11 @@
 // they miss what's split across lines; a parser is a dependency worth adding
 // only if real runs show the misses matter.
 
+import { isTest } from "./test-files.js"
+
 const COMMENT = /^\s*(\/\/|#|\*|\/\*)/
-const TEST = /(^|\/)(tests?|__tests__|spec|specs)\/|\.(test|spec)\.[^/]+$|(^|\/)test_[^/]+\.py$|_test\.py$/
 const CODE = /\.(m?[jt]sx?|cjs|py)$/
-export const isTest = (rel) => TEST.test(rel)
+export { isTest }
 
 // Past this a line is generated or minified: the rules' patterns would take seconds on it, and nobody reads it
 const MAX_LINE = 2000
@@ -277,7 +278,7 @@ function coveredFile(value) {
   const words = text.split(" ").map(bare)
   if (words.length === 1) return words[0]
   const files = [...[...text.matchAll(/`([^`]+)`/g)].map((m) => bare(m[1])), ...words].filter(named)
-  return files.find((word) => /[/\\]|\.(?:test|spec)\./.test(word)) ?? files[0] ?? ""
+  return files.find((word) => /[/\\]/.test(word) || isTest(word)) ?? files[0] ?? ""
 }
 
 /**

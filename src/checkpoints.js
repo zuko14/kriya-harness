@@ -1,11 +1,12 @@
-import { execFile } from "node:child_process"
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join, parse, relative, resolve, sep } from "node:path"
 
-import { gitEnv, kriyaHome } from "./paths.js"
+import { git as runGit } from "./git.js"
+import { kriyaHome } from "./paths.js"
 import { safeRealpath } from "./skill-switches.js"
+import { projectKey } from "./runrecord.js"
 
 // Step checkpoints and undo (H14b, K3; KRIYA_LOOP.md in the Kriya
 // repository). Before the agent changes files, the working tree (tracked
@@ -58,20 +59,14 @@ function inTurn(root, work) {
 // The first snapshot of a big folder reads every file; later ones only what changed
 const SHADOW_TIMEOUT_MS = 60_000
 
-function git(cwd, args, { env, input, timeout, raw = false } = {}) {
+async function git(cwd, args, { env, input, timeout, raw = false } = {}) {
   // raw: git as the folder itself sees it, never through Kriya's store
   const store = raw ? undefined : shadows.get(cwd)
   const full = store ? ["--git-dir", store, ...args] : args
-  return new Promise((done, fail) => {
-    const child = execFile("git", full, { cwd, env: gitEnv({ LC_ALL: "C", ...env }), encoding: "buffer", maxBuffer: 256 * MB, ...(timeout && { timeout }) }, (error, stdout, stderr) => {
-      const said = stderr.toString().trim()
-      if (error) fail(Object.assign(new CheckpointError(said.split("\n")[0] || error.message), { said }))
-      else done(stdout)
-    })
-    // A git that ends early closes the pipe; its exit code says why
-    child.stdin?.on("error", () => {})
-    if (input !== undefined) child.stdin?.end(input)
-  })
+  const r = await runGit(full, { cwd, env: { LC_ALL: "C", ...env }, input, encoding: "buffer", maxBuffer: 256 * MB, ...(timeout && { timeout }) })
+  if (r.code === 0) return r.stdout
+  const said = r.stderr.trim()
+  throw Object.assign(new CheckpointError(said.split("\n")[0] || r.error?.message), { said })
 }
 const text = async (cwd, args, options) => (await git(cwd, args, options)).toString().trim()
 
@@ -91,7 +86,7 @@ export function tooBroad(folder, home = homedir()) {
 }
 
 /** The private store's git dir for a folder that isn't a repository */
-export const shadowDir = (folder) => join(kriyaHome(), "shadow", `${createHash("sha256").update(folder).digest("hex").slice(0, 16)}.git`)
+export const shadowDir = (folder) => join(kriyaHome(), "shadow", `${projectKey(folder)}.git`)
 
 /**
  * Where checkpoints for `cwd` live: its repository's top folder, or, for a
@@ -139,7 +134,7 @@ async function openStore(folder, store) {
 
 // Kriya's own index per repository, kept between snapshots so `add -A` only
 // rereads what changed; outside the repository, so .git gains nothing else
-const indexFile = (root) => join(kriyaHome(), "checkpoint-index", `${createHash("sha256").update(root).digest("hex").slice(0, 16)}.index`)
+const indexFile = (root) => join(kriyaHome(), "checkpoint-index", `${projectKey(root)}.index`)
 
 // Longer than staging takes: a lock this old was left by a git that was killed
 const STALE_LOCK_MS = 10 * 60_000

@@ -141,7 +141,7 @@ yourself; nothing ever asks you for a password.
   host, at most 20 requests. A failed production check offers a rollback,
   which you approve.
 - Kriya **never runs**: migrations against a hosted database, production
-  environment or secret changes, DNS or domain changes, merges or force
+  environment or secret changes (`gh secret set` and `delete` among them), DNS or domain changes, merges or force
   pushes, deleting deployments. With `--deploy` on, the agent's shell refuses
   them and the command is written down for you (the receipt's "For you to
   run").
@@ -212,6 +212,15 @@ approval, a permission mode or a verdict. With them on:
 - **Automations** (`--automations`) run on a schedule as `kriya run` in Read
   only or Ask (Auto and Full access are refused), each in a worktree that is
   removed afterwards; what they change waits in a review queue for you.
+- **Campaigns** (part of `--automations`) run the phases you started in Read only
+  or Auto, never Full access, each in its own worktree. Only code decides whether a
+  phase passed. Starting one, accepting changed tests or files outside a phase's
+  list, reviews, skips and your own steps are yours alone: no agent tool reaches
+  them, and `kriya campaign` is refused inside a session. A phase cut short by a
+  crash never starts again by itself, because what it did outside its copy can't
+  be known. The work ends on a new branch; nothing is merged, pushed or deployed.
+  Keeping the computer awake uses the system's own helper, which ends with Kriya;
+  no power setting is changed.
 - **Local memory** (`--local-memory`, Standalone) is kept in
   `~/.kriya/memory/` (mode 600, outside your projects, refused to the agent's
   file tools). A save is always unconfirmed until you confirm it; sensitive
@@ -288,6 +297,13 @@ arbitrary-code or file-upload tools. Turn all of it off with `--no-my-mcp`.
 A web search key you add (Brave Search or Tavily) stays in
 `~/.kriya/web-search.json`, readable only by you, and is sent only to that
 provider.
+
+The run record also keeps `~/.kriya/activity`, for the Activity & cost page: when
+each model request ran, its session's id, task number, model, token counts, what
+the provider said it cost, and your project's folder name. Never what you asked,
+what was answered, a title or a path. It is readable only by you, is kept when a
+session is deleted, and nothing sends it anywhere; delete the folder to forget it.
+A session's file tools can't open it, and `kriya stats` refuses to run inside one.
 
 ## What leaves this machine
 

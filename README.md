@@ -299,7 +299,34 @@ before a smaller model's window is full; a tier without them keeps DeepSeek
 Harness's defaults. When the provider says a conversation is too long,
 Kriya answers `context_length_exceeded`, which DeepSeek Harness compacts and
 retries. `kriya usage [--json]` prints this month's spend and limit
-(KriyaBench's `--meter` reads it).
+(KriyaBench's `--meter` reads it). `kriya usage --session [<id>]` and the
+**Context** tab say where one session's tokens went, signed in or not: the total is
+the provider's, the split by part and by tool is "about" (by characters), and what
+can't be split is "not explained". It needs the run record and the context engine.
+
+**Activity & cost** (in the sidebar, beside Run board and Automations) and
+`kriya stats` add up every session: tokens and money by project, session, task,
+model, role and mode, how tasks ended by their own checks, and when you work, from
+today to all time. Money your provider reported, Kriya's estimates and requests
+without a price are never one amount, and records that can't be read are said, not
+shown as $0. It is part of the run record (`run-record`), works the same signed in
+or not, and is counted from the day you have it: older run records add tokens only.
+The picture and the table (`kriya stats --csv`) leave out project names and money
+until you tick them.
+
+**Campaigns** (in the sidebar, below Run board) and `kriya campaign` run a whole plan,
+in several projects at once. Paste the phases, name a document in the project, or give
+a goal and let a session write the plan. Kriya reads what each phase may change and
+what the project shares (imports, packages, database, ports, CI), draws which phases
+must wait and which can run side by side, and says why; you can only make it stricter.
+Nothing runs before you start it. Then each phase runs in a fresh session in its own
+copy, its check runs on exactly what would be joined, and the next one gets a short
+handoff made from checked facts, not from the conversation. What fails, reaches a
+limit, changes other files or changes tests waits for you, and so does what depends on
+it; the rest goes on. The result is a new branch, `kriya/campaign-<id>`: yours isn't
+touched, nothing is merged or pushed. While work runs the computer is kept awake
+(never with a closed lid, nor below the battery level you set). It is part of
+`automations`; `kriya campaign help` lists the commands.
 
 Signed in, models are Kriya's tiers: `balanced`, `budget`, `escalation`. A session
 starts on `balanced`, or on the best tier your plan allows. Your plan decides
@@ -412,7 +439,9 @@ arms need the owner's go-ahead and budget.
   touch, are checked by code when the agent finishes, as is a new function that
   repeats a helper the project has. A finding sends the agent back once; it never
   fails the work. `kriya verify named` or the **Progress** tab shows the list, and
-  you can strike a line.
+  you can strike a line. `kriya verify named --stats` counts, on this computer, what
+  became of the findings: repaired, struck or left. Left doesn't mean the finding
+  was wrong.
 - **Undo for local data** (`--loop-v2`): before a command that would reset, drop or
   delete a local database (the one you confirmed with `kriya stack use --db`, or a
   SQLite file git ignores), Kriya saves it, or says "no snapshot" and why before the
@@ -427,7 +456,20 @@ arms need the owner's go-ahead and budget.
   the session decided, rejected and why is offered to you. Nothing is kept until you
   choose **Keep**. A later session that works on the same files is told; when the code
   an entry is about is gone, the entry is marked stale. `kriya journal write` puts it in
-  `.kriya/journal.md`; Kriya never commits that file or reads it back.
+  `.kriya/journal.md`; Kriya never commits that file. Keep an entry in your own words
+  with **Reword**, or `kriya journal keep <id> --what "…" --why "…"`. `kriya journal open`
+  shows the committed page, a teammate's say, as text: no agent is told any of it
+  unless you keep an entry.
+- **Where you left off** (`kriya left`): when the last session stopped with steps open
+  or a check failing, a new one asks you once whether to go on from there. Only your
+  yes gives it a short card: goal, steps, the failing test, decisions, files.
+  `kriya left --write` puts it in `.kriya/left.md` for a teammate, without any
+  command's output.
+- **Memory that fits the work** (`kriya memory`, the **Memory** page): a session's first
+  message decides which confirmed notes come first; the rest keep half of the room.
+  A note about files, names and packages that are all gone isn't sent, notes that
+  contradict each other are shown side by side, and you decide. `kriya memory always <n>`
+  sends one first to every session.
 - **Ready worktrees** (`.kriya/worktree.json`, `kriya worktree`): Swarm, Best-of-N,
   automations and worktree agents work in copies of your project. With a recipe, each
   copy gets its own ports, database name and setup, so several can run at once:
@@ -507,29 +549,39 @@ For your own MCP servers, such as fal or Higgsfield. All optional, and separate 
   check before, and a look after it that only reads. `kriya steps check` or **Look
   again** in the **Progress** tab looks; the work reads "waiting for you: X of Y"
   until then. Where nothing can be looked at, a step you close reads "you said it's
-  done", never "verified". Kriya never runs one of these commands.
+  done", never "verified". Kriya never runs one of these commands. `gh secret set` and
+  `delete` are among them: the look lists secret names only, and a value written into
+  the command isn't kept in the step.
 - **Same as CI** (`kriya ci`, and before a push with `--repo-tools`): the project's
   GitHub workflows are read and compared with this computer: runtime versions,
   operating systems, commands CI runs that you haven't run on these files, and the
   names (never the values) of its variables. It offers to run what's missing, and
-  lists what it can't read as "not compared". It warns that CI also runs another
+  lists what it can't read as "not compared". The project's own reusable workflows
+  and composite actions (`./…`) are followed, four deep; nothing is downloaded. It
+  warns that CI also runs another
   system; it can't tell you what would fail there.
 - **Where to look first** (`kriya look`, the **Changes** tab with `--steer`, and pull
   request texts): your changed files in order, by facts only: lines no test ran (from
   your own coverage output; without one it says "coverage unknown"), how many files
   depend on them, and sign-in, money, migrations and deletions. No part is ever
-  called safe.
+  called safe. A rename that changed nothing else in a JavaScript, TypeScript or Python
+  file is named, with the files that have more than the rename. A changed comment or
+  layout counts as more. In pull request texts this line needs `--steer`.
+- **Release notes** (`kriya notes --since v1.2.0`, `--write` for a file): the commits
+  since a tag, by type, each with what Kriya's checks said about exactly those files,
+  or "not checked by Kriya", and the breaking changes. It commits and publishes nothing.
 - **What left this computer** (`kriya sent`, and the **Progress** tab): which project
   files went to which model or connector, by name, hash and time, never their
   content. The record stays in `~/.kriya/egress` and is deleted with the session. It
   covers model requests and connector calls, not what a command with network access,
   a push, web search, the web browser or an outside builder sends by itself.
 - **Never send** (`kriya sent never add <path>`, only you can run it): tools refuse
-  that file or folder, and its text, also from git history, is taken out of every
-  result and request, helpers' too. On macOS, and on Linux with bubblewrap, programs
-  the agent starts can't open it either. Elsewhere, and with full access, a program
-  that rewrites the text (base64, a zip) before printing it could still get it
-  through. File names may still appear.
+  that file or folder, and its text, also from git history and also as base64 or hex,
+  is taken out of every result and request, helpers' too. On macOS, and on Linux with
+  bubblewrap, programs the agent starts can't open it either. Elsewhere, and with full
+  access, a program that compresses, encrypts or otherwise rewrites the text before
+  printing it could still get it through. It catches accidents; the sandbox is the
+  wall. File names may still appear.
 
 ### Show me it works, still working, what changed, new packages (4.0)
 
@@ -544,8 +596,10 @@ For your own MCP servers, such as fal or Higgsfield. All optional, and separate 
   In a session the agent proposes the steps and you agree to them first. Whether it works
   is what the browser saw, never what the agent says. Add `--app "node server.js"` for an
   app that takes its port from `PORT`. `kriya verify scenario keep`, which only you can
-  run, makes it part of the starter check. It opens only this project's pages, types no
-  passwords, and runs the earlier version with the packages and local database you have now.
+  run, makes it part of the starter check. It opens only this project's pages and types no
+  passwords. In a session, with a confirmed `.kriya/worktree.json`, both versions of an app run
+  in copies the recipe set up, each with its own packages and data; otherwise the earlier
+  version uses the packages and local database you have now, and the answer says so.
 - **Still working?** (`kriya release recheck`, the **Progress** tab, with `--deploy`): the
   checks a production deploy passed are asked again an hour, a day and a week later, while
   Kriya is open on this computer. A check that ran late says how late; one nobody ran says

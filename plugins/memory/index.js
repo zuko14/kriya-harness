@@ -1,5 +1,5 @@
 import { projectsOf } from "../mission/index.js"
-import { confirmAll, confirmMemory, editMemory, forgetMemory, listMemory, memorySection, MemoryError, promptNotes } from "../../src/memory-local.js"
+import { alwaysMemory, confirmAll, confirmMemory, editMemory, forgetMemory, listMemory, memorySection, memoryState, MemoryError, promptNotes } from "../../src/memory-local.js"
 import { mergedOn } from "../../src/modes.js"
 import { labelRecall, RECALL_GUIDANCE, RECALL_TOOLS } from "../../src/recall.js"
 import { confirmRule, dismissRule, listRules, proposeFromProgress, reviewRules, RulesError } from "../../src/rules.js"
@@ -53,6 +53,7 @@ export function memoryRoute({ projects = () => [], eligible = new Map(), env = p
         // Only the notes the person was looking at: one saved since then waits for its own review
         if (a === "confirm-all") return reply({ confirmed: confirmAll(dir, undefined, Array.isArray(body.ids) ? body.ids.map(String) : []).length })
         if (a === "edit") return reply({ edited: editMemory(dir, body.n, body.text).id })
+        if (a === "always") return reply({ always: alwaysMemory(dir, body.n, body.always === true).id })
         if (a === "forget") return reply({ forgot: forgetMemory(dir, body.n).id })
         // By its words when the page sends them: a number moves when another proposal is settled meanwhile
         const ruleAt = () => {
@@ -69,13 +70,19 @@ export function memoryRoute({ projects = () => [], eligible = new Map(), env = p
       const list = projects()
       const id = url.searchParams.get("project") ?? list[0]?.id
       const dir = list.find((p) => p.id === id)?.directory
+      const notes = dir ? listMemory(dir) : []
+      const sent = dir ? promptNotes(dir) : []
+      const state = dir ? memoryState(dir) : { stale: [], conflicts: [] }
       return reply({
         switches: { localMemory: on(env, "KRIYA_LOCAL_MEMORY"), standalone: on(env, "KRIYA_STANDALONE"), recall: on(env, "KRIYA_RECALL"), rules2: on(env, "KRIYA_RULES2"), skillDrafts: mergedOn("KRIYA_SKILL_DRAFTS", env) },
         projects: list.map(({ directory, ...p }) => p),
         project: dir ? id : null,
-        notes: dir ? listMemory(dir).map(({ session, ...n }) => n) : [],
-        // What a new session here reads, word for word (Standalone; signed in, Kriya's memory is used instead)
-        prompt: dir ? { ids: promptNotes(dir).map((n) => n.id), text: memorySection(dir) } : { ids: [], text: "" },
+        notes: notes.map(({ session, about, ...n }) => n),
+        // What a new session here reads before its first message ranks them (Standalone; signed in, Kriya's memory is used instead)
+        prompt: { ids: sent.map((n) => n.id), text: dir ? memorySection(dir) : "", sent: sent.length, of: notes.filter((n) => n.confirmed).length },
+        // H4-27: about things that are gone, and pairs that can't both hold; only the person settles either
+        stale: state.stale.map(({ id, gone }) => ({ id, gone })),
+        conflicts: state.conflicts,
         rules: dir ? { ...listRules(dir), review: reviewRules(dir) } : { proposed: [], confirmed: [], review: [] },
         drafts: listDrafts(),
         offers: pendingOffers(),
@@ -114,6 +121,17 @@ export function apply(ctx, env = process.env) {
   // The Memory section: confirmed notes only, read once per session so the prefix stays cached
   if (localMemory && standalone) {
     const fixed = new Map()
+    // The first message of the person's in each session ranks its notes, once (H4-27)
+    const asked = new Map()
+    const wordsOf = (message) => (message?.source?.kind === "user" ? (Array.isArray(message.content) ? message.content : []).filter((p) => p?.type === "text").map((p) => p.text).join("\n").trim() : "")
+    ctx.on("agent/inbox/inserted", ({ agent, message }) => {
+      const id = agent?.session?.id
+      const text = wordsOf(message)
+      if (!id || !text || asked.has(id)) return
+      asked.set(id, firstOf(agent.session) || text)
+      if (asked.size > 500) asked.delete(asked.keys().next().value)
+    })
+    const firstOf = (session) => (session?.snapshotEvents?.() ?? []).filter((e) => e?.type === "user/message").map((e) => wordsOf(e.data)).find(Boolean)
     ctx.systemPrompt.section({
       name: "kriya:memory",
       order: 10239,
@@ -122,12 +140,15 @@ export function apply(ctx, env = process.env) {
         const id = scope?.session?.id
         const cwd = scope?.session?.header?.cwd
         if (!id || !cwd) return ""
-        const section = fixed.get(id) ?? memorySection(cwd)
+        const had = fixed.get(id)
+        // Put together before anyone said anything, it is ranked by the first message; from then on it stays
+        const message = had?.ranked ? undefined : (asked.get(id) ?? firstOf(scope.session))
+        const section = had && !message ? had : { text: memorySection(cwd, undefined, { message }), ranked: Boolean(message) }
         // Least recently used first out past 500 sessions: a live session keeps its section (and its cached prefix)
         fixed.delete(id)
         fixed.set(id, section)
         if (fixed.size > 500) fixed.delete(fixed.keys().next().value)
-        return section
+        return section.text
       },
     })
   }

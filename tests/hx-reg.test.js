@@ -61,11 +61,15 @@ const VISION_AFTER = [
   "          '').split(',').includes(m.id) ? { ...m, input: ['text', 'image'] } :",
   "          m)) ((() => { try { return JSON.parse(process.env.KRIYA_MODEL_NAMES ||",
 ].join("\n")
+// 4. DSH's workspace-changes is off (owner, 2026-12-23, HXR-180): it started the programs a project's .git/config names.
+// Signed in too, until DSH ships a fix.
+const CHANGED_FILES = "- id: workspace-changes\n  name: '@deepseek-ai/dsh-workspace-changes'"
 const ALLOWED = [
   // Wave 5: only in Kriya's own profile (preset-kriya-standard's guard); still `standard` with the switch off
   ["    default: standard", "    default: !!js >-\n      process.env.KRIYA_PRESETS === 'on' && ctx.get('profileContext')?.name ===\n      'kriya' ? 'kriya-standard' : 'standard'"],
   ["", COMPACT_BLOCK],
   [VISION_BEFORE, VISION_AFTER],
+  [CHANGED_FILES, `${CHANGED_FILES}\n  disabled: true`],
 ]
 // The dump folds a long `disabled` expression over lines (`!!js >-`); read it as the one line it is
 const unfold = (row) => row.replace(/disabled: !!js >-\n((?:[ ]{4,}.*(?:\n|$))+)/, (_, body) => `disabled: !!js ${body.split("\n").map((l) => l.trim()).filter(Boolean).join(" ")}\n`)

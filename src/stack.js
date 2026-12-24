@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs"
 import { connect } from "node:net"
 import { homedir, tmpdir } from "node:os"
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path"
 
 import { localUrl } from "./browser.js"
-import { kriyaHome } from "./paths.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 import { projectRoot, safeRealpath } from "./skill-switches.js"
 
 // Harness 2.0 W4, the local stack (Kriya-Tavi docs/kriya-harness/upgrade_2.0/
@@ -67,9 +67,7 @@ function read() {
 function write(projects) {
   const file = stackFile()
   mkdirSync(dirname(file), { recursive: true })
-  const temp = `${file}.${process.pid}.tmp`
-  writeFileSync(temp, `${JSON.stringify({ version: 1, projects }, null, 2)}\n`, { mode: 0o600 })
-  renameSync(temp, file)
+  writeAtomic(file, `${JSON.stringify({ version: 1, projects }, null, 2)}\n`)
 }
 
 const SERVICE = /^(?:https?|rediss?|amqps?|mongodb|mysql|mariadb|nats|mqtt|grpc|tcp|clickhouse):$/
@@ -239,6 +237,8 @@ export function hostedTargets(root) {
 
 const ENV_FILES = [".env", ".env.local", ".env.development", ".env.development.local"]
 const DB_VARS = /^\s*(?:export\s+)?(DATABASE_URL|DIRECT_URL|POSTGRES_URL|POSTGRES_PRISMA_URL|SUPABASE_DB_URL|PG_URL|DB_URL)\s*=\s*["']?([^"'\s#]+)/
+/** The name of a variable in this environment that points at a database off this computer, or undefined */
+export const hostedVariable = (env) => Object.entries(env).find(([name, value]) => DB_VARS.test(`${name}=x`) && /^postgres(ql)?:\/\//.test(value) && !isLocalDatabase(value))?.[0]
 
 /** The postgres addresses in the project's own env files: { variable, file, url }. The url is a secret: never shown or logged */
 export function databasesInEnv(root) {

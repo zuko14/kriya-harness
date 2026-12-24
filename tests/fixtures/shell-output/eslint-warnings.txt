@@ -1,0 +1,100 @@
+
+/p/src/f0.ts
+  1:23  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  1:31  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  2:9   warning  'unused' is assigned a value but never used   @typescript-eslint/no-unused-vars
+  3:7   warning  'c' is never reassigned. Use 'const' instead  prefer-const
+  3:10  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  4:3   warning  Unexpected console statement                  no-console
+
+/p/src/f1.ts
+  1:23  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  1:31  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  2:9   warning  'unused' is assigned a value but never used   @typescript-eslint/no-unused-vars
+  3:7   warning  'c' is never reassigned. Use 'const' instead  prefer-const
+  3:10  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  4:3   warning  Unexpected console statement                  no-console
+
+/p/src/f10.ts
+  1:24  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  1:32  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  2:9   warning  'unused' is assigned a value but never used   @typescript-eslint/no-unused-vars
+  3:7   warning  'c' is never reassigned. Use 'const' instead  prefer-const
+  3:10  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  4:3   warning  Unexpected console statement                  no-console
+
+/p/src/f11.ts
+  1:24  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  1:32  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  2:9   warning  'unused' is assigned a value but never used   @typescript-eslint/no-unused-vars
+  3:7   warning  'c' is never reassigned. Use 'const' instead  prefer-const
+  3:10  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  4:3   warning  Unexpected console statement                  no-console
+
+/p/src/f2.ts
+  1:23  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  1:31  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  2:9   warning  'unused' is assigned a value but never used   @typescript-eslint/no-unused-vars
+  3:7   warning  'c' is never reassigned. Use 'const' instead  prefer-const
+  3:10  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  4:3   warning  Unexpected console statement                  no-console
+
+/p/src/f3.ts
+  1:23  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  1:31  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  2:9   warning  'unused' is assigned a value but never used   @typescript-eslint/no-unused-vars
+  3:7   warning  'c' is never reassigned. Use 'const' instead  prefer-const
+  3:10  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  4:3   warning  Unexpected console statement                  no-console
+
+/p/src/f4.ts
+  1:23  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  1:31  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  2:9   warning  'unused' is assigned a value but never used   @typescript-eslint/no-unused-vars
+  3:7   warning  'c' is never reassigned. Use 'const' instead  prefer-const
+  3:10  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  4:3   warning  Unexpected console statement                  no-console
+
+/p/src/f5.ts
+  1:23  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  1:31  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  2:9   warning  'unused' is assigned a value but never used   @typescript-eslint/no-unused-vars
+  3:7   warning  'c' is never reassigned. Use 'const' instead  prefer-const
+  3:10  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  4:3   warning  Unexpected console statement                  no-console
+
+/p/src/f6.ts
+  1:23  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  1:31  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  2:9   warning  'unused' is assigned a value but never used   @typescript-eslint/no-unused-vars
+  3:7   warning  'c' is never reassigned. Use 'const' instead  prefer-const
+  3:10  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  4:3   warning  Unexpected console statement                  no-console
+
+/p/src/f7.ts
+  1:23  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  1:31  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  2:9   warning  'unused' is assigned a value but never used   @typescript-eslint/no-unused-vars
+  3:7   warning  'c' is never reassigned. Use 'const' instead  prefer-const
+  3:10  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  4:3   warning  Unexpected console statement                  no-console
+
+/p/src/f8.ts
+  1:23  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  1:31  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  2:9   warning  'unused' is assigned a value but never used   @typescript-eslint/no-unused-vars
+  3:7   warning  'c' is never reassigned. Use 'const' instead  prefer-const
+  3:10  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  4:3   warning  Unexpected console statement                  no-console
+
+/p/src/f9.ts
+  1:23  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  1:31  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  2:9   warning  'unused' is assigned a value but never used   @typescript-eslint/no-unused-vars
+  3:7   warning  'c' is never reassigned. Use 'const' instead  prefer-const
+  3:10  warning  Unexpected any. Specify a different type      @typescript-eslint/no-explicit-any
+  4:3   warning  Unexpected console statement                  no-console
+
+✖ 72 problems (0 errors, 72 warnings)
+  0 errors and 12 warnings potentially fixable with the `--fix` option.
+

@@ -20,15 +20,15 @@ export const CATEGORIES = Object.freeze([
   ["toolResults", "Tool results"]
 ])
 
-const KRIYA_TOOL = /^(kriya_|browser_|rea_|repo_|supabase_|deploy|provider_|render_|vercel_|web_search$|web_fetch$|code_outline$|code_impact$)/
+const KRIYA_TOOL = /^(kriya_|browser_|web_browse_|rea_|repo_|gh_|pr_|api_|release_|supabase_|deploy|provider_|render_|vercel_|schedule_|session_|(?:web_search|web_fetch|code_outline|code_impact|ci_logs|issue_read|show_it_works|what_changed)$)/
 // Kriya's own guidance sections (plugins/*: systemPrompt.section names)
 const KRIYA_SECTION = /^(kriya|tool:kriya|tool:browser|tool:rea)/
 const SKILL_SECTION = /^kriya:router$/
 
-/** Characters of every string in a value (text, arguments, results), keys and ids aside */
+/** Characters of every string in a value (text, arguments, results), keys, ids and pictures aside */
 export function textSize(value, depth = 0) {
   if (typeof value === "string") return value.length
-  if (!value || typeof value !== "object" || depth > 8) return 0
+  if (!value || typeof value !== "object" || depth > 8 || value.type === "image") return 0
   let n = 0
   if (Array.isArray(value)) for (const v of value) n += textSize(v, depth + 1)
   else for (const [k, v] of Object.entries(value)) if (k !== "id" && k !== "toolCallId" && k !== "source" && k !== "type") n += textSize(v, depth + 1)
@@ -46,7 +46,8 @@ export function toolCategory(name) {
 }
 
 /**
- * One request's composition, by category, in characters.
+ * One request's composition, by category, in characters. `total` is counted apart from the categories, so that a split
+ * that counts something twice shows (src/session-usage.js); `tools` and `results` are the same characters by tool.
  * @param {{ messages?: any[], system?: string, tools?: any[] }} options DSH's GenerateOptions
  * @param {Map<string, string>} sections the latest assembled section texts by name (system-prompt/assemble)
  */
@@ -56,10 +57,21 @@ export function composition(options, sections = new Map()) {
   let systemText = typeof options?.system === "string" ? options.system : ""
   // Kriya's changing text sent as DSH runtime context (src/late-text.js)
   const late = { kriya: 0, skills: 0 }
+  let total = 0
+  let images = 0
+  const sent = {}
+  const results = {}
+  const callers = new Map()
   for (const m of options?.messages ?? []) {
     const size = textSize(m?.content)
+    if (m?.role !== "system") total += size
+    for (const b of Array.isArray(m?.content) ? m.content : []) {
+      if (b?.type === "image") images++
+      if (b?.type === "tool-call") callers.set(String(b.id), String(b.name))
+    }
     if (m?.role === "system") systemText += typeof m.content === "string" ? m.content : (m.content ?? []).map((b) => b?.text ?? "").join("")
     else if (m?.source?.kind === "agent-instructions") c.memory += size
+    else if (m?.source?.kind === "skill-catalog") c.skills += size
     else if (m?.source?.kind === "runtime-context") {
       c.messages += size
       for (const s of Array.isArray(m.source.sections) ? m.source.sections : []) {
@@ -69,7 +81,11 @@ export function composition(options, sections = new Map()) {
         c.messages -= s.text.length
       }
     }
-    else if (m?.role === "tool") c.toolResults += size
+    else if (m?.role === "tool") {
+      c.toolResults += size
+      const by = callers.get(String(m.toolCallId)) ?? "other"
+      results[by] = (results[by] ?? 0) + size
+    }
     else c.messages += size
   }
   // Sections found in the sent prompt: Kriya's guidance and the router's skills; the rest is DSH's own
@@ -86,19 +102,23 @@ export function composition(options, sections = new Map()) {
   c.kriya = kriya + late.kriya
   c.skills += skills + late.skills
   c.system = systemText.length - kriya - skills
+  total += systemText.length
   for (const t of options?.tools ?? []) {
     tools.count++
     if (t?.deferLoading) {
       tools.deferred++
       continue
     }
-    c[toolCategory(t?.name)] += schemaSize(t)
+    const size = schemaSize(t)
+    c[toolCategory(t?.name)] += size
+    sent[String(t?.name)] = size
+    total += size
     if (String(t?.name).startsWith("mcp__")) {
       const server = String(t.name).split("__")[1] || "mcp"
       tools.mcpServers.set(server, (tools.mcpServers.get(server) ?? 0) + 1)
     }
   }
-  return { chars: c, toolCount: tools.count, deferredTools: tools.deferred, mcpServers: [...tools.mcpServers].map(([name, count]) => ({ name, count })) }
+  return { chars: c, total, images, tools: sent, results, toolCount: tools.count, deferredTools: tools.deferred, mcpServers: [...tools.mcpServers].map(([name, count]) => ({ name, count })) }
 }
 
 /**

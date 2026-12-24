@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import { dirname, join, win32 } from "node:path"
 
-import { kriyaHome } from "./paths.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 import { projectRoot } from "./skill-switches.js"
+import { projectKey } from "./runrecord.js"
 
 // Harness 2.0 W6: the commands the command-running gates use (Kriya-Tavi
 // docs/kriya-harness/upgrade_2.0/GATES.md §3: G-DATA, G-EVAL, G-SAN, G-IAC,
@@ -66,9 +66,7 @@ function read() {
 
 function write(file, value) {
   mkdirSync(dirname(file), { recursive: true })
-  const temp = `${file}.${process.pid}.tmp`
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
-  renameSync(temp, file)
+  writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`)
 }
 
 const relative = (value) => {
@@ -161,7 +159,7 @@ export function forgetGateCommand(cwd, gate) {
 /** This project's confirmed gate commands: { data?: {...}, eval?: {...}, … } */
 export const gateCommands = (cwd) => read()[projectRoot(cwd)] ?? {}
 
-const baselineFile = (root) => join(kriyaHome(), "evidence", createHash("sha256").update(root).digest("hex").slice(0, 16), "eval-baseline.json")
+const baselineFile = (root) => join(kriyaHome(), "evidence", projectKey(root), "eval-baseline.json")
 const candidateFile = (root) => baselineFile(root).replace(/baseline\.json$/, "candidate.json")
 
 export function readBaseline(root) {

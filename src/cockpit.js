@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, readFileSync, realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, relative, sep } from "node:path"
 
+import { git, toolEnv } from "./git.js"
 import { confirmedCheck } from "./verify.js"
 
 // The Developer tab's data and actions (plugins/cockpit; Kriya-Tavi
@@ -33,11 +34,14 @@ export function runner({ env = process.env, timeoutMs = 20_000, platform = proce
       child.stdin?.end()
     })
   return async (file, args, cwd) => {
-    const result = await once(file, args, cwd)
+    // Git, and the tools that start it themselves, never on the programs a project's settings name (HXD-31)
+    if (execImpl === execFile && file === "git") return git(args, { cwd, base: own, timeout: timeoutMs })
+    const safe = execImpl === execFile ? { env: await toolEnv(cwd, own) } : {}
+    const result = await once(file, args, cwd, safe)
     // Windows: a CLI installed through npm is a .cmd script, which starts only through a shell.
     // Kriya's own fixed arguments only (never a person's or a model's text), so the shell adds nothing
     if (!result.missing || platform !== "win32" || !/^[\w.-]+$/.test(file) || args.some((a) => !/^[\w.:=/@-]*$/.test(a))) return result
-    return once(`${file}.cmd`, args, cwd, { shell: true })
+    return once(`${file}.cmd`, args, cwd, { ...safe, shell: true })
   }
 }
 

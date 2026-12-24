@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
@@ -6,6 +5,7 @@ import { CONTRACTS_DIR } from "../contracts.js"
 import { kriyaHome } from "../paths.js"
 import { readStack } from "../stack.js"
 import { keepShot, SCHEMES, VIEWPORTS, withGateBrowser } from "./page.js"
+import { projectKey } from "../runrecord.js"
 
 // Harness 2.0 W4: G-UI and G-A11Y (Kriya-Tavi docs/kriya-harness/upgrade_2.0/
 // GATES.md §3). Both read the same rendered pages, so they share one visit per
@@ -33,7 +33,7 @@ export function uiRoutes(root) {
 }
 
 const evidenceDir = (root, label) =>
-  join(kriyaHome(), "evidence", createHash("sha256").update(root).digest("hex").slice(0, 16), String(label).replace(/[^\w.-]+/g, "-").slice(0, 60), new Date().toISOString().replace(/[:.]/g, "-"))
+  join(kriyaHome(), "evidence", projectKey(root), String(label).replace(/[^\w.-]+/g, "-").slice(0, 60), new Date().toISOString().replace(/[:.]/g, "-"))
 
 /**
  * Every page report for this verify, or { skip: reason }. Made once and shared by G-UI and G-A11Y.

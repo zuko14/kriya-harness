@@ -35,6 +35,7 @@ const FIRST = 20_000
 const BLOCKS = 1200 // to 31999: below the ports systems hand out themselves (Linux from 32768, macOS and Windows from 49152)
 const MAX_BYTES = 16 * 1024
 const SETUP_MS = 10 * 60_000
+const SHELL_CAP_MS = 10 * 60_000
 const CLEANUP_MS = 2 * 60_000
 const OUTPUT_CHARS = 1200
 const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
@@ -138,19 +139,23 @@ let swept = false
  * @param {any} ctx with `shell`
  */
 export function useShell(ctx, { home = kriyaHome(), env = process.env } = {}) {
-  const run = async (command, { tree, env: vars, signal, timeoutMs }) => {
+  const run = async (command, { tree, writable = tree, env: vars, signal, timeoutMs }) => {
     // The copy and the temp folder, whatever the session may do elsewhere
-    const policy = ctx.shell.sandboxMode === undefined ? undefined : { mode: "workspace-write", workspaceRoot: tree }
+    const policy = ctx.shell.sandboxMode === undefined ? undefined : { mode: "workspace-write", workspaceRoot: writable }
+    // DSH caps a command's own limit, so a longer one is ours: aborting stops the same process tree
+    const own = timeoutMs > SHELL_CAP_MS ? AbortSignal.timeout(timeoutMs) : undefined
     const spec = ctx.shell.resolve({
       command: windowsCommand(command, { shell: ctx.shell.pwshPath, policy }),
       workdir: tree,
-      timeoutMs,
+      timeoutMs: own ? SHELL_CAP_MS : timeoutMs,
+      ...(own && { onExpiry: "none" }),
       env: vars,
       ...(policy && { sandboxPolicy: policy }),
-      ...(signal && { signal }),
+      ...((signal || own) && { signal: own && signal ? AbortSignal.any([signal, own]) : (own ?? signal) }),
     })
     const { exitCode, timedOut, aborted, stdout, stderr } = await (await ctx.shell.execute(spec)).result()
-    return { exitCode, timedOut, aborted, output: [stdout.text, stderr.text].filter(Boolean).join("\n") }
+    const expired = Boolean(own?.aborted) && !signal?.aborted
+    return { exitCode, timedOut: timedOut || expired, aborted: aborted && !expired, output: [stdout.text, stderr.text].filter(Boolean).join("\n") }
   }
   ctx.effect(() => {
     shells.push(run)
@@ -161,6 +166,9 @@ export function useShell(ctx, { home = kriyaHome(), env = process.env } = {}) {
   swept = true
   sweepLeases(home).catch((error) => process.stderr.write(`kriya: worktree cleanup: ${error.message}\n`))
 }
+
+/** The newest of those shells, for other looks that run in a throwaway copy (bisect, the mutation check); or undefined */
+export const copyShell = () => shells.at(-1)
 
 const expand = (text, own) => text.replace(/(?<!\$)\{(port[1-9]?|db)\}/g, (_all, key) => own[key])
 

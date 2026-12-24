@@ -3,6 +3,7 @@ import { accessSync, constants, mkdirSync } from "node:fs"
 
 import { HARNESS3_SWITCHES, HARNESS31_SWITCHES, HARNESS32_SWITCHES, HARNESS33_SWITCHES, SET_BY_PERSON, SWITCHES } from "./modes.js"
 import { browserTarget } from "./browser.js"
+import { gitSync } from "./git.js"
 import { kriyaHome } from "./paths.js"
 import { runsDir } from "./runrecord.js"
 import { offlineProblem } from "./shell-offline.js"
@@ -79,7 +80,7 @@ const CHECKS = {
 
 const hasGh = () => spawnSync("gh", ["--version"], { stdio: "ignore", windowsHide: true }).status === 0
 
-const hasGit = () => spawnSync("git", ["--version"], { stdio: "ignore", windowsHide: true }).status === 0
+const hasGit = () => gitSync(["--version"]).code === 0
 
 /** The first switch a feature needs that is off, as a reason; undefined when all are on */
 const needs = (env, ...required) => {

@@ -12,10 +12,10 @@ import { serve, servedFolder, ServeError } from "../src/world.js"
 import { HEAVY_CATALOG, linkSkills, SKILL_ROOTS, skillsDir, SkillsError, unlinkSkill, visibleSkills } from "../src/local-skills.js"
 import { CheckpointError, listCheckpoints, snapshot, trackedRoot, undo } from "../src/checkpoints.js"
 import { DataError, dataFor, listData, restoreData } from "../src/data-undo.js"
-import { addStarter, describe, dropStarter, personRun, proposeStarter, readDraft, runStarter, useStarter } from "../src/starter.js"
-import { latestNamed, readNamed, strikeNamed } from "../src/named.js"
+import { addStarter, describe, dropStarter, personRun, proposeStarter, readDraft, runStarter, startStarter, useStarter } from "../src/starter.js"
+import { latestNamed, namedStats, namedStatsText, readNamed, strikeNamed } from "../src/named.js"
 import { clearCheck, confirmCheck, confirmedCheck, discoverChecks, latestSession as sessionHere, MAX_ATTEMPTS, sessionReport, starterLabel, VerifyError, verdictText } from "../src/verify.js"
-import { projectRoot, setSkillSwitch, SwitchError } from "../src/skill-switches.js"
+import { leftOut, projectRoot, setSkillSwitch, SwitchError } from "../src/skill-switches.js"
 import { confirmRule, dismissRule, forgetRule, listRules, RulesError } from "../src/rules.js"
 import { forgetStack, hostedDatabase, readStack, shownStack, StackError, stackState, useStack } from "../src/stack.js"
 import { COMMAND_GATES, confirmBaseline, forgetGateCommand, GateCommandError, gateCommands, useGateCommand, gateOptions } from "../src/gate-commands.js"
@@ -52,6 +52,17 @@ Usage:
   kriya run --standalone "<job>"   the same, without a Kriya account
   kriya acp [--standalone]   the agent for editors: an ACP server on stdin/stdout
   kriya usage [--json]  this month's Kriya Harness spend and limit
+  kriya usage --session [<id>] [--json]
+                        where one session's tokens went: by category, by tool, lost cache and
+                        repeated attempts (without an id: this project's newest)
+  kriya stats [--range today|7d|30d|90d|365d|all] [--by project|session|task|model|role|mode|day]
+              [--project <name>] [--model <name>] [--json]
+                        what all your sessions used and cost, and how their tasks ended:
+                        money as the provider reported it, Kriya's estimates and requests
+                        without a price kept apart; the Activity & cost page, as text
+  kriya stats --csv [--names] [--money]
+                        the same as a table by day, project and model; project names and
+                        amounts only when you ask for them
   kriya release use --build "<cmd>" --app http://localhost:<port> [--out dist] [--routes /,/pricing]
                     [--budget-kb <n>] [--domain <host>] [--headers <names>] [--marker "<text>"]
                         confirm how this project's production build is made and checked
@@ -70,7 +81,12 @@ Usage:
   kriya steps done <n>  you did it; kriya steps drop <n>: not needed
   kriya journal         why this project is the way it is: what sessions decided, and
                         what you kept for later ones; keep <id>, drop <id>,
-                        forget <id>, write (to .kriya/journal.md, never committed)
+                        forget <id>, write (to .kriya/journal.md, never committed);
+                        keep <id> --what "…" --why "…" keeps it in your words, and
+                        open shows the committed page, a teammate's say, as text
+  kriya left            where the last session here stopped: goal, steps, what fails,
+                        decisions, files; --write puts it in .kriya/left.md for a
+                        teammate, without any command's output
   kriya worktree        how each parallel copy of this project is set up
                         (.kriya/worktree.json); confirm <id>, forget <port>
   kriya pack            the project's shared setup (.kriya/pack.json): the check, gates,
@@ -95,12 +111,22 @@ Usage:
                         everything it started, or when the folder grew by --disk (10)
       logs <id> | stop <id> | forget <id>   from any terminal; /jobs in a session
   kriya look            the changed files to look at first, and why: lines no test
-                        ran, files many depend on, sign-in, money, migrations, deletions
+                        ran, files many depend on, sign-in, money, migrations, deletions;
+                        and which files are only a rename
   kriya sent [<session>]   which project files went to which model or connector:
                         names, hashes and times (the latest session by default)
   kriya sent never [add|remove <path>]   files and folders whose content never goes
   kriya ci              how this computer differs from the project's CI: versions,
                         systems, commands never run here (reads .github/workflows)
+  kriya bisect "<command>" --good <commit> [--bad <commit>] [--build "<command>"]
+                        which commit broke it: tried in throwaway copies on the
+                        main line; your folder and branch stay as they are
+  kriya notes --since <tag> [--write]
+                        release notes from the commits since a tag, by type, each with
+                        what Kriya checked of exactly it; --write keeps them in a new file
+  kriya breaks [--since <commit>]
+                        what the changes since then take away, narrow or newly
+                        require: exports, OpenAPI, JSON Schema and GraphQL
   kriya doctor --gates  which gates work on this computer, and their self-tests
   kriya doctor --tools  the tools of all sixteen domains on this computer, and how to get the missing ones
   kriya doctor --features   each Harness 3.x switch as kriya starts it here: on, off or unavailable, and why
@@ -170,10 +196,15 @@ Usage:
   kriya verify status [--session <id>] [--json]
                         where the newest session here stands, with each check
                         run as evidence; exits 0 only when verified
+  kriya verify mutants [--since <commit>]
+                        small wrong changes to the changed lines, each tried on
+                        their tests in a throwaway copy: what the tests miss
   kriya verify starter  for a project with no tests: Kriya looks at what it does today
                         (pages, scripts, a small local server) and proposes what to hold
       add "<command>" | --page <file.html> | --app "<start command>" [<path>…]
                         add something it does today ({port}: a free port)
+      start             run what was offered of a built app or a command-line tool: your
+                        dev or start script on a free port, --help and --version
       drop <number>     take one out
       use               confirm them as this project's check; only you can. Its passes
                         read "starter check: N behaviours", never "verified"
@@ -186,6 +217,8 @@ Usage:
                         without anything: replay the last one; exits 0 only when it works now
       keep              make it part of this project's check; only you can
   kriya verify named [--session <id>]
+  kriya verify named --stats
+                        what became of those findings here: repaired, struck or left
                         the names, signatures, paths and don't-touch items Kriya read in
                         your request, and how each compares with the files (--blind-review)
   kriya verify named strike <number>
@@ -312,6 +345,8 @@ Your own modes (part of --modes3): .kriya/modes/<id>.md
   kriya mission                                        recent sessions (--mission).
   kriya diagnostics [use|off]                          this project's checkers after edits (--diagnostics).
   kriya automations [add|remove|queue|show|apply|discard|tick]  scheduled runs, Read only or Ask (--automations).
+  kriya campaign [plan|add|start|show|retry|run|…]      plans whose phases run by themselves, each in a fresh session,
+    checked and joined on a new branch (part of --automations). kriya campaign help lists all of it.
   kriya memory [confirm|forget|export|import|draft]    this computer's memory, you confirm (--local-memory).
   kriya hooks [trust|untrust|import --from <file>]     your commands at lifecycle events, trusted by hash (--hooks).
   kriya plugins [add <folder>|remove <name>]           Claude Code plugin folders: skills, commands, agents.
@@ -471,7 +506,7 @@ function signedIn() {
 
 // The commands that show or manage a feature, as the app would have it: a switch before the command
 // (kriya --mcp-oauth mcp catalog), the person's saved choice, and signed out, Standalone's own defaults
-const MANAGE = new Set(["mcp", "hooks", "memory", "automations", "commands", "agents", "modes", "governor", "mission", "diagnostics"])
+const MANAGE = new Set(["mcp", "hooks", "memory", "automations", "commands", "agents", "modes", "governor", "mission", "diagnostics", "campaign"])
 function manageEnv(argv, env = process.env) {
   const at = argv.findIndex((a) => !a.startsWith("--"))
   if (!MANAGE.has(argv[at])) return argv
@@ -541,13 +576,14 @@ async function main(given) {
       const { loadCustomModes } = await import("../src/custom-modes.js")
       const { RESERVED_COMMANDS } = await import("../src/commands.js")
       const { NEW_MODES, WORK_MODES } = await import("../src/work.js")
-      const { mkdirSync, copyFileSync } = await import("node:fs")
+      const { mkdirSync, copyFileSync, readdirSync } = await import("node:fs")
       const { fileURLToPath } = await import("node:url")
       const templates = join(fileURLToPath(new URL("..", import.meta.url)), "kriya-modes")
+      const offered = readdirSync(templates).filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3)).sort()
       if (args[0] === "add") {
         const id = args[1]
-        if (!id || !existsSync(join(templates, `${id}.md`))) {
-          process.stderr.write("kriya modes add: one of docs, incident, data, performance.\n")
+        if (!offered.includes(id)) {
+          process.stderr.write(`kriya modes add: one of ${offered.join(", ")}.\n`)
           return 2
         }
         const dir = join(projectRoot(process.cwd()), ".kriya", "modes")
@@ -565,7 +601,7 @@ async function main(given) {
       console.log(`Work modes: ${Object.keys(WORK_MODES).join(", ")}. Kriya modes (--modes3): ${Object.keys(NEW_MODES).join(", ")}.`)
       console.log(`Yours (${process.env.KRIYA_MODES3 === "on" && mergedOn("KRIYA_CUSTOM_MODES") ? "on" : "off; turn on with --modes3"}):`)
       for (const [id, m] of Object.entries(modes)) console.log(`  ${id.padEnd(14)} ${m.what} (based on ${m.base}; ${m.scope})`)
-      if (!Object.keys(modes).length) console.log("  none: kriya modes add docs (or incident, data, performance), or write .kriya/modes/<id>.md")
+      if (!Object.keys(modes).length) console.log(`  none: kriya modes add <${offered.join(", ")}>, or write .kriya/modes/<id>.md`)
       for (const r of refused) console.log(`  refused ${r.file}: ${r.reason}`)
       for (const s of shadowed) console.log(`  shadowed ${s.file} (by ${s.by})`)
       return refused.length ? 1 : 0
@@ -693,6 +729,7 @@ async function main(given) {
         process.stderr.write("kriya diagnostics: say use, off, or nothing to list.\n")
         return 1
       }
+      if (sub) personOnly(`kriya diagnostics ${sub}`)
       if (sub === "use") {
         const ids = detectCheckers(process.cwd()).map((c) => c.id)
         if (!ids.length) {
@@ -715,7 +752,12 @@ async function main(given) {
       const [sub, target] = args
       const cwd = process.cwd()
       try {
-        if (["confirm", "forget", "import"].includes(sub)) personOnly(`kriya memory ${sub}`)
+        if (["confirm", "forget", "import", "always"].includes(sub)) personOnly(`kriya memory ${sub}`)
+        if (sub === "always") {
+          const off = flag(args, "--off")
+          const note = m.alwaysMemory(cwd, target, !off)
+          return say(`${off ? "Ranked with the rest again" : "Always sent first"}: ${note.content}`), 0
+        }
         if (sub === "confirm" && target === "all") return say(`Confirmed ${m.confirmAll(cwd).length} trusted notes; notes saved after outside content stay for one-by-one review.`), 0
         if (sub === "confirm") return say(`Confirmed: ${m.confirmMemory(cwd, target, { untrusted }).content}`), 0
         if (sub === "forget") return say(`Forgotten: ${m.forgetMemory(cwd, target).content}`), 0
@@ -736,11 +778,19 @@ async function main(given) {
           const name = args.filter((a) => !a.startsWith("--"))[1]
           return say(`Drafted ${saveDraft(name, draftFromProgress(readProgress(projectRoot(cwd), session), { name }))}; approve it on the Memory page.`), 0
         }
-        if (sub !== undefined && sub !== "list") throw new m.MemoryError("kriya memory [list | confirm <n>|all [--untrusted] | forget <n> | export | import <file> | draft <name> [--session <id>]]")
+        if (sub !== undefined && sub !== "list") throw new m.MemoryError("kriya memory [list | confirm <n>|all [--untrusted] | always <n> [--off] | forget <n> | export | import <file> | draft <name> [--session <id>]]")
         const notes = m.listMemory(cwd)
         say(`Memory for ${projectRoot(cwd)} (${process.env.KRIYA_LOCAL_MEMORY === "on" ? "on" : "off; turn on with --local-memory"}, Standalone only):`)
         if (!notes.length) say("  No notes yet.")
-        for (const n of notes) say(`  ${String(n.n).padStart(3)}. ${n.confirmed ? "confirmed  " : "unconfirmed"} ${n.scope === "personal" ? "(personal) " : ""}${n.untrusted ? "(after outside content) " : ""}${n.content}`)
+        const sent = new Set(m.promptNotes(cwd).map((n) => n.id))
+        const { stale, conflicts } = m.memoryState(cwd)
+        const gone = new Map(stale.map((n) => [n.id, n.gone]))
+        for (const n of notes) say(`  ${String(n.n).padStart(3)}. ${n.confirmed ? "confirmed  " : "unconfirmed"} ${n.scope === "personal" ? "(personal) " : ""}${n.untrusted ? "(after outside content) " : ""}${n.always ? "(always) " : ""}${n.content}${gone.has(n.id) ? ` (not sent: what it is about is gone: ${gone.get(n.id).join(", ")})` : n.confirmed && !sent.has(n.id) ? " (no room, unless a session's first message is about it)" : ""}`)
+        const confirmed = notes.filter((n) => n.confirmed).length
+        if (confirmed) say(`${sent.size} of ${confirmed} confirmed note${confirmed === 1 ? "" : "s"} are sent to a new session; its first message decides which come first.`)
+        const said = (side) => `    ${side.rule ? "rule" : notes.find((n) => n.id === side.id)?.n}. ${side.text}`
+        for (const { subject, a, b } of conflicts) say(`These two disagree about ${subject}:\n${said(a)}\n${said(b)}`)
+        if (conflicts.length) say("Both stay until you forget or edit one (kriya memory forget <n>, kriya rules).")
         return 0
       } catch (error) {
         if (!error.personOnly && !(error instanceof m.MemoryError) && !(error instanceof SyntaxError) && !/Draft|ENOENT/.test(error.constructor?.name + error.code)) throw error
@@ -890,6 +940,18 @@ async function main(given) {
         return 1
       }
     }
+    case "campaign": {
+      // Harness 4.x Wave N8 (H4-41): what the Campaigns page does, in a terminal. Starting, accepting and the rest are
+      // the person's; an agent's shell may not even read the plans (they are out of its reach, as other projects' are)
+      try {
+        personOnly("kriya campaign")
+      } catch (error) {
+        process.stderr.write(`kriya campaign: ${error.message}\n`)
+        return 1
+      }
+      const { campaignCommand, USAGE } = await import("../src/campaign-cli.js")
+      return args[0] === "help" ? (say(USAGE), 0) : campaignCommand(args, { say })
+    }
     case "presets": {
       // Harness 3.0 HX4 (MODES §5): Kriya's presets, the qualified list, and `qualify <model>`
       const { presetsStatus } = await import("../src/presets.js")
@@ -1009,7 +1071,12 @@ async function main(given) {
         say("kriya look needs a git repository. In a session, the Changes tab shows it for any folder.")
         return 1
       }
-      say(lookText(await lookFirst(tracked.root, { from: "HEAD", to: await snapshot(tracked.root) }), { max: Infinity, code: false }) || "Nothing changed since the last commit.")
+      const to = await snapshot(tracked.root)
+      say(lookText(await lookFirst(tracked.root, { from: "HEAD", to }), { max: Infinity, code: false }) || "Nothing changed since the last commit.")
+      // H4-36; nothing to say before the first commit
+      const { renames, renameText } = await import("../src/renames.js")
+      const renamed = await renames(tracked.root, { from: "HEAD", to }).then((r) => renameText(r, { code: false }), () => "")
+      if (renamed) say(`\n${renamed}`)
       return 0
     }
     case "ci": {
@@ -1018,6 +1085,57 @@ async function main(given) {
       const diff = await ciDiff(projectRoot(process.cwd()))
       say(args.includes("--json") ? JSON.stringify(diff, null, 2) : ciText(diff, { max: Infinity }) || "This project has no workflow files in .github/workflows.")
       return 0
+    }
+    case "breaks": {
+      // H4-35: reads only
+      const since = option(args, "--since")
+      if (args.length) {
+        say(`kriya breaks takes --since <commit>.\n\n${HELP}`)
+        return 1
+      }
+      const { breaks, breaksText } = await import("../src/breaks.js")
+      say(breaksText(await breaks(projectRoot(process.cwd()), { ...(since && { from: since }) })))
+      return 0
+    }
+    case "notes": {
+      // H4-37: reads git and Kriya's own records; commits, tags and publishes nothing
+      const since = option(args, "--since")
+      const write = flag(args, "--write")
+      if (args.length || !since) {
+        say(`kriya notes takes --since <tag> and, to keep them in a file, --write.\n\n${HELP}`)
+        return 1
+      }
+      const { notesText, releaseNotes } = await import("../src/release-notes.js")
+      try {
+        const notes = await releaseNotes(process.cwd(), { since })
+        const text = notesText(notes)
+        if (!write) say(text)
+        else {
+          const file = `release-notes-since-${since.replace(/[^\w.-]+/g, "-").slice(0, 60)}.md`
+          // Never over a file that is there
+          writeFileSync(file, `${text}\n`, { flag: "wx" })
+          say(`Written to ${file}. Nothing was committed or published.`)
+        }
+        return 0
+      } catch (error) {
+        if (error.code === "EEXIST") say(`${error.path} is there already; move it or delete it first. Nothing was written.`)
+        else if (error instanceof VerifyError) say(error.message)
+        else throw error
+        return 1
+      }
+    }
+    case "bisect": {
+      // H4-33: the command is the person's own, typed here; it runs in throwaway copies
+      const [good, bad, build] = [option(args, "--good"), option(args, "--bad"), option(args, "--build")]
+      const command = args.join(" ").trim()
+      if (!command || !good) {
+        say(`kriya bisect takes a command and --good <commit>.\n\n${HELP}`)
+        return 1
+      }
+      const [{ bisect, bisectText }, { personRun }] = await Promise.all([import("../src/bisect.js"), import("../src/starter.js")])
+      const found = await bisect({ cwd: process.cwd(), command, good, ...(bad && { bad }), ...(build && { build }), run: personRun })
+      say(bisectText(found))
+      return found.outcome === "can't tell" ? 2 : 0
     }
     case "steps": {
       // H4-09: what only the person may do. Kriya looks, and never runs one of them
@@ -1205,7 +1323,8 @@ async function main(given) {
           return state.ready ? 0 : 1
         }
         if (action === "pr" && id) {
-          const { parts } = await lk.openPrs(id, { yes })
+          const { parts, hookLines } = await lk.openPrs(id, { yes })
+          if (hookLines.length) say(`${yes ? "Git also started" : "Git would also start"} these hooks, outside the sandbox:\n${lines(hookLines)}`)
           if (yes) say(`Draft pull requests, in the order they land:\n${lines(parts.map((p, i) => `${i + 1}. ${p.pr}`))}\nYou merge them. kriya change land ${id} <name> says whether a part may land now.`)
           else say(`This would commit, push and open a draft pull request for each:\n${lines(parts.map((p, i) => `${i + 1}. ${p.name}: ${p.branch}, ${p.changed.length} files (${p.changed.slice(0, 5).join(", ")}${p.changed.length > 5 ? ", …" : ""})`))}\nNothing was sent. If that's right, add --yes.`)
           return 0
@@ -1273,15 +1392,23 @@ async function main(given) {
       const cwd = process.cwd()
       const [action, id] = args
       try {
-        if (["keep", "drop", "forget", "write"].includes(action)) personOnly(`kriya journal ${action}`)
+        if (["keep", "drop", "forget", "write", "open"].includes(action)) personOnly(`kriya journal ${action}`)
         if (action === "keep") {
-          const kept = await journal.keepEntry(cwd, id)
-          say(`Kept: ${kept.what}${kept.replaced ? " (the entry it replaces is gone)" : ""}`)
+          const words = { what: option(args, "--what"), why: option(args, "--why") }
+          const kept = await journal.keepEntry(cwd, args[1], words)
+          say(`Kept${kept.reworded ? ", reworded by you" : ""}: ${kept.what}${kept.replaced ? " (the entry it replaces is gone)" : ""}`)
+        } else if (action === "open") {
+          const { text, entries } = await journal.openPage(cwd)
+          if (text === undefined) return say(`There is no ${journal.JOURNAL_FILE} in the last commit.`), 0
+          say(`${journal.JOURNAL_FILE} as the last commit has it. Someone else may have written it; no agent is told any of it unless you keep an entry.\n`)
+          say(text)
+          if (entries.length) say("Entries about files here (kriya journal keep <id>):")
+          for (const e of entries) say(`  ${e.id}  ${e.what}`)
         } else if (action === "drop") say(`Dropped, and not offered again: ${journal.declineEntry(cwd, id).what}`)
         else if (action === "forget") say(`Forgotten: ${journal.forgetEntry(cwd, id).what}`)
-        else if (action === "write") say(`Wrote ${journal.writePage(cwd)}. Kriya doesn't commit it, and never reads it back.`)
+        else if (action === "write") say(`Wrote ${journal.writePage(cwd)}. Kriya doesn't commit it; kriya journal open shows the committed one.`)
         else if (action !== undefined) {
-          say(`kriya journal takes keep <id>, drop <id>, forget <id> or write.\n\n${HELP}`)
+          say(`kriya journal takes keep <id> [--what "…"] [--why "…"], drop <id>, forget <id>, write or open.\n\n${HELP}`)
           return 1
         } else {
           const kept = journal.readJournal(cwd)
@@ -1289,7 +1416,7 @@ async function main(given) {
           const root = projectRoot(cwd)
           if (!kept.length && !offered.length) say("The project journal is empty. What a session decides is offered here when its turn ends (with decision notes on, as in Standalone).")
           if (kept.length) say(`Kept for this project (${kept.length}):`)
-          for (const e of kept) say(`  ${e.id}  ${journal.entryText(e, journal.stateOf(root, e))}`)
+          for (const e of kept) say(`  ${e.id}  ${journal.entryText(e, journal.stateOf(root, e)).replace("reworded by the person", "reworded by you")}`)
           if (offered.length) say(`${kept.length ? "\n" : ""}Offered, not kept (kriya journal keep <id>, or drop <id>):`)
           for (const e of offered) say(`  ${e.id}  ${journal.entryText(e)}${e.untrusted ? "\n                That session read text from outside: read this one with care." : ""}`)
         }
@@ -1298,6 +1425,24 @@ async function main(given) {
         if (!error.personOnly && !(error instanceof journal.JournalError)) throw error
         say(error.message)
         return 1
+      }
+    }
+    case "left": {
+      // H4-28: the last session's card is for the person; an agent gets it only by their yes in a new session
+      const left = await import("../src/left.js")
+      const { JournalError } = await import("../src/journal.js")
+      try {
+        personOnly("kriya left")
+        const write = flag(args, "--write")
+        if (args.length) return say(`kriya left takes only --write.\n\n${HELP}`), 1
+        const found = await left.leftOff(process.cwd())
+        if (!found) return say("Nothing was left open here: the last session that ran a check passed it, or none did."), 0
+        if (write) return say(`Wrote ${await left.writeLeft(process.cwd())}. It has no command's output; Kriya doesn't commit it.`), 0
+        say(`${left.leftQuestion(found).replace(" Continue from there?", "")}\n\n${left.leftCard(found)}`)
+        return 0
+      } catch (error) {
+        if (!(error instanceof JournalError)) throw error
+        return say(error.message), 1
       }
     }
     case "report": {
@@ -1322,11 +1467,58 @@ async function main(given) {
     // This month's Kriya Harness spend from Kriya's own ledger (GET /me);
     // --json is one line for scripts, KriyaBench's spend meter among them
     case "usage": {
+      // H4-26: one session's own record on this computer, signed in or not
+      if (args.includes("--session")) {
+        const { newestSession, readSession, usageText } = await import("../src/session-usage.js")
+        const { readServers } = await import("../src/my-mcp.js")
+        const named = args[args.indexOf("--session") + 1]
+        const asked = named && !named.startsWith("--") ? named : undefined
+        const session = asked ?? newestSession(process.cwd())
+        const usage = session && readSession(process.cwd(), session, { servers: readServers().map((s) => s.id) })
+        if (!usage) {
+          say(asked ? `No record of session ${asked} in this project.` : "No session of this project has a record yet: the run record (switch run-record) writes one while a session works.")
+          return 1
+        }
+        say(args.includes("--json") ? JSON.stringify(usage) : usageText(usage))
+        return 0
+      }
       const device = signedIn()
       const { harness } = await me(device.url, device.token)
       if (args.includes("--json")) say(JSON.stringify({ usedMicroInr: harness.usedMicroInr, capMicroInr: harness.capMicroInr, unpriced: harness.unpriced }))
       else say(`This month: ₹${(harness.usedMicroInr / 1e6).toFixed(2)} of ₹${(harness.capMicroInr / 1e6).toFixed(2)}${harness.unpriced ? ` (${harness.unpriced} not priced yet)` : ""}.`)
       return 0
+    }
+    case "stats": {
+      personOnly("your activity and what it cost")
+      const { BY, caveats, csv, RANGES, readLedger, report, statsText } = await import("../src/activity-stats.js")
+      const after = (flag) => (args.includes(flag) ? (args[args.indexOf(flag) + 1] ?? "") : undefined)
+      const known = ["--range", "--by", "--project", "--model", "--json", "--csv", "--names", "--money"]
+      const odd = args.find((a, i) => (a.startsWith("--") ? !known.includes(a) : !["--range", "--by", "--project", "--model"].includes(args[i - 1])))
+      const range = after("--range") ?? "30d"
+      const by = after("--by") ?? "project"
+      if (odd !== undefined || !Object.hasOwn(RANGES, range) || ![...BY, "day"].includes(by)) {
+        say(`${odd !== undefined ? `kriya stats doesn't know ${odd}. ` : ""}Usage: kriya stats [--range ${Object.keys(RANGES).join("|")}] [--by ${[...BY, "day"].join("|")}] [--project <name>] [--model <name>] [--json | --csv [--names] [--money]]`)
+        return 1
+      }
+      const ledger = await readLedger()
+      const ask = { range }
+      const campaigns = (await import("../src/campaigns.js")).campaignTitles()
+      const { choices } = report(ledger, { range: "all" })
+      for (const [flag, list, what] of [["project", choices.projects, "project"], ["model", choices.models, "model"]]) {
+        const name = after(`--${flag}`)
+        if (name === undefined) continue
+        const hits = list.filter((c) => c.name.toLowerCase() === name.toLowerCase())
+        if (hits.length !== 1) {
+          say(hits.length ? `More than one ${what} is called ${name}: ${hits.map((c) => c.provider).join(", ")}. Use the page, or --by ${flag}.` : `No activity is recorded for a ${what} called ${name || "(nothing)"}.${list.length ? ` There is: ${list.map((c) => c.name).join(", ")}.` : ""}`)
+          return 1
+        }
+        ask[flag] = hits[0].key
+      }
+      const out = report(ledger, { ...ask, campaigns })
+      if (args.includes("--csv")) process.stdout.write(csv(ledger, ask, { names: args.includes("--names"), money: args.includes("--money") }))
+      else say(args.includes("--json") ? JSON.stringify({ ...out, caveats: caveats(out) }) : statsText(out, { by }))
+      if (args.includes("--csv")) for (const note of caveats(out)) process.stderr.write(`! ${note}\n`)
+      return out.state === "damaged" ? 1 : 0
     }
     case "receipt": {
       const [action, target] = args
@@ -1563,6 +1755,7 @@ async function main(given) {
     }
     case "skills": {
       const [action, target] = args
+      if (["on", "off", "link", "unlink"].includes(action)) personOnly(`kriya skills ${action}`)
       if (action === "link") {
         if (!target) throw new SkillsError("Which folder? kriya skills link <folder> [--only <a,b>]")
         const only = option(args, "--only")?.split(",").filter(Boolean)
@@ -1602,11 +1795,25 @@ async function main(given) {
       )
       if (catalogChars > HEAVY_CATALOG) say("That's a lot for every request: kriya skills off <name> for the ones this project doesn't need.")
       say("Your Kriya agent's own skills come on top of these.")
+      // H4-25: what the context engine leaves out on its own, where the Editing Studio is on
+      const env = { ...process.env }
+      switchEnv([], env)
+      editDefault(env)
+      const out = env.KRIYA_EDIT === "on" ? leftOut(process.cwd()) : []
+      if (out.length) say(`With the context engine on, ${out.length} kriya-edit skill${out.length === 1 ? " is" : "s are"} left out of this project: it has no video or audio. kriya skills on <name> brings one back.`)
       return 0
     }
     case "verify": {
       const [action, ...rest] = args
       if (["use", "clear"].includes(action)) personOnly(`kriya verify ${action}`)
+      if (action === "mutants") {
+        // H4-34: a finding, from a throwaway copy
+        const since = option(rest, "--since")
+        const [{ mutants, mutantsText }, { personRun }] = await Promise.all([import("../src/mutants.js"), import("../src/starter.js")])
+        const found = await mutants({ cwd: process.cwd(), ...(since && { from: since }), run: personRun })
+        say(mutantsText(found))
+        return 0
+      }
       if (action === "use") {
         const suggestions = discoverChecks(process.cwd())
         const pick = rest.join(" ").trim()
@@ -1628,7 +1835,14 @@ async function main(given) {
         else {
           say(`Verdict: ${verdictText(report)}${report.stale ? " (files changed since the last pass)" : ""}${report.session ? ` (session ${report.session})` : ""}`)
           for (const s of report.steps) say(`  ${s.status.padEnd(7)} ${s.step} (${s.attempts} run${s.attempts === 1 ? "" : "s"})${s.settled ? ", then the check passed" : ""}`)
-          for (const r of report.runs) say(`  ${r.at} ${r.step}: ${r.status}, exit ${r.exitCode ?? "none"}${r.kind ? `, ${r.kind}` : ""}${r.stalled ? `, stopped: ${r.stalled}` : ""} \`${r.command}\``)
+          if (report.exits) {
+            say(`At the end of the turn (${report.exits.mode})${report.exits.stale ? ", before the files changed again" : ""}:`)
+            for (const r of report.exits.results) {
+              say(`  ${r.state.padEnd(11)} ${r.name}: ${r.why}`)
+              for (const line of r.confirm ?? []) say(`              to confirm: ${line}`)
+            }
+          }
+          for (const r of report.runs) say(`  ${r.at} ${r.step}: ${r.status}, exit ${r.exitCode ?? "none"}${r.kind ? `, ${r.kind}` : ""}${r.stalled ? `, stopped: ${r.stalled}` : ""} \`${r.command}\`${r.flaky ? `. ${r.flaky}` : ""}`)
         }
         const steps = json ? [] : personSteps(projectRoot(process.cwd()))
         if (steps.some((s) => s.state === "open")) say(`Also ${waitingText(steps)} (kriya steps)`)
@@ -1638,21 +1852,36 @@ async function main(given) {
         const cwd = process.cwd()
         const [what, ...more] = rest
         const list = () => {
-          const { behaviours, skipped } = readDraft(cwd)
+          const { behaviours, skipped, offers } = readDraft(cwd)
           if (behaviours.length) say("What this project does today, that its check could hold:")
-          else say("Kriya found nothing here it can hold on its own.")
+          else say(offers ? "Nothing was run yet that Kriya can hold." : "Kriya found nothing here it can hold on its own.")
           behaviours.forEach((b, i) => say(`  ${i + 1}. ${describe(b)}`))
           if (skipped.length) say("\nLeft out:")
           for (const s of skipped) say(`  ${s.what}: ${s.why}`)
+          if (offers) {
+            say("\nNot run, because it is your project's own code:")
+            if (offers.app) say(`  start \`${offers.app.start}\` and ask it for ${offers.app.paths.join(", ")}`)
+            for (const command of offers.commands) say(`  run \`${command}\``)
+            say("kriya verify starter start does that, twice each and on this computer only, and adds what holds. Read the script first if it sends or writes anything.")
+          }
           say(behaviours.length ? "\nNot a check yet: kriya verify starter use confirms them. add and drop <number> change the list." : '\nkriya verify starter add "<command>" adds one yourself.')
         }
         if (what === undefined) {
           const found = discoverChecks(cwd)
-          if (found.length) {
+          // lint, a type check or a build say nothing about what an app or a tool does: those are still looked at
+          const quiet = found.every((c) => /script "(?:lint|typecheck|build)"$/.test(c.source))
+          if (found.length && !(quiet && (await proposeStarter({ cwd, run: personRun })).offers)) {
             say(`This project defines ${found.length === 1 ? "a check" : "checks"} of its own (${found.slice(0, 3).map((c) => c.command).join(", ")}), which prove more than a starter check: kriya verify lists them.`)
             return 0
           }
-          await proposeStarter({ cwd, run: personRun })
+          if (!found.length) await proposeStarter({ cwd, run: personRun })
+          else say(`This project's ${found.map((c) => c.command).join(", ")} don't say what it does. Confirming a starter check makes it the check instead of them.\n`)
+          list()
+          return 0
+        }
+        if (what === "start") {
+          personOnly("starting the app for a starter check")
+          await startStarter({ cwd, run: personRun })
           list()
           return 0
         }
@@ -1708,6 +1937,10 @@ async function main(given) {
       }
       if (action === "named") {
         const root = projectRoot(process.cwd())
+        if (flag(rest, "--stats")) {
+          say(namedStatsText(namedStats(root)))
+          return 0
+        }
         const session = option(rest, "--session") ?? latestNamed(root)
         if (rest[0] === "strike") {
           personOnly("striking a named item")
@@ -1835,7 +2068,7 @@ async function main(given) {
       // Rules v2 (HX13): --personal keeps a confirmed rule for every project; review lists rules unused 60 days
       const personal = flag(args, "--personal")
       const [action, n, ...words] = args
-      if (action === "confirm") personOnly("kriya rules confirm")
+      if (["confirm", "dismiss", "forget"].includes(action)) personOnly(`kriya rules ${action}`)
       if (action === "confirm") say(`Confirmed${personal ? " for every project" : ""}; the loop's builders now see: ${confirmRule(process.cwd(), n, words.join(" "), undefined, personal ? "personal" : "project")}`)
       else if (action === "review") {
         const { reviewRules } = await import("../src/rules.js")

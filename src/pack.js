@@ -11,6 +11,7 @@ import { projectRoot } from "./skill-switches.js"
 import { checkStack, readStack, useStack } from "./stack.js"
 import { sha256, trust, trustedText, trustFile, untrust } from "./trust.js"
 import { checkCommand, confirmCheck, confirmedCheck } from "./verify.js"
+import { projectKey } from "./runrecord.js"
 
 // The project pack (Harness 4.0 H4-17, HXD-28): what one person confirmed for a project, in one readable file a
 // teammate can accept. `.kriya/pack.json`:
@@ -111,7 +112,7 @@ export function parsePack(text, { env = {} } = {}) {
 
 const packPath = (root) => join(root, ...PACK_FILE.split("/"))
 // Beside the trusted hashes, where no tool reads or writes (plugins/keyguard)
-const acceptedPath = (root, home) => join(dirname(trustFile(home)), "packs", `${sha256(root).slice(0, 16)}.json`)
+const acceptedPath = (root, home) => join(dirname(trustFile(home)), "packs", `${projectKey(root)}.json`)
 const bytes = (path) => {
   try {
     return readFileSync(path)

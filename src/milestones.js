@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto"
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 import { planStatus } from "./loop.js"
 import { projectRoot } from "./skill-switches.js"
 import { progressFiles, readProgress, VerifyError } from "./verify.js"
+import { writeAtomic } from "./paths.js"
 
 // Harness 2.0 milestones (Kriya-Tavi docs/kriya-harness/upgrade_2.0/
 // ORCHESTRA.md §4, WD-12): long work as a ledger of at most 12 milestones,
@@ -69,9 +70,7 @@ export async function updateMilestones(root, change, { now = Date.now, waitMs = 
   try {
     const next = change(readMilestones(root))
     if (next !== undefined) {
-      const temp = `${file}.${process.pid}.tmp`
-      writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
-      renameSync(temp, file)
+      writeAtomic(file, `${JSON.stringify(next, null, 2)}\n`)
     }
     return next
   } finally {

@@ -403,7 +403,7 @@ export function watchServers(home = kriyaHome(), sync = () => syncServers(), set
   let watcher
   try {
     mkdirSync(home, { recursive: true, mode: 0o700 })
-    // Files are written as <name>.saving then renamed: the rename names the final file
+    // Files are written through a temp file of another name, then renamed: the rename names the final file
     watcher = watch(home, { persistent: false }, (_event, file) => {
       if (file && !WATCHED.includes(String(file))) return
       clearTimeout(timer)

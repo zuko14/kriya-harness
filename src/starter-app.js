@@ -74,7 +74,8 @@ for (const path of origin ? paths : [])
   try {
     const response = await fetch(origin + path, { redirect: "manual", signal: AbortSignal.timeout(10_000) })
     const body = Buffer.from(await response.arrayBuffer())
-    answers[path] = { status: response.status, type: (response.headers.get("content-type") ?? "").split(";")[0].trim(), ...(body.length <= MAX_BODY && { body: body.toString() }) }
+    const location = response.headers.get("location")
+    answers[path] = { status: response.status, ...(location && { location }), type: (response.headers.get("content-type") ?? "").split(";")[0].trim(), ...(body.length <= MAX_BODY && { body: body.toString() }) }
   } catch (error) {
     answers[path] = { error: ended ?? String(error?.cause?.message ?? error?.message ?? error) }
   }

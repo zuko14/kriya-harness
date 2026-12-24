@@ -1,11 +1,13 @@
 import { spawn as spawnProcess } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { kriyaHome, PACKAGE_ROOT } from "./paths.js"
+import { kriyaHome, PACKAGE_ROOT, writeAtomic } from "./paths.js"
+import { awakeHere } from "./awake.js"
 import { record, redact } from "./runrecord.js"
 import { isLocalModel } from "./lean.js"
+import { filteredByProject, filterText } from "./git.js"
 import { addWorktree, claimRunDir, followChild, git, governorEnv, pidAlive, prepareWorktree, removeWorktrees, slots, sweepRunDirs, worktreeBase, worktreeDiff } from "./swarm.js"
 
 // Automations (Harness 3.0 HX10; Kriya-Tavi docs/kriya-harness/upgrade_3.0/AGENTS_AND_PARALLELISM.md §7,
@@ -109,9 +111,7 @@ const readJson = (file, fallback) => {
 
 const writeJson = (file, value) => {
   mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 })
-  const temp = `${file}.${process.pid}.tmp`
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
-  renameSync(temp, file)
+  writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`)
 }
 
 /** Every stored definition that still passes the checks; refused ones listed with the reason, never run */
@@ -307,7 +307,7 @@ const runKey = (home, id) => `${home}\n${id}`
  * window or another. The result, or the reason there is none, is always a queue entry; never rejects.
  * @returns {Promise<object>} the queue entry
  */
-export function startRun(def, { home = kriyaHome(), env = process.env, run = runAutomationChild, occurrence = new Date().toISOString(), now = Date.now } = {}) {
+export function startRun(def, { home = kriyaHome(), env = process.env, run = runAutomationChild, occurrence = new Date().toISOString(), now = Date.now, awake = awakeHere() } = {}) {
   checkAutomation(def)
   const file = runningFile(home, def.id)
   const mark = { id: def.id, name: def.name, project: def.project, mode: def.mode, occurrence, pid: process.pid, queued: new Date(now()).toISOString() }
@@ -324,6 +324,8 @@ export function startRun(def, { home = kriyaHome(), env = process.env, run = run
   const session = `automation-${def.id}`
   const work = async () => {
     const started = now()
+    // Held only while it runs, not while it waits its turn (H4-41-D13)
+    const release = awake.hold("automations")
     try {
       if (stop.signal.aborted) throw new AutomationError("Stopped before it started.")
       writeJson(file, { ...mark, started: new Date(started).toISOString() })
@@ -334,6 +336,7 @@ export function startRun(def, { home = kriyaHome(), env = process.env, run = run
       record(def.project, session, "skip", { engine: "automations", reason: reason.slice(0, 300) }, { home })
       return failedEntry(home, def, { occurrence, reason: error.message, minutes: Math.round(((now() - started) / 60_000) * 10) / 10, now })
     } finally {
+      release()
       stops.delete(runKey(home, def.id))
       rmSync(file, { force: true })
     }
@@ -374,6 +377,8 @@ export async function applyEntry(id, { home = kriyaHome() } = {}) {
     made = true
     await git(tree, ["apply", "--check", "--binary", patchFile(home, id)])
     await git(tree, ["apply", "--binary", patchFile(home, id)])
+    const filtered = await filteredByProject(tree, (await git(tree, ["ls-files", "-z", "--modified", "--others", "--exclude-standard"])).split("\0").filter(Boolean))
+    if (filtered) throw new Error(filterText(filtered))
     await git(tree, ["add", "-A"])
     const named = (await git(tree, ["config", "user.email"]).catch(() => "")).trim()
     const who = named ? [] : ["-c", "user.name=Kriya automation", "-c", "user.email=automation@kriya.invalid"]

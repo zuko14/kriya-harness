@@ -4,8 +4,10 @@ import { dirname, join } from "node:path"
 
 import { kriyaHome, writeAtomic } from "./paths.js"
 import { projectRoot } from "./skill-switches.js"
-import { CASE, weakenedTest } from "./strict.js"
+import { weakenedTest } from "./strict.js"
+import { testLines } from "./test-files.js"
 import { checkFiles, fileAt, gitRoot, readProgress, VerifyError, workTree } from "./verify.js"
+import { projectKey } from "./runrecord.js"
 
 // Approve a changed expectation (Harness 4.0 H4-02, HXD-26). "Change the free limit from 100 to 50": the old test says
 // 100, so it must change, and a pass that holds only with a changed test isn't counted, since that is also what
@@ -68,20 +70,20 @@ export function changedPlaces(before, after) {
 }
 
 /** Why this change takes something away from the test, or undefined: judged for the file and for each place, so a new test elsewhere doesn't make up for a lost one */
-function lost(before, after, places) {
-  const whole = weakenedTest(before, after)
+function lost(before, after, places, path) {
+  const whole = weakenedTest(before, after, path)
   if (whole) return whole
   for (const { old, now } of places) {
     const [was, is] = [old.join("\n"), now.join("\n")]
-    const why = weakenedTest(was, is) ?? (count(is, STOPS) > count(was, STOPS) ? "tests skipped or stopped early" : undefined)
+    const why = weakenedTest(was, is, path) ?? (count(is, STOPS) > count(was, STOPS) ? "tests skipped or stopped early" : undefined)
     if (why) return why
   }
   return undefined
 }
 
 /** The test a line of the new text stands in: the line that opens it, or undefined above the first one */
-function testAt(lines, at) {
-  for (let i = Math.min(at, lines.length) - 1; i >= 0; i--) if (count(lines[i], CASE)) return i
+function testAt(lines, at, path) {
+  for (let i = Math.min(at, lines.length) - 1; i >= 0; i--) if (count(lines[i], testLines(path).case)) return i
   return undefined
 }
 
@@ -100,13 +102,13 @@ function describe(path, before, after, plain) {
   const hash = changeHash(path, before, after)
   if (before === null) {
     const now = is.split("\n")
-    return { path, kind: "new", hash, n: Math.max(1, count(is, CASE)), places: [{ at: 1, old: [], now }] }
+    return { path, kind: "new", hash, n: Math.max(1, count(is, testLines(path).case)), places: [{ at: 1, old: [], now }] }
   }
   const places = changedPlaces(was, is)
   if (!places.length) return undefined
-  const why = lost(was, is, places)
+  const why = lost(was, is, places, path)
   const lines = is.split("\n")
-  const inside = places.map((p) => testAt(lines, p.at))
+  const inside = places.map((p) => testAt(lines, p.at, path))
   const shown = places.map((p, i) => ({ ...p, ...(inside[i] !== undefined && inside[i] !== p.at - 1 && { test: lines[inside[i]].trim() }) }))
   if (why) return { ...apart(why), places: shown }
   return { path, kind: "changed", hash, n: new Set(inside).size, places: shown }
@@ -127,7 +129,7 @@ async function read(cwd, paths, base) {
 
 /* ───────────────── what the person approved ───────────────── */
 
-const storeOf = (root) => join(kriyaHome(), "expectations", `${sha(root).slice(0, 16)}.json`)
+const storeOf = (root) => join(kriyaHome(), "expectations", `${projectKey(root)}.json`)
 function approvals(root) {
   try {
     const { approved } = JSON.parse(readFileSync(storeOf(root), "utf8"))

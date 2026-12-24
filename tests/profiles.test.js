@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { readFileSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 
@@ -60,4 +61,15 @@ test("profiles are repaired, not reset: the person's own patch survives", () => 
   ensureProfile("kriya-run")
   assert.equal(readFileSync(join(dir, "cordis.patch.yml"), "utf8"), "# mine\n")
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).dsh.profile.bundles, PROFILES["kriya-run"])
+})
+
+test("a link left by an older install is replaced, also on Node 24.9, whose rmSync refuses a link to a folder", () => {
+  freshHome()
+  const link = join(ensureProfile("kriya"), "node_modules", "@kriya-ai", "harness-stats")
+  const now = readlinkSync(link)
+  const older = mkdtempSync(join(tmpdir(), "kriya-older-"))
+  unlinkSync(link)
+  symlinkSync(older, link, "junction")
+  ensureProfile("kriya")
+  assert.equal(readlinkSync(link), now)
 })

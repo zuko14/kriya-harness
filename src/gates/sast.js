@@ -1,7 +1,9 @@
 import { execFile } from "node:child_process"
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
+
+import { git, toolEnv } from "../git.js"
 
 // Harness 2.0 W5: G-SAST (Kriya-Tavi docs/kriya-harness/upgrade_2.0/GATES.md
 // §3). Semgrep, only if installed, only with the rules the project committed
@@ -12,12 +14,16 @@ import { join } from "node:path"
 
 const MS = 5 * 60_000
 
-const exec = (cmd, args, options = {}) =>
-  new Promise((done) =>
-    execFile(cmd, args, { timeout: MS, maxBuffer: 32 * 1024 * 1024, ...options }, (error, stdout, stderr) =>
+const exec = async (cmd, args, options = {}) => {
+  if (cmd === "git") return git(args, options)
+  // Semgrep asks Git which files there are
+  const env = await toolEnv(options.cwd, options.env)
+  return new Promise((done) =>
+    execFile(cmd, args, { timeout: MS, maxBuffer: 32 * 1024 * 1024, ...options, env }, (error, stdout, stderr) =>
       done({ code: error ? (typeof error.code === "number" ? error.code : -1) : 0, missing: error?.code === "ENOENT", stdout: String(stdout ?? ""), stderr: String(stderr ?? "") })
     )
   )
+}
 
 /** The committed rules, copied out of HEAD into a temp folder; { path } or { reason } */
 export async function committedRules(root, dir, run = exec) {
@@ -29,10 +35,16 @@ export async function committedRules(root, dir, run = exec) {
       return { path }
     }
   }
-  const listed = await run("git", ["ls-tree", "-r", "--name-only", "HEAD", ".semgrep"], { cwd: root })
+  const listed = await run("git", ["ls-tree", "-r", "-z", "--name-only", "HEAD", ".semgrep"], { cwd: root })
   if (listed.code === 0 && listed.stdout.trim()) {
-    const archived = await run("sh", ["-c", 'git archive HEAD .semgrep | tar -x -C "$1"', "sh", dir], { cwd: root })
-    if (archived.code === 0 && existsSync(join(dir, ".semgrep"))) return { path: join(dir, ".semgrep") }
+    for (const name of listed.stdout.split("\0").filter(Boolean)) {
+      const shown = await run("git", ["show", `HEAD:${name}`], { cwd: root })
+      // A rule left out would let through what it looks for
+      if (shown.code !== 0) return { reason: `the committed rule file ${name} couldn't be read` }
+      mkdirSync(dirname(join(dir, name)), { recursive: true })
+      writeFileSync(join(dir, name), shown.stdout)
+    }
+    return { path: join(dir, ".semgrep") }
   }
   return { reason: "the project has no committed Semgrep rules (.semgrep.yml or .semgrep/)" }
 }

@@ -135,6 +135,30 @@ select.kh-cc-in { min-height: 44px; width: auto; max-width: 100%; }
     // skills off, tool search and the diagnostics confirmation. Absent from the payload, nothing is drawn
     const pct = (p) => (p === null || p === undefined ? "not reported by this provider" : `${p}% cached`)
     const row = (key, label, value, title) => h("div", { key, className: "kh-cx-row kh-cx-small", title }, h("span", { className: "kh-cx-lab" }, label), h("span", { className: "kh-cx-num", style: { minWidth: 0 } }, value))
+    const count = (n) => (n === 1 ? "once" : `${n} times`)
+    /** H4-26: the whole session, from its record on this computer; the split is by characters, so it says about */
+    function Went({ w }) {
+      const [all, setAll] = useState(false)
+      const parts = [...w.categories, ...(w.notExplained ? [{ id: "none", label: "Not explained", tokens: w.notExplained }] : [])]
+      const share = (n) => `${Math.round((n / (w.prompt || 1)) * 100)}%`
+      return Section("Where your tokens went", [
+        h("div", { key: "b", className: "kh-cx-big" }, h("b", null, `${fmt(w.prompt)} tokens sent`), h("span", { className: "kh-cx-dim" }, `${w.requests} request${w.requests === 1 ? "" : "s"} · ${fmt(w.output)} written`)),
+        h("div", { key: "bar", className: "kh-cx-bar", role: "img", "aria-label": parts.map((r) => `${r.label} about ${fmt(r.tokens)}`).join(", ") }, ...parts.map((r) => h("span", { key: r.id, style: { width: `${(r.tokens / (w.prompt || 1)) * 100}%`, background: COLORS[r.id] ?? "transparent" } }))),
+        ...parts.map((r) => h("div", { key: r.id, className: "kh-cx-row" }, h("span", { className: "kh-cx-dot", style: { background: COLORS[r.id] ?? "var(--dsw-alias-border-l2)" } }), h("span", { className: "kh-cx-lab" }, r.label), h("span", { className: "kh-cx-num" }, `about ${fmt(r.tokens)}`), h("span", { className: "kh-cx-num" }, share(r.tokens)))),
+        ...w.lost.map((l) => row(`l${l.cause}`, `Lost cache · ${l.why}`, `about ${fmt(l.tokens)} · ${count(l.times)}`)),
+        w.lost.length ? null : row("l", "Lost cache", "none seen"),
+        w.repeated.steps ? row("rp", "Repeated attempts", `${fmt(w.repeated.tokens)} · ${w.repeated.requests} requests`, "From a step's first failed check to its last one") : null,
+        w.helpers.sessions ? row("hs", "Helpers and builders", `${fmt(w.helpers.tokens)} more`, "Not in the numbers above") : null,
+        ...w.aside.map((a) => row(`a${a.purpose}`, `Beside the work · ${a.purpose}`, `${fmt(a.tokens)} more`)),
+        w.uncounted ? row("un", "Answers without a count", String(w.uncounted), "The provider gave no token counts for these") : null,
+        w.costMicroUsd === null ? null : row("m", "Reported cost", `$${(w.costMicroUsd / 1e6).toFixed(4)}`),
+        ...(all ? w.tools.map((t) => row(`t${t.name}`, t.name, `about ${fmt(t.schema + t.results)}`, `${fmt(t.schema)} describing it, ${fmt(t.results)} in what it answered`)) : []),
+        w.tools.length ? h("button", { key: "all", type: "button", className: "kh-cx-more", "aria-expanded": all, onClick: () => setAll(!all) }, all ? "Hide tools" : "Show by tool") : null,
+        ...w.tips.map((t, i) => h("p", { key: `tip${i}`, className: "kh-cx-small", style: { margin: "6px 0 0" } }, t)),
+        h("div", { key: "n", className: "kh-cx-dim kh-cx-small", style: { marginTop: 6 } }, "Totals are the provider's; the split is by characters. This whole session, from its record on this computer."),
+      ])
+    }
+
     function Engine({ e, sessionId, reload }) {
       const [busy, setBusy] = useState(false)
       const [failed, setFailed] = useState(null)
@@ -159,6 +183,7 @@ select.kh-cc-in { min-height: 44px; width: auto; max-width: 100%; }
       return h(
         React.Fragment,
         null,
+        e.went ? h(Went, { key: "went", w: e.went }) : null,
         Section(
           "Cache and cost",
           h(

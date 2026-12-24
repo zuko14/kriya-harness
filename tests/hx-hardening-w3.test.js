@@ -163,7 +163,7 @@ test("W3-04: test output in CRLF is shaped, and pwsh results are shaped like bas
   assert.equal(shapeTestOutput({ command: "node --test", output: lines.join("\n"), exitCode: 1, session: "s-w3", home }).text.split("\n")[1], shaped.text.split("\n")[1])
 
   const listeners = new Map()
-  const ctx = { get: (k) => (k === "profileContext" ? { name: "kriya-run" } : undefined), on: (e, fn) => listeners.set(e, [...(listeners.get(e) ?? []), fn]), systemPrompt: { section() {} }, tools: { schemas: () => [] } }
+  const ctx = { get: (k) => (k === "profileContext" ? { name: "kriya-run" } : k === "kriyaFilters" ? { clean: async (_exec, result) => result.content } : undefined), on: (e, fn) => listeners.set(e, [...(listeners.get(e) ?? []), fn]), systemPrompt: { section() {} }, tools: { schemas: () => [] } }
   const dir = tmp()
   waveDEngines(ctx, { host: { cwd: async () => dir }, folders: new WeakMap(), builders: new Set(), readOnly: () => false, env: { KRIYA_CONTEXT_ENGINE: "on" } })
   const agent = { id: "a1", session: { id: "s-w3", header: { cwd: dir } } }

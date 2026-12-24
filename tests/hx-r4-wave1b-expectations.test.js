@@ -217,7 +217,11 @@ test("H4-02d: only the person approves: refused in the agent's shell, reachable 
 
   // No plugin but the person's page knows the function, so no tool can call it (track A rule 11)
   const users = ["plugins", "src", "bin"].flatMap((top) => readdirSync(join(ROOT, top), { recursive: true }).map((f) => join(top, String(f)))).filter((f) => f.endsWith(".js") && !f.includes("node_modules") && readFileSync(join(ROOT, f), "utf8").includes("approveExpectations"))
-  assert.deepEqual(users.map((f) => f.replaceAll("\\", "/")).sort(), ["bin/kriya.js", "plugins/progress/index.js", "src/expectations.js"])
+  assert.deepEqual(users.map((f) => f.replaceAll("\\", "/")).sort(), ["bin/kriya.js", "plugins/progress/index.js", "src/campaigns.js", "src/expectations.js"])
+  // Campaigns (H4-41) pass on a person's click or command: only those two reach it, and their plugin gives an agent no tool
+  const through = ["plugins", "src", "bin"].flatMap((top) => readdirSync(join(ROOT, top), { recursive: true }).map((f) => join(top, String(f)))).filter((f) => f.endsWith(".js") && !f.includes("node_modules") && /\bacceptTests\b/.test(readFileSync(join(ROOT, f), "utf8")))
+  assert.deepEqual(through.map((f) => f.replaceAll("\\", "/")).sort(), ["plugins/campaigns/client.js", "plugins/campaigns/index.js", "src/campaign-cli.js", "src/campaigns.js"])
+  assert.doesNotMatch(readFileSync(join(ROOT, "plugins/campaigns/index.js"), "utf8"), /tools?\.(?:register|define|add)|defineTool|"tools?"/)
 })
 
 test("H4-02d: the agent is told who approves, that it can't, and to check once more only when they say so", () => {

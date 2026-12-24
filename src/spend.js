@@ -38,7 +38,15 @@ const localDay = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).
 /** "$0.50" from micro-USD, never a float sum */
 export const usd = (micro) => `$${Math.floor(micro / 1_000_000)}.${String(Math.floor((micro % 1_000_000) / 10_000)).padStart(2, "0")}`
 
+/** The command that moves a file aside, for the person's own terminal */
+function moveAway(file, platform = process.platform) {
+  if (platform !== "win32") return `mv ${[file, `${file}.damaged`].map((f) => `'${f.replaceAll("'", `'\\''`)}'`).join(" ")}`
+  const quoted = (f) => `'${f.replaceAll("'", "''")}'`
+  return `Move-Item -Force -LiteralPath ${quoted(file)} -Destination ${quoted(`${file}.damaged`)}`
+}
+
 /**
+ * `today()` has `damaged: true` when the day's file can't be read: its amount is then unknown, not zero.
  * @param {{ file: string, capMicroUsd?: number | null, cap?: () => ReturnType<typeof dailyCap>, now?: () => Date }} options
  */
 export function spendGuard({ file, capMicroUsd = null, cap = () => ({ microUsd: capMicroUsd, from: "shell" }), now = () => new Date() }) {
@@ -47,13 +55,19 @@ export function spendGuard({ file, capMicroUsd = null, cap = () => ({ microUsd: 
   const read = () => {
     const day = localDay(now())
     if (unsaved?.day === day) return { ...unsaved }
+    const none = { day, microUsd: 0, unpriced: 0 }
+    // What was spent isn't known, and must not read as nothing (F4-03)
+    const damaged = { ...none, damaged: true }
     try {
       const saved = JSON.parse(readFileSync(file, "utf8"))
-      if (saved?.day === day && Number.isSafeInteger(saved.microUsd) && saved.microUsd >= 0) return { day, microUsd: saved.microUsd, unpriced: Number.isSafeInteger(saved.unpriced) ? saved.unpriced : 0 }
-    } catch {
-      // A new day, or no file yet
+      if (!/^\d{4}-\d\d-\d\d$/.test(saved?.day)) return damaged
+      if (saved.day !== day) return none
+      if (!Number.isSafeInteger(saved.microUsd) || saved.microUsd < 0) return damaged
+      return { day, microUsd: saved.microUsd, unpriced: Number.isSafeInteger(saved.unpriced) ? saved.unpriced : 0 }
+    } catch (error) {
+      // No file yet; a folder in its place never held a count either
+      return ["ENOENT", "EISDIR"].includes(error.code) ? none : damaged
     }
-    return { day, microUsd: 0, unpriced: 0 }
   }
   return {
     today: read,
@@ -61,6 +75,7 @@ export function spendGuard({ file, capMicroUsd = null, cap = () => ({ microUsd: 
     add(u) {
       if (!u || u.provider === "local") return
       const day = read()
+      if (day.damaged) return
       if (Number.isSafeInteger(u.reportedCostMicroUsd) && u.reportedCostMicroUsd >= 0) day.microUsd += u.reportedCostMicroUsd
       else day.unpriced += 1
       try {
@@ -75,7 +90,8 @@ export function spendGuard({ file, capMicroUsd = null, cap = () => ({ microUsd: 
     refusal() {
       const { microUsd: most, from } = cap()
       if (most === null) return null
-      const { microUsd } = read()
+      const { microUsd, damaged } = read()
+      if (damaged) return `Kriya can't read what your own paid models cost today (${file}), so it sends them nothing: a damaged count must not read as $0. Switch to your local model in the picker, or move the file away, and today's count starts again at zero:\n${moveAway(file)}`
       if (microUsd < most) return null
       const saved = from === "saved"
       return `Your daily limit for your own paid models (${usd(most)}${saved ? "" : ", KRIYA_DAILY_CAP_USD"}) is used up: ${usd(microUsd)} today, as your provider reported. Switch to your local model in the picker, or raise the limit ${saved ? "in the Developer tab under Models & API keys" : "and restart kriya"}.`

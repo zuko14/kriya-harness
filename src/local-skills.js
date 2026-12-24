@@ -18,7 +18,7 @@ import { createRequire } from "node:module"
 import { pathToFileURL } from "node:url"
 import { dirname, join, relative, resolve } from "node:path"
 
-import { PACKAGE_ROOT, kriyaHome } from "./paths.js"
+import { PACKAGE_ROOT, kriyaHome, writeAtomic } from "./paths.js"
 import { offFor, projectRoot, safeRealpath as realPath } from "./skill-switches.js"
 
 // `kriya skills`: local SKILL.md skills (superpowers, ponytail, ECC, your
@@ -316,13 +316,11 @@ export async function saveSkillFile(cwd, name, content, roots = {}) {
     throw new SkillsError("This skill's file is a link; edit it where it comes from.")
   }
   const before = readFileSync(file, "utf8")
-  const temp = `${file}.kriya-saving`
-  writeFileSync(temp, content)
-  renameSync(temp, file)
+  // The mode a plain write would give: it is the person's own skill file, not one of Kriya's
+  writeAtomic(file, content, 0o666)
   const after = await visibleSkills(cwd, roots)
   if (!after.skills.some((s) => s.name === name)) {
-    writeFileSync(temp, before)
-    renameSync(temp, file)
+    writeAtomic(file, before, 0o666)
     const why = after.warnings.find((w) => w.includes(file) || w.includes(name)) ?? after.warnings[0]
     throw new SkillsError(`Not saved: the agent couldn't read it${why ? ` (${why})` : ""}. Your previous version is kept.`)
   }

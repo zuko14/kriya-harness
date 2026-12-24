@@ -243,6 +243,7 @@ window.__ModuleLoader__.load({
           h("div", { className: "kh-page-row" }, h("span", { className: `kh-page-tag ${s.running ? "run" : ""}` }, s.text), h("span", { className: "kh-page-tag" }, `${fmt(s.tokens)} tokens`), s.pacing === "pacing: off" ? null : h("span", { className: "kh-page-tag" }, s.pacing)),
         ),
         failure ? alert(`This board may be out of date: ${failure}`) : null,
+        data.campaigns ? h("div", { className: "kh-page-alert", role: "status" }, h("span", null, `${plural(data.campaigns, "campaign phase")} ${data.campaigns === 1 ? "needs" : "need"} you.`), host?.layout ? h("button", { type: "button", className: "kh-page-btn", onClick: () => host.layout.selectPanel("kriya-campaigns") }, "Open Campaigns") : null) : null,
         needs.length ? h("section", { className: "kh-page-sec", "aria-label": "Needs you" }, h("h2", null, "Needs you", h("span", { className: "kh-page-dim" }, String(needs.length))), cardList(needs)) : null,
         h(
           "form",
@@ -301,7 +302,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    const inject = ["slots", "remote", "remote.session", "remote.commands", "sessions", "uiWorkspace"]
+    const inject = ["slots", "remote", "remote.session", "remote.commands", "sessions", "uiWorkspace", "layout"]
 
     function apply(ctx) {
       host = ctx

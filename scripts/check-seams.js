@@ -612,6 +612,54 @@ export const SEAMS = [
     must: [/scrubbedParentEnv/],
     users: "src/kept-jobs.js",
   },
+  {
+    seam: "workspace-changes still starts Git with no guard against the project's own settings",
+    file: "dsh-workspace-changes/lib/index.js",
+    must: [/env: \{\s*GIT_CONFIG_COUNT: "0",\s*GIT_TERMINAL_PROMPT: "0",\s*GIT_OPTIONAL_LOCKS: "0",\s*LC_ALL: "C",\s*\.\.\.options\.env\s*\}/, /ctx\.provide\("workspaceChanges", \{\s*summary:[^\n]*\n\s*diff:/],
+    users: "the row that keeps it off in bundle/cordis.patch.yml and the empty service in plugins/changes (HXR-180). If DSH has fixed it (F4-01s passes with the row on), take both out",
+  },
+  {
+    seam: "a finished answer carries the provider's own id",
+    file: "dsh-llm-pi-ai/lib/index.js",
+    must: [/replayState: toPiReplayState\(event\.message, requestedModel\)/, /responseId/],
+    users: "src/activity-ledger.js (H4-40): it joins a provider's reported cost to its session; without it, by equal token counts",
+  },
+  {
+    seam: "a helper's session says what it was started as",
+    file: "dsh-subagent/lib/types/descriptor.d.ts",
+    must: [/readonly label: string/],
+    users: "src/activity-ledger.js roleOf (H4-40): builders, scouts, reviewers and advisors told apart",
+  },
+  {
+    seam: "a turn's start carries its number",
+    file: "dsh-session/lib/types/types.d.ts",
+    must: [/'turn\/start': \{\s*turn: number/, /'turn\/end': \{/],
+    users: "src/activity-ledger.js (H4-40): what each task used",
+  },
+  {
+    seam: "every event of every session, with its session",
+    file: "dsh-session/lib/types/index.d.ts",
+    must: [/'session\/event'\(this: Scoped<Session>, session: Session, event: SessionEvent\): void;/],
+    users: "plugins/campaigns turnKeeper (H4-41): the computer is kept awake while a turn runs",
+  },
+  {
+    seam: "an approval says when it is asked and when it is decided",
+    file: "dsh-user-approval/lib/types/types.d.ts",
+    must: [/'approval\/asked': \{/, /'approval\/decided': \{/],
+    users: "plugins/campaigns turnKeeper (H4-41): not kept awake while a turn waits for the person",
+  },
+  {
+    seam: "a session is archived by its id, and the archived ones are listed",
+    file: "dsh-workspace/lib/types/index.d.ts",
+    must: [/get archivedSessionIds\(\): readonly SessionId\[\];/, /archiveSession\(sessionId: SessionId, options\?: ArchiveSessionOptions\): Promise<void>;/, /workspaceRegistry: WorkspaceRegistry;/],
+    users: "plugins/campaigns tidySessions (H4-41): sessions of ended phases leave the sidebar",
+  },
+  {
+    seam: "the layout opens a page by its id",
+    file: "dsh-client-ui-layout/lib/types/client/service.d.ts",
+    must: [/selectPanel\(panelId: MainPanelId \| null\): void;/],
+    users: "plugins/mission (H4-41): Open Campaigns on the Run board",
+  },
 ]
 
 /**

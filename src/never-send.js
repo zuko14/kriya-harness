@@ -1,20 +1,22 @@
-import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { MAX_FILE_BYTES, projectFiles } from "./egress.js"
-import { gitEnv, kriyaHome, writeAtomic } from "./paths.js"
+import { gitSync } from "./git.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 import { canonicalPath } from "./skill-switches.js"
 
 // Harness 4.0 H4-07: the person's never-send list, files and folders whose content no model and no connector gets.
 // Only the person changes it (`kriya sent never`). Three layers, all in or beside plugins/keyguard:
 // - a tool call that names such a path is refused;
 // - the agent's shell can't open it (macOS's sandbox, Linux's bubblewrap), so no program it runs can print it;
-// - its text is taken out of every tool result and every request, whoever returned it.
-// shortcut: on Windows, under Landlock and with full access there is no second layer: a program that rewrites the text
-// (base64, zip) before printing it gets through there. Names aren't hidden, only content.
+// - its text is taken out of every tool result and every request, whoever returned it, also as base64, base64url or
+//   hex (Harness 4.x F4-11).
+// shortcut: on Windows, under Landlock and with full access there is no second layer: a program that compresses,
+// encrypts or otherwise rewrites the text before printing it gets through there. This catches accidents; the wall is
+// the sandbox. Names aren't hidden, only content.
 
 export const NOT_SENT = "[not sent: on your never-send list]"
 export const NEVER_NOTE = "That path is on the person's never-send list, so its content goes to no model, whichever tool asks. Work without it, or tell the person what you'd need to know from it."
@@ -157,11 +159,116 @@ const GRAM = 12
 const RUN = 24
 const LINE = 8
 const MAX_TEXT = 4 * 1024 * 1024
+// A first look before a text is cut out to be looked up: the four characters at a place, as one of 2^18 bits. It never
+// misses, and spares nearly every place a slice and two lookups
+const BITS = 1 << 18
+const four = (text, i) => (((((text.charCodeAt(i) * 31 + text.charCodeAt(i + 1)) | 0) * 31 + text.charCodeAt(i + 2)) | 0) * 31 + text.charCodeAt(i + 3)) & (BITS - 1)
 const wordy = (ch) => ch !== undefined && /[\p{L}\p{N}_]/u.test(ch)
 const inJson = (text) => JSON.stringify(text).slice(1, -1)
 
+/* ───────────────────────────── its encodings ───────────────────────────── */
+
+// Runs that could be an encoding: base64 or hex, also wrapped over lines (as they are, or inside JSON), and hex in
+// groups as od and xxd print it
+const BLOBS = [/[A-Za-z0-9+/_=-]{16,}(?:(?:[ \t]*(?:\r?\n|\\r\\n|\\n))+[ \t]*[A-Za-z0-9+/_=-]+)*/g, /(?<![A-Za-z0-9])[0-9A-Fa-f]{2,4}(?:(?:[ \t]+|\r?\n|\\n)[0-9A-Fa-f]{2,4}(?![A-Za-z0-9])){7,}/g]
+
+/** A run without what wraps it, and where each character stood */
+function packed(run, from) {
+  let text = ""
+  const at = []
+  for (let i = 0; i < run.length; i++) {
+    const c = run[i]
+    if (c === "\\" && (run[i + 1] === "n" || run[i + 1] === "r")) i++
+    else if (c !== " " && c !== "\t" && c !== "\r" && c !== "\n" && c !== "=") {
+      text += c
+      at.push(from + i)
+    }
+  }
+  return { text, at }
+}
+
+/** Whether a key's worth of letters at a place has five different ones */
+function varied(text, at) {
+  let found = ""
+  for (let k = at; k < at + GRAM && found.length < 5; k++) if (!found.includes(text[k])) found += text[k]
+  return found.length === 5
+}
+
+/**
+ * Where the listed bytes stand in a text as base64 (any of its three alignments, so a part of a file too), base64url
+ * or hex. A short file or line is known only as a whole run.
+ * @param {Buffer[]} raws the files' bytes
+ */
+function encodings(raws, shared) {
+  const forms = []
+  const whole = new Set()
+  const unpadded = (b) => b.toString("base64").replace(/=+$/, "")
+  for (const raw of raws) {
+    for (let skip = 0; skip < 3; skip++) forms.push(unpadded(raw.subarray(skip)))
+    forms.push(raw.toString("hex"))
+    for (const piece of [raw.toString("utf8"), ...raw.toString("utf8").split("\n")]) {
+      const line = piece.replace(/\r$/, "")
+      if (line.length < LINE || line.length > 200 || shared.has(line.trim())) continue
+      // With and without the line end a command like echo adds
+      for (const bytes of [Buffer.from(line), Buffer.from(`${line}\n`)]) whole.add(unpadded(bytes)).add(bytes.toString("hex"))
+    }
+  }
+  // Numbers for keys and places: strings and pairs would cost hundreds of megabytes at the list's 4 MB
+  const grams = new Map()
+  const seen = new Uint8Array(BITS)
+  const hashed = (run, at) => {
+    let h = 0
+    for (let k = at; k < at + GRAM; k++) h = (Math.imul(h, 31) + run.charCodeAt(k)) | 0
+    return h
+  }
+  const PLACES = 2 ** 25 // beyond any form's length
+  forms.forEach((form, id) => {
+    for (let at = 0; at + GRAM <= form.length; at += GRAM) {
+      // Zeros and runs of spaces encode to the same few letters in every file
+      if (!varied(form, at)) continue
+      seen[four(form, at)] = 1
+      const key = hashed(form, at)
+      if (!grams.has(key)) grams.set(key, id * PLACES + at)
+    }
+  })
+
+  // `run` is a stretch of `at`'s text starting at its `first` character
+  const look = (run, at, out, first = 0) => {
+    for (let i = 0; i + GRAM <= run.length; i++) {
+      if (!seen[four(run, i)]) continue
+      const place = grams.get(hashed(run, i))
+      if (place === undefined) continue
+      const form = forms[Math.floor(place / PLACES)]
+      const from = place % PLACES
+      if (!form.startsWith(run.slice(i, i + GRAM), from)) continue
+      let back = 0
+      while (i - back > 0 && from - back > 0 && run[i - back - 1] === form[from - back - 1]) back++
+      let on = GRAM
+      while (i + on < run.length && from + on < form.length && run[i + on] === form[from + on]) on++
+      if (back + on < RUN) continue
+      out.push([at[first + i - back], at[first + i + on - 1] + 1])
+      i += on - 1
+    }
+  }
+  // As standard base64 whichever alphabet it came in
+  const standard = (run) => run.replaceAll("-", "+").replaceAll("_", "/")
+  return (text) => {
+    const out = []
+    // A short file or line, encoded by itself: the whole word
+    if (whole.size) for (const m of text.matchAll(/[A-Za-z0-9+/_-]{11,}={0,2}/g)) if (whole.has(standard(m[0].replace(/=+$/, ""))) || whole.has(m[0].toLowerCase())) out.push([m.index, m.index + m[0].length])
+    for (const blob of BLOBS)
+      for (const m of text.matchAll(blob)) {
+        const run = packed(m[0], m.index)
+        look(standard(run.text), run.at, out)
+        // Hex in either case, wherever a long stretch of it stands: the words around a run are part of it
+        for (const part of run.text.matchAll(/[0-9A-Fa-f]{24,}/g)) look(part[0].toLowerCase(), run.at, out, part.index)
+      }
+    return out
+  }
+}
+
 /** What takes these texts out: `(text) => text`, the same string when none of them is in it */
-export function withholder(docs, elsewhere = () => new Set()) {
+export function withholder(docs, elsewhere = () => new Set(), raws = docs.map((d) => Buffer.from(d))) {
   if (!docs.length) return (text) => text
   const lines = new Set(docs.flatMap((d) => d.split("\n").map((l) => l.trim())).filter((l) => l.length >= LINE))
   // A line the project's other files have too isn't this file's to hide
@@ -191,12 +298,16 @@ export function withholder(docs, elsewhere = () => new Set()) {
       if (grams.get(gram).length < 50) grams.get(gram).push([id, at])
     }
   })
+  const seen = new Uint8Array(BITS)
+  for (const key of [...grams.keys(), ...starts.keys()]) seen[four(key, 0)] = 1
+  const encoded = encodings(raws, shared)
 
   return (text) => {
     if (typeof text !== "string" || text.length < LINE) return text
     const hidden = []
     let until = 0
     for (let i = 0; i + LINE <= text.length; i++) {
+      if (!seen[four(text, i)]) continue
       for (const [id, at] of grams.get(text.slice(i, i + GRAM)) ?? []) {
         const doc = forms[id]
         let back = 0
@@ -208,6 +319,7 @@ export function withholder(docs, elsewhere = () => new Set()) {
       for (const line of starts.get(text.slice(i, i + LINE)) ?? []) if (text.startsWith(line, i) && !(wordy(line[0]) && wordy(text[i - 1])) && !(wordy(line.at(-1)) && wordy(text[i + line.length]))) (hidden.push([i, i + line.length]), (until = Math.max(until, i + line.length)))
       if (until - GRAM > i) i = until - GRAM
     }
+    hidden.push(...encoded(text))
     if (!hidden.length) return text
     hidden.sort((a, b) => a[0] - b[0])
     // A line too short to know by itself, beside one that was hidden: the same file went on there
@@ -240,7 +352,7 @@ export function withholder(docs, elsewhere = () => new Set()) {
 
 /** Every text a path on the list held in a commit, a branch or a stash of the repository */
 function pastTexts(root, list) {
-  const git = (args, input) => spawnSync("git", args, { cwd: root, env: gitEnv({ LC_ALL: "C" }), input, timeout: 10_000, maxBuffer: 64 * 1024 * 1024 })
+  const git = (args, input) => gitSync(args, { cwd: root, env: { LC_ALL: "C" }, input, timeout: 10_000, encoding: "buffer" })
   const inside = list.map((p) => relative(root, p).replaceAll("\\", "/")).filter((p) => p && !p.startsWith("..") && !isAbsolute(p))
   if (!inside.length || !existsSync(join(root, ".git"))) return []
   const log = git(["--literal-pathspecs", "log", "--all", "--format=", "--raw", "--no-abbrev", "--no-renames", "-m", "--", ...inside])
@@ -277,6 +389,8 @@ export function neverSource({ home = kriyaHome() } = {}) {
   let list = []
   let stamps = new Map()
   let docs = new Set()
+  // The same files byte for byte, for their encodings: a Windows line end encodes differently
+  let raws = []
   let looked = new Set()
   let size = 0
   let hide = (text) => text
@@ -287,6 +401,7 @@ export function neverSource({ home = kriyaHome() } = {}) {
     const text = data.toString("utf8").replaceAll("\r\n", "\n")
     if (docs.has(text)) return false
     docs.add(text)
+    raws.push(data)
     size += data.length
     return true
   }
@@ -312,7 +427,7 @@ export function neverSource({ home = kriyaHome() } = {}) {
       const now = readNever(home)
       if (now.join("\0") !== listed) {
         // Another list is another start: what was taken off it is hidden no longer
-        ;[listed, list, stamps, docs, looked, size] = [now.join("\0"), now, new Map(), new Set(), new Set(), 0]
+        ;[listed, list, stamps, docs, raws, looked, size] = [now.join("\0"), now, new Map(), new Set(), [], new Set(), 0]
         hide = (text) => text
         version++
       }
@@ -336,7 +451,7 @@ export function neverSource({ home = kriyaHome() } = {}) {
         for (const text of pastTexts(root, list)) changed = take(text) || changed
       }
       if (changed) {
-        hide = withholder([...docs], elsewhere)
+        hide = withholder([...docs], elsewhere, raws)
         version++
       }
     },

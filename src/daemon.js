@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { basename, join, sep } from "node:path"
@@ -11,6 +11,7 @@ import { doctor } from "./doctor.js"
 import { CLIENT_VERSION, kriyaHome } from "./paths.js"
 import { baseline, changesSince } from "./proof.js"
 import { confirmRule, dismissRule, listRules } from "./rules.js"
+import { projectKey } from "./runrecord.js"
 
 // `kriya daemon` (the Control Center, CONTROL_CENTER.md in the Kriya
 // repository): this computer listens for actions the person queues in
@@ -31,7 +32,7 @@ const REHELLO_MS = 5 * 60_000
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000]
 
 /** A folder's id: the first 16 hex of the sha256 of its real path */
-export const projectId = (path) => createHash("sha256").update(path).digest("hex").slice(0, 16)
+export const projectId = (path) => projectKey(path)
 
 /**
  * The folders this computer offers: real, existing directories, never the

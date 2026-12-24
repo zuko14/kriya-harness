@@ -1,13 +1,10 @@
-import { execFile } from "node:child_process"
-import { promisify } from "node:util"
+import { git } from "./git.js"
 
 // The Overview tab's data (plugins/overview, workspace panel phase P1 in
 // the Kriya repository's docs/kriya-harness/WORKSPACE_PANEL_SKILLS_PLUGINS.md):
 // where a session runs, read with read-only git. A remote URL can carry a
 // user name or a token (https://user:token@host/…); only the host and the
 // repository path ever leave this file.
-
-const run = promisify(execFile)
 
 /** The origin remote as { host, path, github }, or null; never any credentials */
 export function parseRemote(url) {
@@ -35,15 +32,8 @@ export function parseRemote(url) {
 
 /** The repository's origin remote, parsed, or null (no repository, no origin, or git missing) */
 export async function originOf(root) {
-  try {
-    const { stdout } = await run("git", ["-C", root, "config", "--get", "remote.origin.url"], {
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
-      timeout: 10_000,
-    })
-    return parseRemote(stdout)
-  } catch {
-    return null
-  }
+  const { code, stdout } = await git(["config", "--get", "remote.origin.url"], { cwd: root, env: { GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" }, timeout: 10_000 })
+  return code === 0 ? parseRemote(stdout) : null
 }
 
 const num = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : undefined)

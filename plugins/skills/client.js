@@ -136,10 +136,14 @@ window.__ModuleLoader__.load({
       ["off-everywhere", "Off everywhere"],
     ]
 
+    // off-auto: Kriya left an editing skill out, there being nothing to edit here; the person turns it on or off as any other
+    const OFF_AS = { "off-here": "Off in this project", "off-everywhere": "Off everywhere", "off-auto": "Left out: no video or audio in this project" }
+
     function tags(skill) {
       const out = []
       if (skill.state === "off-here") out.push("off in this project")
       if (skill.state === "off-everywhere") out.push("off everywhere")
+      if (skill.state === "off-auto") out.push(OFF_AS["off-auto"])
       if (skill.source === "kriya") out.push(skill.name.startsWith("kriya-") ? "from the Kriya Harness team" : "from your Kriya agent", ...(skill.version ? [`v${skill.version}`] : []))
       else if (skill.linked) out.push("linked")
       else if (skill.source === "project-dsh" || skill.source === "project-agents") out.push("this project")
@@ -375,7 +379,7 @@ window.__ModuleLoader__.load({
                   "button",
                   { type: "button", className: "kh-sk-row", "aria-label": `${s.name}: ${s.description}`, "aria-current": selected === s.name ? "true" : undefined, onClick: () => open(s.name) },
                   h("div", { className: "kh-sk-name" }, s.name),
-                  h("div", { className: "kh-sk-desc" }, s.state === "on" ? s.description : `${s.state === "off-here" ? "Off in this project" : "Off everywhere"} · ${s.description}`)
+                  h("div", { className: "kh-sk-desc" }, s.state === "on" ? s.description : `${OFF_AS[s.state]} · ${s.description}`)
                 ),
                 h(
                   "button",

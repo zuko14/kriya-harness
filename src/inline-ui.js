@@ -157,7 +157,7 @@ export function checkExpr(expr, ids) {
 const BASE_CSS = `:root{--kw-fg:#1f2328;--kw-muted:#57606a;--kw-bg:#ffffff;--kw-border:#d0d7de;--kw-accent:#3b5bdb;--kw-accent-2:#c2410c;color-scheme:light dark}
 @media (prefers-color-scheme: dark){:root{--kw-fg:#e6edf3;--kw-muted:#9da7b3;--kw-bg:#0d1117;--kw-border:#30363d;--kw-accent:#8ea2ff;--kw-accent-2:#fb923c}}
 *{box-sizing:border-box}html,body{margin:0;background:var(--kw-bg);color:var(--kw-fg);font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
-body{padding:10px 12px;overflow-x:auto}h1{font-size:14px;margin:0 0 8px}
+body{position:relative;padding:10px 12px;overflow-x:auto}h1{font-size:14px;margin:0 0 8px}
 table{border-collapse:collapse;width:100%;font-size:12.5px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--kw-border);vertical-align:top;overflow-wrap:anywhere}th{color:var(--kw-muted);font-weight:600}
 .hl{background:color-mix(in srgb,var(--kw-accent) 12%,transparent)}.muted{color:var(--kw-muted)}
 ul.cl{list-style:none;margin:0;padding:0}ul.cl li{display:flex;gap:10px;align-items:flex-start;min-height:44px;padding:6px 0;border-bottom:1px solid var(--kw-border)}
@@ -168,8 +168,10 @@ ul.cl input{width:20px;height:20px;margin:2px 0 0;flex:none;accent-color:var(--k
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,Menlo,monospace;margin:0}svg{min-width:480px}svg text{fill:var(--kw-muted);font-size:14px}
 :focus-visible{outline:2px solid var(--kw-accent);outline-offset:2px}`
 
-// Tells the page its height, and nothing else (the page checks the frame and clamps the number)
-const RESIZE = `(()=>{const send=()=>{try{window.parent.postMessage({kriyaWidget:"height",height:Math.ceil(document.documentElement.scrollHeight)},"*")}catch{}};new ResizeObserver(send).observe(document.documentElement);addEventListener("load",send);send()})()`
+// Tells the page its height, and nothing else (the page checks the frame and clamps the number). What the document
+// holds: its scrollHeight is never less than the frame's own height, so a frame could grow and never
+// shrink. The body is `position:relative`, so what a widget places itself counts too
+const RESIZE = `(()=>{const send=()=>{try{window.parent.postMessage({kriyaWidget:"height",height:Math.ceil(Math.max(document.documentElement.getBoundingClientRect().height,document.body?.scrollHeight??0))},"*")}catch{}};new ResizeObserver(send).observe(document.documentElement);addEventListener("load",send);send()})()`
 
 // A calculator's own evaluator (CSP has no 'unsafe-eval'): numbers, fields, + - * / % and parentheses
 const CALC = `(()=>{const F=JSON.parse(document.getElementById("kw-calc").textContent);const ev=(s,v)=>{let i=0;const ws=()=>{while(i<s.length&&/\\s/.test(s[i]))i++};const atom=()=>{ws();if(s[i]==="("){i++;const x=add();ws();i++;return x}if(s[i]==="-"){i++;return -atom()}const m=/^[0-9.]+|^[a-z_][a-z0-9_]*/i.exec(s.slice(i));if(!m)return NaN;i+=m[0].length;return /^[0-9.]/.test(m[0])?Number(m[0]):Number(v[m[0]])};const mul=()=>{let x=atom();for(;;){ws();const o=s[i];if(o!=="*"&&o!=="/"&&o!=="%")return x;i++;const y=atom();x=o==="*"?x*y:o==="/"?x/y:x%y}};const add=()=>{let x=mul();for(;;){ws();const o=s[i];if(o!=="+"&&o!=="-")return x;i++;const y=mul();x=o==="+"?x+y:x-y}};const r=add();ws();return i<s.length?NaN:r};const run=()=>{const v={};for(const f of F.fields)v[f.id]=Number(document.getElementById("f-"+f.id).value);F.outputs.forEach((o,k)=>{const r=ev(o.expr,v);document.getElementById("o-"+k).textContent=Number.isFinite(r)?(Math.round(r*1e6)/1e6).toLocaleString():"—"})};document.addEventListener("input",run);run()})()`

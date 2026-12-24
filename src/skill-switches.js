@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unwatchFile, watchFile, writeFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, unwatchFile, watchFile } from "node:fs"
+import { dirname, extname, join, resolve, sep } from "node:path"
 
-import { kriyaHome } from "./paths.js"
+import { kriyaHome, PACKAGE_ROOT, writeAtomic } from "./paths.js"
+import { otherScript } from "./words.js"
 
 // Skills turned off, per project or everywhere, so their catalog entries stop
 // costing tokens on every request. Nothing is moved or edited: a provider at
@@ -64,7 +65,9 @@ export function readSwitches() {
     const raw = JSON.parse(readFileSync(switchesFile(), "utf8"))
     const projects = {}
     for (const [root, list] of Object.entries(raw?.projects ?? {})) if (names(list).length) projects[root] = names(list)
-    return { everywhere: names(raw?.everywhere), projects }
+    const on = {}
+    for (const [root, list] of Object.entries(raw?.on ?? {})) if (names(list).length) on[root] = names(list)
+    return { everywhere: names(raw?.everywhere), projects, ...(Object.keys(on).length && { on }) }
   } catch {
     return { everywhere: [], projects: {} }
   }
@@ -73,16 +76,96 @@ export function readSwitches() {
 function writeSwitches(switches) {
   const file = switchesFile()
   mkdirSync(dirname(file), { recursive: true })
-  const temp = `${file}.${process.pid}.tmp`
-  writeFileSync(temp, `${JSON.stringify({ version: 1, ...switches }, null, 2)}\n`, { mode: 0o600 })
-  renameSync(temp, file)
+  writeAtomic(file, `${JSON.stringify({ version: 1, ...switches }, null, 2)}\n`)
 }
 
-/** Each turned-off name for `cwd`: "here" (this project) or "everywhere". */
-export function offFor(cwd) {
+/* H4-25: Kriya's editing skills, about a third of its list, stay out of a project with nothing to edit */
+
+/** The names of the editing skills that ship with Kriya Harness (Kriya serves the same ones) */
+export const editingSkills = (() => {
+  let ids
+  return () => {
+    try {
+      ids ??= JSON.parse(readFileSync(join(PACKAGE_ROOT, "kriya-skills", "index.json"), "utf8")).items.filter((s) => s.editing && SKILL_NAME.test(s.id)).map((s) => s.id)
+    } catch {
+      return []
+    }
+    return ids
+  }
+})()
+
+const MEDIA = new Set([".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mts", ".mp3", ".wav", ".m4a", ".aac", ".flac", ".kriya-edit"])
+const NOT_FOOTAGE = new Set(["node_modules", "dist", "build", "target", "vendor", "__pycache__"])
+const VIDEO_WORDS = /\b(videos?|footage|reels?|clips?|film\w*|movies?|podcasts?|vlogs?|montage|b-?roll|subtitles?|captions?|voice-?over|soundtrack|youtube|tiktok|instagram|mp4|mov|wav|mp3|editing studio|kriya edit)\b/i
+// Entries looked at, not the whole tree. shortcut: footage past the first 2,000 entries isn't seen; asking for a video, or `kriya skills on`, brings the skills back
+const LOOK = 2000
+
+/** A video or a sound file in the folder, the nearest first */
+function hasMedia(root) {
+  const folders = [root]
+  let left = LOOK
+  for (const dir of folders) {
+    let entries = []
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      // Not ours to read
+    }
+    for (const e of entries) {
+      if (left-- <= 0) return false
+      if (MEDIA.has(extname(e.name).toLowerCase())) return true
+      if (e.isDirectory() && !e.name.startsWith(".") && !NOT_FOOTAGE.has(e.name)) folders.push(join(dir, e.name))
+    }
+  }
+  return false
+}
+
+/** An Editing Studio project saved inside the folder, from Studio's own list */
+function hasStudio(root) {
+  try {
+    return JSON.parse(readFileSync(join(kriyaHome(), "edit", "projects.json"), "utf8")).some((p) => typeof p?.file === "string" && canonicalPath(p.file).startsWith(root + sep))
+  } catch {
+    return false
+  }
+}
+
+// Once a project is one to edit in, it stays one: the skill list never shrinks under a session
+const LOOK_AGAIN_MS = 30_000
+const editing = new Map()
+function isEditing(root) {
+  const seen = editing.get(root)
+  if (seen && (seen.yes || Date.now() - seen.at < LOOK_AGAIN_MS)) return seen.yes
+  const yes = hasMedia(root) || hasStudio(root)
+  editing.set(root, { yes, at: Date.now() })
+  if (editing.size > 500) editing.delete(editing.keys().next().value)
+  return yes
+}
+
+/** What a message of the person's says about the project: one that names a video, or is in a script the words can't judge, opens the editing skills */
+export function noteEditing(cwd, text) {
+  if (!cwd || !(VIDEO_WORDS.test(text) || otherScript(text))) return
+  const root = projectRoot(cwd)
+  if (editing.get(root)?.yes) return
+  editing.set(root, { yes: true, at: Date.now() })
+  for (const invalidate of listeners) invalidate()
+}
+
+/** The editing skills left out of `cwd`, for the terminal: whatever switches a session here will have */
+export function leftOut(cwd) {
+  const root = projectRoot(cwd)
   const switches = readSwitches()
+  const off = [...(switches.projects[keyFor(switches.projects, root)] ?? []), ...switches.everywhere]
+  return isEditing(root) ? [] : autoOff(root, switches).filter((n) => !off.includes(n))
+}
+const autoOff = (root, { on = {} }) => editingSkills().filter((n) => !on[keyFor(on, root)]?.includes(n))
+
+/** Each turned-off name for `cwd`: "here" (this project), "everywhere", or "auto" (an editing skill, nothing here to edit). */
+export function offFor(cwd, env = process.env) {
+  const switches = readSwitches()
+  const root = projectRoot(cwd)
   const off = new Map()
-  for (const name of switches.projects[keyFor(switches.projects, projectRoot(cwd))] ?? []) off.set(name, "here")
+  if (env.KRIYA_CONTEXT_ENGINE === "on" && env.KRIYA_EDIT === "on" && !isEditing(root)) for (const name of autoOff(root, switches)) off.set(name, "auto")
+  for (const name of switches.projects[keyFor(switches.projects, root)] ?? []) off.set(name, "here")
   for (const name of switches.everywhere) off.set(name, "everywhere")
   return off
 }
@@ -112,7 +195,15 @@ export function setSkillSwitch(cwd, name, state) {
   if (state === "off-everywhere") everywhere.add(name)
   if (here.size) switches.projects[root] = [...here].sort()
   else delete switches.projects[root]
-  writeSwitches({ everywhere: [...everywhere].sort(), projects: switches.projects })
+  // An editing skill the person turned on stays on where there is no footage
+  const on = switches.on ?? {}
+  const at = keyFor(on, projectRoot(cwd))
+  const kept = new Set(on[at] ?? [])
+  kept.delete(name)
+  if (state === "on" && editingSkills().includes(name)) kept.add(name)
+  if (kept.size) on[at] = [...kept].sort()
+  else delete on[at]
+  writeSwitches({ everywhere: [...everywhere].sort(), projects: switches.projects, ...(Object.keys(on).length && { on }) })
   for (const invalidate of listeners) invalidate()
   return { name, state, project: root }
 }
@@ -139,7 +230,7 @@ export function switchProvider(control = {}) {
     async list({ cwd } = {}) {
       return [...offFor(cwd ?? process.cwd())].map(([name, where]) => ({
         name,
-        description: where === "here" ? "Turned off for this project in Kriya Harness." : "Turned off in Kriya Harness.",
+        description: { here: "Turned off for this project in Kriya Harness.", auto: "Left out: this project has no video or audio." }[where] ?? "Turned off in Kriya Harness.",
         invocation: { modelInvocable: false, userInvocable: false },
         source: "custom",
         provider: "kriya-switches",

@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process"
-import { createHash } from "node:crypto"
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { createServer } from "node:http"
 import { builtinModules } from "node:module"
@@ -12,8 +11,10 @@ import { importGraph } from "./recon.js"
 import { isTest } from "./sentinel.js"
 import { projectRoot, safeRealpath } from "./skill-switches.js"
 import { hostedDatabase } from "./stack.js"
+import { builtOffers } from "./starter-built.js"
 import { powershell5 } from "./strict.js"
-import { confirmCheck, starterLabel, VerifyError, workTree } from "./verify.js"
+import { confirmCheck, packageManager, starterLabel, VerifyError, workTree } from "./verify.js"
+import { projectKey } from "./runrecord.js"
 
 // A starter check (Harness 4.0 H4-01) for a project that has none: a few things it does today, seen from outside, that
 // the person reads, edits and confirms. These pages open without a console error, this command prints this, this address
@@ -23,6 +24,9 @@ import { confirmCheck, starterLabel, VerifyError, workTree } from "./verify.js"
 //   Nothing is started while an address in the project's env files points at a hosted database (WD-22).
 // - What Kriya runs without being told to is read first: a script whose whole code only computes and prints.
 // - A behaviour is proposed after it was seen twice, the same both times. One that would change tomorrow isn't.
+//
+// A built app or a command-line tool is only offered (F4-08, src/starter-built.js): its own code runs when the person
+// says `kriya verify starter start`, not before.
 //
 // shortcut: pages are plain HTML files, and scripts are JavaScript and Python. Everything else is one
 // `kriya verify starter add` away; add a language here when projects in it turn up without a check.
@@ -139,13 +143,16 @@ async function look(behaviours, { root, run, browser }) {
     const told = toldBy(r, root)
     for (const b of mine) {
       const a = told.answers?.[b.path]
-      seen.set(b, told.error || !a || a.error ? { problem: `didn't start: ${told.error ?? a?.error ?? "no answer"}` } : { status: a.status, type: a.type, ...(a.body !== undefined && { body: plain(a.body, root), shape: shapeOf(a.body) }) })
+      seen.set(b, told.error || !a || a.error ? { problem: `didn't start: ${told.error ?? a?.error ?? "no answer"}` } : { status: a.status, type: a.type, ...(a.location && { location: a.location }), ...(a.body !== undefined && { body: plain(a.body, root), shape: shapeOf(a.body) }) })
     }
   }
   return { seen }
 }
 
 /* ───────────────── saying and judging ───────────────── */
+
+/** The words of a page as served: no scripts, styles or tags, where a dev server puts what differs each time */
+export const visible = (html) => String(html ?? "").replace(/<(script|style)\b[\s\S]*?<\/\1\s*>|<!--[\s\S]*?-->|<[^>]*>/gi, " ").replace(/\s+/g, " ").trim()
 
 const firstLine = (text) => {
   const line = text.split("\n")[0]
@@ -161,6 +168,8 @@ export function describe(b) {
   if (b.kind === "scenario") return `"${b.name}": ${b.steps.join(", ")}${b.app ? ` (in \`${b.app}\`)` : ""}`
   if (b.kind === "page") return `${b.site === "." ? "" : `${b.site}/`}${b.path} opens, shows something, and has no ${b.errors.length || b.failed.length ? "new " : ""}console errors or missing files`
   if (b.kind === "command") return `\`${b.command}\` prints what it prints today (${lines(b.output)}: "${firstLine(b.output)}")${b.exitCode ? ` and exits ${b.exitCode}` : ""}`
+  if (b.text !== undefined) return `${b.path} of \`${b.start}\` answers ${b.status} and shows what it shows today ("${firstLine(b.text)}")`
+  if (b.drawn) return `${b.path} of \`${b.start}\` answers ${b.status} (what a browser draws on it isn't looked at)`
   return `${b.path} of \`${b.start}\` answers ${b.status}${b.body !== undefined ? ` with what it answers today ("${firstLine(b.body)}")` : b.shape ? ` with ${b.shape === "a list" ? b.shape : `the fields ${b.shape}`}` : ""}`
 }
 
@@ -180,7 +189,7 @@ function wrong(b, now) {
   if (b.kind === "page") {
     if (now.blank) return "shows nothing"
     const fresh = [...now.errors.filter((e) => !b.errors.includes(e)).map((e) => `console error: ${e}`), ...now.failed.filter((f) => !b.failed.includes(f)).map((f) => `missing file: ${f}`)]
-    const calls = now.refused.length ? ` (Kriya blocked its call to ${now.refused.join(", ")}: a starter check stays on this computer)` : ""
+    const calls = now.refused.length ? ` (Kriya blocked its call to ${[...now.refused].sort().join(", ")}: a starter check stays on this computer)` : ""
     return fresh.length ? `${fresh.slice(0, 6).join("; ")}${calls}` : undefined
   }
   if (b.kind === "command") {
@@ -188,6 +197,7 @@ function wrong(b, now) {
     return now.output === b.output ? undefined : `printed something else; ${parted(b.output, now.output)}`
   }
   if (now.status !== b.status) return `answered ${now.status}, not ${b.status}`
+  if (b.text !== undefined) return visible(now.body) === b.text ? undefined : `shows something else; ${parted(b.text, visible(now.body))}`
   if (b.body !== undefined) return now.body === b.body ? undefined : `answered something else; ${parted(b.body, now.body ?? "")}`
   return b.shape && now.shape !== b.shape ? `answered with other fields: ${now.shape ?? "not JSON"}, not ${b.shape}` : undefined
 }
@@ -223,7 +233,7 @@ function pagesOf(root, pkg, skipped) {
   const builder = Object.keys({ ...pkg?.dependencies, ...pkg?.devDependencies }).find((d) => BUILDERS.test(d))
   const files = readdirSync(join(root, site)).filter((f) => /\.html?$/i.test(f)).sort((a, b) => Number(b === "index.html") - Number(a === "index.html") || a.localeCompare(b))
   if (builder) {
-    skipped.push({ what: site === "." ? files[0] : `${site}/${files[0]}`, why: `${builder} builds it, so it only works through the app; add it with kriya verify starter add --app "<how you start it>" /` })
+    skipped.push({ what: site === "." ? files[0] : `${site}/${files[0]}`, why: `${builder} builds it, so it only works through the app; kriya verify starter start starts it when it is offered below, or add it with kriya verify starter add --app "<how you start it>" /` })
     return []
   }
   // A template shows its own placeholders until a server fills them in
@@ -322,7 +332,7 @@ function kept(spec, a, b, asked) {
   if (spec.kind === "scenario") return a.ok && b.ok ? { behaviour: spec } : { why: `it ${wrong(spec, a) ?? wrong(spec, b)}` }
   if (spec.kind === "page") {
     if (a.blank) return { why: "it shows nothing" }
-    if (!asked && a.refused.length) return { why: `it calls ${a.refused.join(" and ")}, which isn't on this computer` }
+    if (!asked && a.refused.length) return { why: `it calls ${[...a.refused].sort().join(" and ")}, which isn't on this computer` }
     if (!asked && (a.errors.length || a.failed.length)) return { why: `it already has ${a.failed.length ? `a missing file (${a.failed[0]})` : `a console error (${firstLine(a.errors[0])})`}; fix it first, or add it as it is` }
     return { behaviour: { ...spec, errors: [...new Set([...a.errors, ...b.errors])], failed: [...new Set([...a.failed, ...b.failed])] } }
   }
@@ -334,8 +344,17 @@ function kept(spec, a, b, asked) {
     if (dated(a.output)) return { why: "it prints today's date, so it would fail tomorrow" }
     return { behaviour: { ...spec, exitCode: a.exitCode, output: a.output } }
   }
+  if (!asked && (a.status === 401 || a.status === 403 || (a.status >= 300 && a.status < 400 && /log-?in|sign-?in|auth/i.test(a.location ?? "")))) return { why: `it is behind a login (it answers ${a.status}), so it isn't covered` }
   if (!asked && a.status >= 400) return { why: `it answers ${a.status}` }
   if (a.status !== b.status) return { why: "it answers something else each time" }
+  // A page of a built app is held by its words: its markup carries build names and times
+  if (spec.by === "app" && a.type === "text/html") {
+    const [one, two] = [visible(a.body), visible(b.body)]
+    if (a.body === undefined || b.body === undefined) return { why: "it is too large to compare" }
+    if (one !== two) return { why: "it shows something else each time" }
+    if (dated(one)) return { why: "it shows today's date, so it would fail tomorrow" }
+    return { behaviour: { ...spec, status: a.status, ...(one && one.length <= MAX_OUTPUT ? { text: one } : { drawn: true }) } }
+  }
   const whole = a.body !== undefined && a.body === b.body && a.body.length <= MAX_OUTPUT && !dated(a.body)
   return { behaviour: { ...spec, status: a.status, ...(whole ? { body: a.body } : a.shape && a.shape === b.shape && { shape: a.shape }) } }
 }
@@ -349,7 +368,7 @@ async function record(specs, host, asked) {
 
 /* ───────────────── the draft ───────────────── */
 
-const draftFile = (root) => join(kriyaHome(), "starter", `${createHash("sha256").update(root).digest("hex").slice(0, 16)}.json`)
+const draftFile = (root) => join(kriyaHome(), "starter", `${projectKey(root)}.json`)
 
 /** The project's proposal, not a check until the person confirms it */
 export function readDraft(cwd) {
@@ -390,7 +409,40 @@ export async function proposeStarter({ cwd, run, browser, now = () => new Date()
   const found = [...pagesOf(root, pkg, skipped), ...commandsOf(root, graph, skipped), ...appOf(root, graph, pkg, skipped)].filter((s) => !mine.some((m) => same(m, s)))
   const seen = await record([...found, ...mine], { root, run, browser })
   for (const { spec, why } of seen) if (why) skipped.push({ what: nameOf(spec), why })
-  return writeDraft(root, { version: 1, root, at: now().toISOString(), behaviours: seen.flatMap((s) => (s.behaviour ? [s.behaviour] : [])), skipped: skipped.slice(0, 12) })
+  const behaviours = seen.flatMap((s) => (s.behaviour ? [s.behaviour] : []))
+  // What the person started once stays as it was seen then: looking again would start their app unasked
+  const started = readDraft(root).behaviours.filter((b) => b.by === "app" && !behaviours.some((x) => same(x, b)))
+  const offers = offersOf(root, pkg, [...behaviours, ...started])
+  if (offers.why) skipped.push({ what: "the app", why: offers.why })
+  return writeDraft(root, { version: 1, root, at: now().toISOString(), behaviours: [...behaviours, ...started], skipped: skipped.slice(0, 12), ...((offers.app || offers.commands.length) && { offers: { ...(offers.app && { app: offers.app }), commands: offers.commands } }) })
+}
+
+/** What needs the person's yes, without what is already held */
+function offersOf(root, pkg, held) {
+  const { app, commands, why } = builtOffers(root, pkg, packageManager(root))
+  const kept = (spec) => held.some((b) => b.kind === spec.kind && (b.command ?? b.path) === (spec.command ?? spec.path))
+  const hosted = app && hostedDatabase(root)
+  return {
+    app: app && !hosted && !held.some((b) => b.kind === "endpoint") ? app : undefined,
+    commands: commands.filter((command) => !kept({ kind: "command", command })),
+    why: hosted ? `it isn't started: ${hosted.variable} in ${hosted.file} isn't on this computer` : why,
+  }
+}
+
+/**
+ * The person's yes to what was offered: run, twice each, and what holds is added.
+ * @param {{ cwd: string, run: Function, browser?: Function }} host
+ */
+export async function startStarter({ cwd, run, browser }) {
+  const draft = readDraft(cwd)
+  const { app, commands = [] } = draft.offers ?? {}
+  if (!app && !commands.length) throw new VerifyError("There's nothing waiting to be started: kriya verify starter looks first.")
+  const specs = [...(app?.paths ?? []).map((path) => ({ kind: "endpoint", start: app.start, path, by: "app" })), ...commands.map((command) => ({ kind: "command", command, by: "app" }))]
+  const seen = await record(specs, { root: draft.root, run, browser })
+  const added = seen.flatMap((s) => (s.behaviour ? [s.behaviour] : []))
+  const skipped = [...draft.skipped.filter((s) => s.what !== "the app"), ...seen.flatMap((s) => (s.why ? [{ what: nameOf(s.spec), why: s.why }] : []))]
+  const { offers: _done, ...rest } = draft
+  return writeDraft(draft.root, { ...rest, behaviours: [...draft.behaviours.filter((b) => !added.some((a) => same(a, b))), ...added], skipped: skipped.slice(-12) })
 }
 
 /**
@@ -444,12 +496,12 @@ export async function findingsNow(cwd, detectors = []) {
 }
 
 /** A command in the person's own terminal; in a session the loop's sandboxed runner takes this place */
-export function personRun(command, { workdir, timeoutMs = COMMAND_MS }) {
+export function personRun(command, { workdir, timeoutMs = COMMAND_MS, env }) {
   return new Promise((done) => {
     let output = ""
     let timedOut = false
     const win = process.platform === "win32"
-    const child = spawn(powershell5(command, "powershell.exe"), { shell: win ? "powershell.exe" : "/bin/sh", cwd: workdir, windowsHide: true, detached: !win, stdio: ["ignore", "pipe", "pipe"] })
+    const child = spawn(powershell5(command, "powershell.exe"), { shell: win ? "powershell.exe" : "/bin/sh", cwd: workdir, ...(env && { env: { ...process.env, ...env } }), windowsHide: true, detached: !win, stdio: ["ignore", "pipe", "pipe"] })
     const timer = setTimeout(() => {
       timedOut = true
       if (win) spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true })

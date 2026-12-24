@@ -1,8 +1,8 @@
-import { execFile, spawnSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 import { contractProblems, CONTRACT_NAMES, CONTRACTS_DIR, drifted, ownedHashes } from "../contracts.js"
+import { git as runGit, gitSync } from "../git.js"
 import { DETECTORS, findSecrets } from "./detectors.js"
 import { apiGate } from "./api.js"
 import { commandGate, dataGate, evalGate, simHeadlessGate } from "./commands.js"
@@ -52,8 +52,10 @@ export const REQUIRED = Object.freeze(
 )
 
 const LIMIT = 300 * 1024
-const git = (cwd, args) =>
-  new Promise((done) => execFile("git", args, { cwd, maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => done(error ? null : stdout)))
+const git = async (cwd, args) => {
+  const { code, stdout } = await runGit(args, { cwd })
+  return code === 0 ? stdout : null
+}
 
 /**
  * The files this work changed (vs HEAD), with their text and the lines it
@@ -115,7 +117,7 @@ const listed = (findings, n = 12) => findings.slice(0, n).map((f) => `- ${where(
 export function inProject(root) {
   const seen = new Map()
   return (text) => {
-    if (!seen.has(text)) seen.set(text, spawnSync("git", ["grep", "-qF", "--untracked", "-e", text], { cwd: root, timeout: 5000, stdio: "ignore" }).status === 0)
+    if (!seen.has(text)) seen.set(text, gitSync(["grep", "-qF", "--untracked", "-e", text], { cwd: root, timeout: 5000 }).code === 0)
     return seen.get(text)
   }
 }

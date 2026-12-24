@@ -1,7 +1,7 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
-import { kriyaHome } from "./paths.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 import { canonicalPath, projectRoot } from "./skill-switches.js"
 
 // Auto-compact controls and focus compaction (Harness 3.1, switch compact-controls; Kriya-Tavi
@@ -124,9 +124,7 @@ export function saveCompact(settings, { scope = "personal", cwd, home = kriyaHom
   else delete next.projects[projectKey(cwd)]
   const path = compactFile(home)
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  const temp = `${path}.${process.pid}.tmp`
-  writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
-  renameSync(temp, path)
+  writeAtomic(path, `${JSON.stringify(next, null, 2)}\n`)
   return next
 }
 
@@ -164,8 +162,8 @@ export function compactionEnv(cwd, home = kriyaHome()) {
 }
 
 /**
- * Guarded `!!js` expressions shared by bundle/cordis.patch.yml (headless kriya run) and src/presets.js
- * (kriya-standard / kriya-turbo). With KRIYA_COMPACT_CONTROLS !== 'on' or any invalid/NaN/out-of-range
+ * The guarded `!!js` expressions of bundle/cordis.patch.yml's compaction row, word for word (H4-21a holds the two
+ * equal). src/presets.js copies that row into kriya-standard and kriya-turbo. With KRIYA_COMPACT_CONTROLS !== 'on' or any invalid/NaN/out-of-range
  * value, each evaluates identically to DSH's default ({ auto: true, thresholdRatio: 0.8, retainRatio: 0.16 }).
  */
 export const COMPACTION_AUTO_JS = "\"process.env.KRIYA_COMPACT_CONTROLS === 'on' ? process.env.KRIYA_COMPACT_AUTO !== 'false' : true\""

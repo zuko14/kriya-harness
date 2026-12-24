@@ -1,10 +1,10 @@
-import { createHash } from "node:crypto"
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 import { signature } from "./failure.js"
-import { kriyaHome } from "./paths.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 import { projectRoot } from "./skill-switches.js"
+import { projectKey } from "./runrecord.js"
 
 // Kriya loop v2, R_{n+1} = R_n ⊕ rule(fail) (KRIYA_LOOP_V2.md): the same
 // failure (command, class, first named line) seen twice becomes a proposed
@@ -21,7 +21,7 @@ export const PROMPT_LIMIT = 2000
 
 export class RulesError extends Error {}
 
-const fileFor = (root) => join(kriyaHome(), "rules", `${createHash("sha256").update(root).digest("hex").slice(0, 16)}.json`)
+const fileFor = (root) => join(kriyaHome(), "rules", `${projectKey(root)}.json`)
 
 function load(root) {
   try {
@@ -36,9 +36,7 @@ function load(root) {
 function store(root, value) {
   const file = fileFor(root)
   mkdirSync(dirname(file), { recursive: true })
-  const temp = `${file}.${process.pid}.tmp`
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
-  renameSync(temp, file)
+  writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`)
 }
 
 const ADVICE = {
@@ -181,9 +179,7 @@ function loadPersonal() {
 function storePersonal(value) {
   const file = personalFile()
   mkdirSync(dirname(file), { recursive: true })
-  const temp = `${file}.${process.pid}.tmp`
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
-  renameSync(temp, file)
+  writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`)
 }
 
 /** The fixed text of a rule learned from a fix */

@@ -165,7 +165,8 @@ export function fileGuard(exec, home = kriyaHome(), platform = process.platform)
 // Harness 4.0 (add-only, H4-07): what left this computer, and the person's never-send list
 // Harness 4.0 (add-only, H4-13, H4-15): which repositories the person linked, and the jobs they keep running
 // Harness 4.0 (add-only, H4-14, H4-20): the project journal, which only the person writes, and the count of paid calls
-export const PROTECTED_DIRS = Object.freeze(["memory", "trust", "side", "web-browse", "egress", "journal", "connectors", "linked", "jobs", "scenarios"])
+// Harness 4.x (add-only, H4-40): the activity ledger, which names every project on this computer
+export const PROTECTED_DIRS = Object.freeze(["memory", "trust", "side", "web-browse", "egress", "journal", "connectors", "linked", "jobs", "scenarios", "activity", "campaigns"])
 const STORE = new RegExp(`\\.kriya(?:\\\\|/)+(?:${PROTECTED_DIRS.join("|")})(?![\\w.-])`)
 const STORE_ANY_CASE = new RegExp(STORE.source, "i")
 
@@ -175,7 +176,7 @@ export function storeGuard(exec, home = kriyaHome(), platform = process.platform
   const raw = JSON.stringify(exec?.arguments ?? "")
   const args = fold(raw)
   const named = (foldsCase(platform) ? STORE_ANY_CASE : STORE).test(raw) || homesOf(home, fold).some((at) => PROTECTED_DIRS.some((d) => args.includes(`${at}/${d}`) || args.includes(`${at}\\\\${d}`)))
-  return named ? "Kriya keeps its memory, hook trust, side answers, web browser profile, project journal, linked repositories, kept jobs, replayed scenarios and records of what was sent and spent out of the agent's reach: no tool reads or changes them." : undefined
+  return named ? "Kriya keeps its memory, hook trust, side answers, web browser profile, project journal, linked repositories, kept jobs, replayed scenarios, campaigns and records of what was sent and spent out of the agent's reach: no tool reads or changes them." : undefined
 }
 
 // Where each secret file keeps its values
@@ -237,6 +238,13 @@ export function apply(ctx) {
   ctx.on("agent/created", held.created)
   ctx.on("tools/post-execute", held.results, true)
   ctx.on("llm/stream", held.request, true)
+  // Harness 4.x (add-only, H4-23): the same three filters for a listener inside them that cuts or saves a result's text
+  // (they wrap every other listener, so it would see the text uncleaned). In their order; what they return is cleaned again
+  const keys = redactHook(secretHashes(kriyaHome(), base))
+  ctx.provide?.("kriyaFilters", {
+    /** @returns {Promise<{ type: string, text?: string }[]>} the result's content with nothing hidden left in it */
+    clean: async (exec, result) => (await held.results(exec, result, () => project.results(exec, result, () => keys(exec, result, async () => ({ kind: "accept" }))))).content ?? result.content,
+  })
   ctx.tools.guard((exec) => neverGuard(exec, exec?.agent?.session?.header?.cwd ?? process.cwd(), readNever()))
   ctx.inject?.(["sandbox"], ({ sandbox }) => {
     const { confine } = sandbox

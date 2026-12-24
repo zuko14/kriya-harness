@@ -7,13 +7,14 @@
 // Heuristic ones are warnings (feedback to the builder), never failures,
 // unless a cartridge gives them severity "error".
 
+import { isTest as tests } from "../test-files.js"
+
 const EXT = (re) => (path) => re.test(path)
 const css = EXT(/\.(css|scss|sass|less)$/)
 const ui = EXT(/\.(tsx|jsx|vue|svelte)$/)
 const js = EXT(/\.(m?[jt]sx?|cjs)$/)
 const py = EXT(/\.py$/)
 const sql = EXT(/\.sql$/)
-const tests = (path) => /(^|\/)(tests?|__tests__|spec|e2e)\//.test(path) || /\.(test|spec)\.[^/]+$/.test(path) || /(^|\/)test_[^/]+\.py$/.test(path)
 const mobile = EXT(/\.(swift|kt|java|dart)$/)
 const rnFile = (f) => f.content.includes("react-native") || /\.native\.|(^|\/)(mobile|expo)\//.test(f.path)
 const reactNative = (path) => /\.native\.[jt]sx?$|(^|\/)(mobile|expo|app\/\(tabs\))\//.test(path) || /(^|\/)(App|index)\.(native\.)?[jt]sx?$/.test(path)
@@ -781,7 +782,7 @@ export const DETECTORS = {
     },
   },
   "SY-IGNORE-ERR": {
-    files: (p) => /\.(go|rs)$/.test(p) && !tests(p) && !/_test\.go$/.test(p),
+    files: (p) => /\.(go|rs)$/.test(p) && !tests(p),
     find: (f) =>
       f.path.endsWith(".go")
         ? onAdded(f, /^\s*\w+,\s*_\s*:?=\s*(os|io|ioutil|json|http|sql|db|strconv|net|bufio|exec)\./, "an error thrown away; check it before using the value")

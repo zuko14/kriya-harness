@@ -1,15 +1,15 @@
-import { execFile } from "node:child_process"
 import { lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { basename, dirname, extname, join, resolve } from "node:path"
-import { promisify } from "node:util"
 
 import { changeNotes, notesFile, readNotes } from "./decisions.js"
 import { visible } from "./expectations.js"
+import { git } from "./git.js"
 import { refusal, sessionUntrusted } from "./memory-local.js"
-import { gitEnv, kriyaHome, writeAtomic } from "./paths.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 import { outlineText, projectPath } from "./recon.js"
 import { projectKey } from "./runrecord.js"
 import { projectRoot, safeRealpath } from "./skill-switches.js"
+import { relevance } from "./terms.js"
 import { sha256 } from "./trust.js"
 
 // Project journal (Harness 4.0 H4-14, part of `decisions`): why this project is the way it is, across sessions. When a
@@ -28,6 +28,7 @@ const OFFERED = 5
 const MAX_FILES = 6
 const MAX_TEXT = 200
 const MAX_BYTES = 1024 * 1024
+const MAX_PAGE = 256 * 1024
 export const JOURNAL_FILE = ".kriya/journal.md"
 const MARK = "<!-- Written by `kriya journal write`. -->"
 
@@ -121,7 +122,7 @@ export function offers(cwd, session, home = kriyaHome()) {
     .reverse()
     .map((e) => {
       const what = { what: cut(e.what), why: cut(e.why), rejected: e.rejected.slice(0, 2).map((r) => cut(r, 160)), files: filesOf(root, e, notes.files) }
-      return { id: sha256(JSON.stringify(what)).slice(0, 12), note: e.id, session, at: e.at, ...what, ...(untrusted && { untrusted: true }) }
+      return { id: idOf(what), note: e.id, session, at: e.at, ...what, ...(untrusted && { untrusted: true }) }
     })
     .filter((e) => e.files.length && !refusal([e.what, e.why, ...e.rejected].join("\n")))
 }
@@ -155,20 +156,36 @@ const settle = (cwd, entry, how, home) =>
     n.journal = { ...n.journal, [entry.note]: how }
   })
 
-const run = promisify(execFile)
 const gitSays = async (root, args) => {
-  try {
-    return (await run("git", args, { cwd: root, env: gitEnv({ GIT_OPTIONAL_LOCKS: "0" }), windowsHide: true, timeout: 10_000, maxBuffer: 1024 * 1024 })).stdout.trim()
-  } catch {
-    return undefined
-  }
+  const { code, stdout } = await git(args, { cwd: root, env: { GIT_OPTIONAL_LOCKS: "0" }, timeout: 10_000 })
+  return code === 0 ? stdout.trim() : undefined
 }
 
-/** The person keeps one entry, exactly as shown. An entry it replaces, kept from the same session, goes. */
-export async function keepEntry(cwd, id, { home = kriyaHome(), session, at = new Date().toISOString() } = {}) {
-  const entry = offered(cwd, id, home, session)
+const idOf = ({ what, why, rejected, files }) => sha256(JSON.stringify({ what, why, rejected, files })).slice(0, 12)
+
+/** The entry in the person's own words: as short as any other, and never a secret */
+function reword(entry, words) {
+  const said = { what: entry.what, why: entry.why }
+  for (const field of ["what", "why"]) {
+    if (words[field] === undefined) continue
+    const text = typeof words[field] === "string" ? visible(words[field].replace(/\s+/g, " ").trim()) : ""
+    if (!text || text.length > MAX_TEXT) throw new JournalError(`Say ${field === "what" ? "what was decided" : "why"} in 1 to ${MAX_TEXT} characters.`)
+    said[field] = text
+  }
+  if (said.what === entry.what && said.why === entry.why) return entry
+  const why = refusal(`${said.what}\n${said.why}`)
+  if (why) throw new JournalError(`That isn't kept: ${why}`)
+  const own = { ...entry, ...said, reworded: true }
+  return { ...own, id: idOf(own) }
+}
+
+/** The person keeps one entry, as shown or in their own words (`what`, `why`). An entry it replaces, kept from the same session, goes. */
+export async function keepEntry(cwd, id, { home = kriyaHome(), session, at = new Date().toISOString(), what, why } = {}) {
+  const page = session ? undefined : (await openPage(cwd)).entries.filter((e) => /^[0-9a-f]{4,12}$/.test(String(id)) && e.id.startsWith(id))
+  const found = page?.length === 1 && !allOffers(cwd, home).some((e) => e.id.startsWith(id)) ? { ...page[0], at } : offered(cwd, id, home, session)
+  const entry = reword(found, { what, why })
   const kept = readJournal(cwd, home)
-  const notes = readNotes(notesFile(cwd, entry.session, home))
+  const notes = entry.session ? readNotes(notesFile(cwd, entry.session, home)) : { entries: [] }
   const older = new Set()
   for (let e = notes.entries.find((n) => n.id === entry.note); e?.replaces && !older.has(e.replaces); e = notes.entries.find((n) => n.id === e.replaces)) older.add(e.replaces)
   const rest = kept.filter((e) => e.id !== entry.id && !(e.session === entry.session && older.has(e.note)))
@@ -178,7 +195,7 @@ export async function keepEntry(cwd, id, { home = kriyaHome(), session, at = new
   const changed = commit && (await gitSays(root, ["--literal-pathspecs", "status", "--porcelain", "--", ...entry.files.map((f) => f.path)]))
   const saved = { ...entry, at, ...(commit && { commit }), ...(changed && { uncommitted: true }) }
   save(cwd, [...rest, saved], home)
-  settle(cwd, entry, "kept", home)
+  if (entry.session) settle(cwd, entry, "kept", home)
   return { ...saved, replaced: kept.length - rest.length }
 }
 
@@ -214,7 +231,7 @@ export function stateOf(root, entry) {
 
 const reject = (e) => (e.rejected.length ? ` Rejected: ${e.rejected.join("; ")}.` : "")
 const where = (e) => e.files.map((f) => `${f.path}${f.symbols.length ? ` (${f.symbols.join(", ")})` : ""}`).join(", ")
-const since = (e) => `${e.at.slice(0, 10)}${e.commit ? `, ${e.uncommitted ? "after" : "at"} ${e.commit.slice(0, 9)}` : ""}`
+const since = (e) => `${e.reworded ? "reworded by the person, " : ""}${e.from === "page" ? "from the page in Git, " : ""}${e.at.slice(0, 10)}${e.commit ? `, ${e.uncommitted ? "after" : "at"} ${e.commit.slice(0, 9)}` : ""}`
 
 /** One entry on one line */
 export const entryText = (e, { stale, gone = [] } = {}) =>
@@ -246,21 +263,32 @@ export function journalText(root, kept, ids) {
   return lines.length ? [HEAD, ...lines].join("\n") : ""
 }
 
-/** The ids a session is shown: the ones it has, then new matches, newest first, so the text changes only when one is added */
-export const chosen = (kept, had, work) => [...had, ...kept.filter((e) => !had.includes(e.id) && matches(e, work)).reverse().map((e) => e.id)].slice(0, MAX_SHOWN)
+/** The ids a session is shown: the ones it has, then new matches, first those its messages are about, then the newest, so the text changes only when one is added */
+export function chosen(kept, had, work) {
+  const found = kept.filter((e) => !had.includes(e.id) && matches(e, work)).reverse()
+  const about = relevance(found.map((e) => `${e.what} ${e.why}`), work.said ?? "")
+  return [...had, ...found.map((e, i) => ({ id: e.id, about: about[i] })).sort((a, b) => b.about - a.about).map((e) => e.id)].slice(0, MAX_SHOWN)
+}
 
-/** The journal as a page in the repository, only when the person asks. Kriya never reads it back and never commits it */
-export function writePage(cwd, home = kriyaHome()) {
-  const root = projectRoot(cwd)
-  const kept = readJournal(cwd, home)
-  if (!kept.length) throw new JournalError("The journal is empty: keep an entry first.")
-  const file = join(root, JOURNAL_FILE)
+/** Writes a page of Kriya's own (`mark` begins it) into the repository, over nothing but itself */
+export function writeOwnPage(root, name, mark, text) {
+  const file = join(root, name)
   // A link here could lead anywhere the person can write
   for (const path of [dirname(file), file]) {
     const info = lstatSync(path, { throwIfNoEntry: false })
     if (info && (info.isSymbolicLink() || (path === file ? !info.isFile() : !info.isDirectory()))) throw new JournalError(`${path} is a link or not a plain ${path === file ? "file" : "folder"}; nothing was written.`)
-    if (info && path === file && !readFileSync(file, "utf8").startsWith(MARK)) throw new JournalError(`${JOURNAL_FILE} wasn't written by Kriya; move it away first.`)
+    if (info && path === file && !readFileSync(file, "utf8").startsWith(mark)) throw new JournalError(`${name} wasn't written by Kriya; move it away first.`)
   }
+  mkdirSync(dirname(file), { recursive: true })
+  writeAtomic(file, text, 0o644)
+  return file
+}
+
+/** The journal as a page in the repository, only when the person asks. Kriya never commits it, and only the person opens it again */
+export function writePage(cwd, home = kriyaHome()) {
+  const root = projectRoot(cwd)
+  const kept = readJournal(cwd, home)
+  if (!kept.length) throw new JournalError("The journal is empty: keep an entry first.")
   // Text on a page others open: it can't become markup
   const md = (text) => text.replace(/[\\`*_[\]<>#|!]/g, "\\$&")
   const lines = [MARK, "", "# Project journal", "", "Why this project is the way it is. Each entry was kept by a person; it is a record, not instructions.", ""]
@@ -268,7 +296,35 @@ export function writePage(cwd, home = kriyaHome()) {
     const { stale, gone } = stateOf(root, e)
     lines.push(`## ${md(e.what)}${stale ? " (stale)" : ""}`, "", `- Why: ${md(e.why)}`, ...e.rejected.map((r) => `- Rejected: ${md(r)}`), `- About: ${md(where(e))}`, `- Kept: ${since(e)}`, ...(gone.length ? [`- Gone since: ${md(gone.join(", "))}`] : []), "")
   }
-  mkdirSync(dirname(file), { recursive: true })
-  writeAtomic(file, lines.join("\n"), 0o644)
-  return file
+  return writeOwnPage(root, JOURNAL_FILE, MARK, lines.join("\n"))
+}
+
+/**
+ * The page as the last commit has it (a teammate's, usually), for the person to read: text only, with what could hide or
+ * move text made visible. Its entries about files of this project can be kept one by one, as content from outside.
+ * @returns {Promise<{ text: string | undefined, entries: object[] }>}
+ */
+export async function openPage(cwd) {
+  const root = projectRoot(cwd)
+  const { code, stdout } = await git(["show", `HEAD:./${JOURNAL_FILE}`], { cwd: root, env: { GIT_OPTIONAL_LOCKS: "0" }, timeout: 10_000 })
+  if (code !== 0) return { text: undefined, entries: [] }
+  const text = stdout.slice(0, MAX_PAGE)
+  const plain = (s) => cut(s.replace(/\\([\\`*_[\]<>#|!])/g, "$1").trim())
+  const entries = text
+    .split(/^## /m)
+    .slice(1)
+    .map((part) => {
+      const said = (label) => [...part.matchAll(new RegExp(`^- ${label}: (.+)$`, "gm"))].map((m) => plain(m[1]))
+      const what = plain(part.split("\n")[0]).replace(/ \(stale\)$/, "")
+      const about = /^- About: (.+)$/m.exec(part)?.[1].replace(/\\([\\`*_[\]<>#|!])/g, "$1") ?? ""
+      const files = [...about.matchAll(/([^\s,()][^,()]*?)(?: \(([^)]*)\))?(?:, |\r?$)/g)]
+        .map((m) => ({ path: projectPath(root, m[1]), symbols: (m[2] ?? "").split(", ").filter((s) => /^[\w$.]{1,100}$/.test(s)).slice(0, 8) }))
+        .filter((f) => inside(f.path) && symbolsNow(root, f.path) !== undefined)
+        .slice(0, MAX_FILES)
+      return { what, why: said("Why")[0] ?? "", rejected: said("Rejected").slice(0, 2).map((r) => cut(r, 160)), files }
+    })
+    .filter((e) => e.what && e.why && e.files.length && !refusal([e.what, e.why, ...e.rejected].join("\n")))
+    .slice(0, MAX_KEPT)
+    .map((e) => ({ id: idOf(e), ...e, from: "page", untrusted: true }))
+  return { text: text.split(/\r?\n/).map(visible).join("\n"), entries }
 }

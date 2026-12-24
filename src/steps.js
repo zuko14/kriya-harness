@@ -42,6 +42,46 @@ function migrations(root) {
   }
 }
 
+// The flags of `gh secret set|delete` (gh 2.103's help): these take a value, the others don't
+const GH_SHORT = { a: "app", b: "body", e: "env", f: "env-file", o: "org", r: "repos", R: "repo", v: "visibility", u: "user" }
+const GH_VALUED = new Set(["app", "body", "env", "env-file", "org", "repos", "repo", "visibility"])
+// Which place `gh secret list` then reads; each of these flags is also one of its own
+const GH_WHERE = new Set(["app", "env", "org", "repo", "user"])
+
+/** A `gh secret` command read into verb, name and flags. Its value (a flag, a pipe or a here-string) is never in the result. */
+function ghSecret(command) {
+  const at = /\bgh\s+secret\b/i.exec(command)
+  if (!at) return undefined
+  const words = wordsOf(command.slice(at.index + at[0].length))
+  const flags = []
+  const rest = []
+  for (let i = 0; i < words.length; i++) {
+    if (/^\d*[<>]/.test(words[i])) break // a redirect or here-string: what follows may be the value
+    const long = /^--([a-z-]+)(?:=(.*))?$/.exec(words[i])
+    const short = /^-([A-Za-z])=?(.*)$/.exec(words[i])
+    const flag = long ? long[1] : short ? (GH_SHORT[short[1]] ?? short[1]) : undefined
+    if (flag === undefined) rest.push(words[i])
+    else if (GH_VALUED.has(flag)) {
+      const value = (long ? long[2] : short[2] || undefined) ?? words[++i]
+      if (flag !== "body") flags.push([flag, value ?? ""])
+    } else flags.push([flag])
+  }
+  const [verb, ...named] = rest
+  if (!/^(?:set|delete|remove)$/i.test(verb ?? "")) return undefined
+  // Exactly one word can be the name; with more, one of them may be part of a value
+  const name = named.length === 1 && NAME.test(named[0]) ? named[0] : undefined
+  // A `cd` or GH_REPO= at the very start says which repository; anywhere later it could be inside a value
+  const lead = /^\s*(?:(?:cd\s+(?:"[^"$`]*"|'[^']*'|[^\s;&|$`]+)\s*&&|GH_(?:REPO|HOST)=[\w./-]+)\s*)*/.exec(command)[0].trim()
+  return { verb: verb.toLowerCase(), name, named: named.length, flags, lead }
+}
+
+/** That command written again without its value */
+function ghText({ verb, name, named, flags, lead }) {
+  const file = flags.some(([f]) => f === "env-file")
+  const words = flags.map(([f, v]) => `--${f}${v === undefined ? "" : ` ${/^[\w./,-]+$/.test(v) ? v : JSON.stringify(v)}`}`)
+  return [lead, "gh secret", verb, name ?? (file && !named ? "" : "<name>"), ...words].filter(Boolean).join(" ")
+}
+
 /** Which check a command has: { kind, …what it looks for }, or undefined */
 function checkFor(command, root) {
   let words = after(command, /\bgh\s+pr\s+merge\b/i)
@@ -61,6 +101,14 @@ function checkFor(command, root) {
   if (/\bsupabase\s+(?:db\s+push|migration\s+up)\b/i.test(command) && !/--db-url|--project-ref/.test(command)) {
     const versions = migrations(root)
     return versions.length ? { kind: "migrations", versions } : undefined
+  }
+  const gh = ghSecret(command)
+  if (gh) {
+    // Not from a file (the names aren't read), not with --no-store (nothing is stored), and not from another folder or host
+    if (!gh.name || gh.lead || gh.flags.some(([f, v]) => f === "env-file" || f === "no-store" || (GH_WHERE.has(f) && v !== undefined && !REF.test(v)))) return undefined
+    const where = gh.flags.filter(([f]) => GH_WHERE.has(f)).flatMap(([f, v]) => (v === undefined ? [`--${f}`] : [`--${f}`, v]))
+    // GitHub stores a secret's name in capitals
+    return { kind: "name", cli: "gh", args: ["secret", "list", "--json", "name", ...where], names: [gh.name.toUpperCase()], want: gh.verb === "set" }
   }
   words = after(command, /\bvercel\s+env\s+(?:add|rm|remove)\b/i)
   if (words) {
@@ -197,7 +245,8 @@ const BEFORE = [
 
 /** One command as a step. A secret's value written into it isn't kept. */
 export function stepOf(command, why, root, now = () => new Date()) {
-  const text = String(command).trim().replace(/(\b(?:secrets\s+set|config:set)\b)([^\n;&|]*)/gi, (_, head, rest) => head + rest.replace(/(\s[A-Za-z_]\w*=)(?:"[^"]*"|'[^']*'|\S+)/g, "$1<value>")).replace(/(\bnetlify\s+env:set\s+\S+\s+)(?!-)(?:"[^"]*"|'[^']*'|\S+)/gi, "$1<value>").slice(0, 500)
+  const gh = ghSecret(String(command))
+  const text = (gh ? ghText(gh) : String(command)).trim().replace(/(\b(?:secrets\s+set|config:set)\b)([^\n;&|]*)/gi, (_, head, rest) => head + rest.replace(/(\s[A-Za-z_]\w*=)(?:"[^"]*"|'[^']*'|\S+)/g, "$1<value>")).replace(/(\bnetlify\s+env:set\s+\S+\s+)(?!-)(?:"[^"]*"|'[^']*'|\S+)/gi, "$1<value>").slice(0, 500)
   const check = checkFor(String(command), root)
   return {
     id: createHash("sha256").update(text).digest("hex").slice(0, 12),

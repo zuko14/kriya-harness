@@ -1,7 +1,7 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync } from "node:fs"
 import { dirname, join } from "node:path"
 
-import { kriyaHome } from "./paths.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 
 // Web search for the agent's web_search tool (Kriya-Tavi docs/kriya-harness/MCP_SERVERS.md §4):
 // DSH's tool asks ctx.web for a search provider; the Kriya profile had none
@@ -49,8 +49,7 @@ export function saveSearchKey(provider, key, home = kriyaHome()) {
   if (!KEY.test(k)) throw new SearchError("That doesn't look like an API key.")
   const path = file(home)
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  writeFileSync(`${path}.saving`, `${JSON.stringify({ provider, key: k })}\n`, { mode: 0o600 })
-  renameSync(`${path}.saving`, path)
+  writeAtomic(path, `${JSON.stringify({ provider, key: k })}\n`)
   return searchStatus(home)
 }
 

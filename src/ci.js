@@ -1,6 +1,5 @@
-import { createHash } from "node:crypto"
-import { globSync, mkdirSync, readdirSync, readFileSync } from "node:fs"
-import { join, posix } from "node:path"
+import { globSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs"
+import { join, posix, sep } from "node:path"
 
 import { snapshot, trackedRoot } from "./checkpoints.js"
 import { SECRET_RULES } from "./gates/detectors.js"
@@ -9,6 +8,7 @@ import { personsOnly } from "./release.js"
 import { kriyaHome, writeAtomic } from "./paths.js"
 import { probe as probeTools } from "./toolchain.js"
 import { parseYaml } from "./yaml.js"
+import { projectKey } from "./runrecord.js"
 
 // Harness 4.0 H4-10, "Same as CI" (switch repo-tools; `kriya ci` needs none): before a push, the project's GitHub
 // workflow files against this computer and against what really ran here. Everything is read: no workflow is edited or
@@ -64,11 +64,11 @@ function combinations(matrix) {
 }
 
 const EXPRESSION = /\$\{\{([\s\S]*?)\}\}/g
-/** The text with the matrix's values in it */
-const filled = (text, combo) =>
+/** The text with the values of the matrix and of literal inputs in it. @param {{ matrix?: object, inputs?: object }} scope */
+const filled = (text, scope) =>
   String(text ?? "").replace(EXPRESSION, (whole, inner) => {
-    const path = /^\s*matrix((?:\.[\w-]+)+)\s*$/.exec(inner)?.[1].slice(1).split(".")
-    const value = path?.reduce((v, k) => (isMap(v) ? v[k] : undefined), combo)
+    const path = /^\s*((?:matrix|inputs)(?:\.[\w-]+)+)\s*$/.exec(inner)?.[1].split(".")
+    const value = path?.reduce((v, k) => (isMap(v) && Object.hasOwn(v, k) ? v[k] : undefined), scope)
     return value === undefined || typeof value === "object" ? whole : String(value)
   })
 /** What an expression refers to, by name: a literal in it isn't repeated */
@@ -87,8 +87,24 @@ function assignments(line) {
   return { names, rest }
 }
 
+// F4-06: how deep a repository's own workflows and actions are followed, and how many calls in all
+const MAX_DEPTH = 4
+const MAX_CALLS = 500
+/** What a call hands over: literal values, or a default where it gives none. One only GitHub works out stays unknown, and so does all that uses it */
+function inputsOf(declared, given, scope) {
+  const all = {}
+  for (const [name, input] of Object.entries(isMap(declared) ? declared : {})) {
+    const value = isMap(given) && Object.hasOwn(given, name) ? given[name] : input?.default
+    if (value === undefined || value === null || typeof value === "object") continue
+    const text = filled(value, scope)
+    if (!text.includes("${{")) all[name] = text
+  }
+  return all
+}
+
 /**
- * What the project's workflow files do on a push or a pull request.
+ * What the project's workflow files do on a push or a pull request, its own reusable workflows and composite actions
+ * (`./…`) followed. Nothing from another repository is read.
  * @param {string} root
  */
 export function readCi(root) {
@@ -108,9 +124,36 @@ export function readCi(root) {
   const names = (vars) => {
     if (isMap(vars)) for (const [name, value] of Object.entries(vars)) env.set(name, env.get(name) || /\$\{\{[^}]*\bsecrets\./.test(String(value)))
   }
+  const called = new Set()
+  let calls = 0
+  /** A `./…` file of this repository, as the first of `names` that is there: its map, or why it isn't read */
+  const local = (uses, names, chain) => {
+    for (const name of names) {
+      const path = join(root, uses, name)
+      let real
+      try {
+        real = realpathSync(path)
+      } catch {
+        continue
+      }
+      // By its real path: dots and links alike
+      if (!real.startsWith(realpathSync(root) + sep)) return { why: ", outside this repository" }
+      if (chain.includes(real)) return { why: ", which calls itself" }
+      if (chain.length > MAX_DEPTH) return { why: `, nested more than ${MAX_DEPTH} deep` }
+      if (++calls > MAX_CALLS) return { why: `, past the first ${MAX_CALLS} calls` }
+      try {
+        const value = parseYaml(read(real) ?? "")
+        if (isMap(value)) return { value, real }
+      } catch {
+        // Said below, as one that can't be read
+      }
+      return { why: ", which Kriya can't read" }
+    }
+    return { why: "" }
+  }
 
+  const unread = new Map()
   for (const file of files) {
-    const at = (job) => `${file}, job ${job}`
     let flow
     try {
       flow = parseYaml(read(join(dir, file)) ?? "")
@@ -121,14 +164,35 @@ export function readCi(root) {
     }
     const events = isMap(flow.on) ? Object.keys(flow.on) : list(flow.on).map(String)
     if (!events.some((e) => /^(?:push|pull_request|pull_request_target|merge_group)$/.test(e))) {
-      skip(`${file}: doesn't start on a push or a pull request (${events.join(", ")})`)
+      unread.set(file, `${file}: doesn't start on a push or a pull request (${events.join(", ")})`)
+      skip(unread.get(file))
       continue
     }
+    workflow(flow, { file, inputs: {}, chain: [realpathSync(join(dir, file))] })
+  }
+  // One that was read because another calls it is compared there
+  for (const file of called) if (unread.has(file)) notCompared.splice(notCompared.indexOf(unread.get(file)), 1)
+
+  /** One workflow's jobs. `under`: the job that calls it; `chain`: the files that led here */
+  function workflow(flow, { file, under = "", inputs, chain }) {
+    const at = (job) => `${file}, job ${job}`
     names(flow.env)
-    for (const [id, job] of Object.entries(flow.jobs)) {
+    for (const [name, job] of Object.entries(flow.jobs)) {
       if (!isMap(job) || job.if === false) continue
+      const id = `${under}${name}`
       if (job.uses) {
-        skip(`${at(id)}: another workflow (${job.uses})`)
+        const own = /^\.\//.test(job.uses) ? local(job.uses, [""], chain) : { why: "" }
+        const on = own.value?.on
+        const call = isMap(on) ? on.workflow_call : undefined
+        const takes = isMap(own.value?.jobs) && (isMap(on) ? "workflow_call" in on : list(on).includes("workflow_call"))
+        if (!takes) {
+          skip(`${at(id)}: another workflow (${job.uses})${own.why ?? ", which takes no calls"}`)
+          continue
+        }
+        called.add(posix.basename(job.uses))
+        const combos = combinations(job.strategy?.matrix)
+        if (!combos) skip(`${at(id)}: a matrix only GitHub works out`)
+        for (const matrix of combos ?? [{}]) workflow(own.value, { file, under: `${id} / `, inputs: inputsOf(call?.inputs, job.with, { matrix, inputs }), chain: [...chain, own.real] })
         continue
       }
       names(job.env)
@@ -141,62 +205,73 @@ export function readCi(root) {
       }
       const combos = combinations(job.strategy?.matrix)
       if (!combos) skip(`${at(id)}: a matrix only GitHub works out`)
-      for (const combo of combos ?? [{}]) {
-        const labels = (isMap(job["runs-on"]) ? list(job["runs-on"].labels) : list(job["runs-on"])).map((l) => filled(l, combo))
+      for (const matrix of combos ?? [{}]) {
+        const scope = { matrix, inputs }
+        const labels = (isMap(job["runs-on"]) ? list(job["runs-on"].labels) : list(job["runs-on"])).map((l) => filled(l, scope))
         const system = labels.map(systemOf).find(Boolean)
         if (system) systems.add(system)
         else skip(`${at(id)}: the runner ${expressionIn(labels.join(" ")) ?? (labels.join(", ") || "(none named)")}`)
 
-        list(job.steps).forEach((step) => {
-          if (!isMap(step) || step.if === false) return
-          names(step.env)
-          for (const [, inner] of JSON.stringify(step).matchAll(EXPRESSION)) for (const [, secret] of inner.matchAll(/\bsecrets\.([\w-]+)/g)) if (!env.has(secret) && !isMap(step.env)) env.set(secret, true)
-          if (typeof step.uses === "string") {
-            const action = step.uses.split("@")[0]
-            const setup = SETUP[action]
-            if (setup) runtime(step.with ?? {}, setup, combo, id, at(id))
-            else if (!PLUMBING.test(action)) skip(`${at(id)}: the action ${action}`)
-            return
-          }
-          if (typeof step.run !== "string") return
-          const title = step.name ? ` (${step.name})` : ""
-          const run = filled(step.run, combo).replace(/\\\r?\n\s*/g, " ")
-          const where = filled(step["working-directory"] ?? job.defaults?.run?.["working-directory"] ?? flow.defaults?.run?.["working-directory"] ?? "", combo)
-          const shell = String(step.shell ?? job.defaults?.run?.shell ?? flow.defaults?.run?.shell ?? "").split(" ")[0]
-          const unknown = expressionIn(run) ?? expressionIn(where)
-          if (unknown) return void skip(`${at(id)}: a step that uses ${unknown}${title}`)
-          if (CONTROL.test(run)) return void skip(`${at(id)}: a step with shell control lines${title}`)
-          if (shell && !/^(?:bash|sh|pwsh|powershell|cmd)$/.test(shell)) return void skip(`${at(id)}: a step written for ${shell}${title}`)
-          let folder = posix.normalize(where || ".")
-          for (const line of run.split(/\r?\n/).map((l) => l.trim())) {
-            if (!line || /^(?:#|set\s+[-+]|true$|:$)/.test(line)) continue
-            const cd = /^cd\s+([\w./-]+)$/.exec(line)
-            const set = /^export\s+([A-Za-z_]\w*)=/.exec(line)
-            if (cd) folder = posix.join(folder, cd[1])
-            else if (set) env.set(set[1], env.get(set[1]) ?? false)
-            else if (/\$\{?GITHUB_(?:ENV|PATH|OUTPUT|STEP_SUMMARY)/.test(line)) skip(`${at(id)}: a line that sets things for later steps${title}`)
-            else if (!/^(?:echo|printf|Write-Host)\b[^>|&;]*$/.test(line)) {
-              const { names: own, rest } = assignments(line)
-              for (const name of own) env.set(name, env.get(name) ?? false)
-              const command = tidy(rest)
-              const place = folder === "." ? "" : folder.replace(/\/$/, "")
-              const key = `${place}\0${command}`
-              const known = commands.get(key) ?? { run: unsecret(command), dir: place, jobs: [], systems: [], kind: kindOf(root, command, place), plain: !own.length && unsecret(command) === command && !/\$\{?(?:GITHUB|RUNNER)_|\$env:/.test(command), ...(step.if !== undefined && { conditional: true }) }
-              if (!known.jobs.includes(id)) known.jobs.push(id)
-              if (system && !known.systems.includes(system)) known.systems = [...known.systems, system].sort()
-              commands.set(key, known)
-            }
-          }
-        })
+        const defaults = { ...(isMap(flow.defaults?.run) && flow.defaults.run), ...(isMap(job.defaults?.run) && job.defaults.run) }
+        steps(job.steps, { id, place: at(id), scope, system, defaults, chain })
       }
     }
   }
 
-  function runtime(given, [tool, input], combo, job, place) {
-    let version = given[input] === undefined ? undefined : filled(given[input], combo)
+  /** The steps of a job, or of a composite action it uses (then `conditional` when that is) */
+  function steps(all, { id, place: at, scope, system, defaults, chain, conditional = false }) {
+    list(all).forEach((step) => {
+      if (!isMap(step) || step.if === false) return
+      names(step.env)
+      for (const [, inner] of JSON.stringify(step).matchAll(EXPRESSION)) for (const [, secret] of inner.matchAll(/\bsecrets\.([\w-]+)/g)) if (!env.has(secret) && !isMap(step.env)) env.set(secret, true)
+      if (typeof step.uses === "string") {
+        const action = step.uses.split("@")[0]
+        const setup = SETUP[action]
+        if (setup) runtime(step.with ?? {}, setup, scope, id, at)
+        else if (/^\.\//.test(action)) {
+          const own = local(step.uses, ["action.yml", "action.yaml"], chain)
+          if (own.value?.runs?.using === "composite") steps(own.value.runs.steps, { id, place: at, scope: { inputs: inputsOf(own.value.inputs, step.with, scope) }, system, defaults: {}, chain: [...chain, own.real], conditional: conditional || step.if !== undefined })
+          else skip(`${at}: the action ${action}${own.why ?? ", which isn't made of steps"}`)
+        } else if (!PLUMBING.test(action)) skip(`${at}: the action ${action}`)
+        return
+      }
+      if (typeof step.run !== "string") return
+      const title = step.name ? ` (${step.name})` : ""
+      const run = filled(step.run, scope).replace(/\\\r?\n\s*/g, " ")
+      const where = filled(step["working-directory"] ?? defaults["working-directory"] ?? "", scope)
+      const shell = String(step.shell ?? defaults.shell ?? "").split(" ")[0]
+      const unknown = expressionIn(run) ?? expressionIn(where)
+      if (unknown) return void skip(`${at}: a step that uses ${unknown}${title}`)
+      if (CONTROL.test(run)) return void skip(`${at}: a step with shell control lines${title}`)
+      if (shell && !/^(?:bash|sh|pwsh|powershell|cmd)$/.test(shell)) return void skip(`${at}: a step written for ${shell}${title}`)
+      let folder = posix.normalize(where || ".")
+      for (const line of run.split(/\r?\n/).map((l) => l.trim())) {
+        if (!line || /^(?:#|set\s+[-+]|true$|:$)/.test(line)) continue
+        const cd = /^cd\s+([\w./-]+)$/.exec(line)
+        const set = /^export\s+([A-Za-z_]\w*)=/.exec(line)
+        if (cd) folder = posix.join(folder, cd[1])
+        else if (set) env.set(set[1], env.get(set[1]) ?? false)
+        else if (/\$\{?GITHUB_(?:ENV|PATH|OUTPUT|STEP_SUMMARY)/.test(line)) skip(`${at}: a line that sets things for later steps${title}`)
+        else if (!/^(?:echo|printf|Write-Host)\b[^>|&;]*$/.test(line)) {
+          const { names: own, rest } = assignments(line)
+          for (const name of own) env.set(name, env.get(name) ?? false)
+          const command = tidy(rest)
+          const place = folder === "." ? "" : folder.replace(/\/$/, "")
+          const key = `${place}\0${command}`
+          const known = commands.get(key) ?? { run: unsecret(command), dir: place, jobs: [], systems: [], kind: kindOf(root, command, place), plain: !own.length && unsecret(command) === command && !/\$\{?(?:GITHUB|RUNNER)_|\$env:/.test(command), ...((conditional || step.if !== undefined) && { conditional: true }) }
+          if (!known.jobs.includes(id)) known.jobs.push(id)
+          if (system && !known.systems.includes(system)) known.systems = [...known.systems, system].sort()
+          commands.set(key, known)
+        }
+      }
+    })
+  }
+
+  function runtime(given, [tool, input], scope, job, place) {
+    let version = given[input] === undefined ? undefined : filled(given[input], scope)
     const from = given[`${input}-file`]
     if (version === undefined && from) {
-      const text = read(join(root, filled(from, combo))) ?? ""
+      const text = read(join(root, filled(from, scope))) ?? ""
       version = /(^|\/)go\.mod$/.test(from) ? /^go\s+([\d.]+)/m.exec(text)?.[1] : /^\s*v?(\d[\w.]*)\s*$/.exec(text)?.[1]
       if (!version) return void skip(`${place}: ${RUNTIME[tool]}'s version in ${from}`)
     }
@@ -314,7 +389,7 @@ export function ciCovers(root, command, dir = "", ci = readCi(root)) {
 
 /* ───────────────────────────── what ran here ───────────────────────────── */
 
-const ranFile = (root) => join(kriyaHome(), "ran", `${createHash("sha256").update(root).digest("hex").slice(0, 16)}.json`)
+const ranFile = (root) => join(kriyaHome(), "ran", `${projectKey(root)}.json`)
 function readRan(root) {
   try {
     const value = JSON.parse(readFileSync(ranFile(root), "utf8"))

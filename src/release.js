@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
 
 import { localUrl } from "./browser.js"
 import { DETECTORS, findSecrets } from "./gates/detectors.js"
 import { judgeA11y, judgeUi, uiReports } from "./gates/ui.js"
-import { kriyaHome } from "./paths.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 import { projectRoot } from "./skill-switches.js"
 import { looked, prepared, SAID, stateText, stepOf, waitingText, withStep } from "./steps.js"
+import { projectKey } from "./runrecord.js"
 
 // Harness 2.0 W17, production delivery (Kriya-Tavi docs/kriya-harness/
 // upgrade_2.0/DELIVERY_AND_STABILITY.md §1–4; WD-21, WD-22).
@@ -24,7 +25,7 @@ import { looked, prepared, SAID, stateText, stepOf, waitingText, withStep } from
 export class ReleaseError extends Error {}
 
 const sha = (text) => createHash("sha256").update(text).digest("hex")
-export const projectKey = (root) => sha(root).slice(0, 16)
+export { projectKey }
 const releaseFile = () => join(kriyaHome(), "release.json")
 export const releasesDir = () => join(kriyaHome(), "releases")
 const stateFile = (key) => join(releasesDir(), `${key}.json`)
@@ -38,9 +39,7 @@ function readJson(file, fallback) {
 }
 function writeJson(file, value) {
   mkdirSync(dirname(file), { recursive: true })
-  const temp = `${file}.${process.pid}.tmp`
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
-  renameSync(temp, file)
+  writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`)
 }
 
 /* ───────────────────────────── settings ───────────────────────────── */
@@ -275,6 +274,7 @@ export const PERSONS_ONLY = [
   [new RegExp(String.raw`\bsupabase\s+db\s+push\b(?![^\n]*(?:--local\b|${LOCAL_DB}))`, "i"), "applies migrations to a hosted database"],
   [new RegExp(String.raw`\bsupabase\s+db\s+reset\b(?=[^\n]*(?:--linked\b|${REMOTE_DB}))`, "i"), "resets a hosted database"],
   [/\bsupabase\s+migration\s+up\b[^\n]*--linked/i, "applies migrations to a hosted database"],
+  [/\bgh\s+secret\s+(?:(?:-R|--repo)(?:\s+|=)\S+\s+)?(?:set|delete|remove)\b/i, "changes secrets on GitHub"],
   [/\bprisma\s+(migrate\s+(deploy|reset)|db\s+push)\b/i, "changes the schema of the database DATABASE_URL points at"],
   [/\b(drizzle-kit|knex|sequelize|typeorm|alembic|flyway|liquibase)\b[^\n]*\b(migrate|push|upgrade|migration:run)\b/i, "runs database migrations"],
   [/\b(vercel|netlify)\s+env\s+(add|rm|remove|set|unset|pull)\b|\bnetlify\s+env:(set|unset|import)\b/i, "changes a deployment's environment variables"],

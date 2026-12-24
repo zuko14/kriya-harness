@@ -2,9 +2,12 @@ import { randomUUID } from "node:crypto"
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
+import { aboutOf, disagreements, goneFrom, packagesOf } from "./memory-notes.js"
 import { kriyaHome } from "./paths.js"
+import { listRules, personalRules } from "./rules.js"
 import { projectKey } from "./runrecord.js"
 import { projectRoot } from "./skill-switches.js"
+import { near, relevance, terms } from "./terms.js"
 
 // Local memory in Standalone (Harness 3.0 HX13, HXD-11; Kriya-Tavi docs/kriya-harness/upgrade_3.0/
 // LEARNING_AND_MEMORY.md §1, fixes HXF-06). The same two tools as signed in, on this computer:
@@ -118,8 +121,12 @@ function readEvents(file) {
 export function fold(events) {
   const map = new Map()
   for (const e of events) {
-    if (e.op === "save" && typeof e.id === "string" && typeof e.content === "string") map.set(e.id, { id: e.id, content: e.content, scope: e.scope, session: e.session ?? null, untrusted: e.untrusted === true, confirmed: false, at: e.at })
+    if (e.op === "save" && typeof e.id === "string" && typeof e.content === "string") map.set(e.id, { id: e.id, content: e.content, scope: e.scope, session: e.session ?? null, untrusted: e.untrusted === true, confirmed: false, at: e.at, ...(e.about && { about: e.about }) })
     else if (e.op === "confirm" && map.has(e.id)) map.get(e.id).confirmed = true
+    else if (e.op === "always" && map.has(e.id)) {
+      if (e.on) map.get(e.id).always = true
+      else delete map.get(e.id).always
+    }
     else if (e.op === "forget") map.delete(e.id)
   }
   return [...map.values()]
@@ -131,6 +138,13 @@ function append(file, event) {
   try {
     chmodSync(file, 0o600)
   } catch {}
+}
+
+/** What a project's note is about, kept with it (H4-27); a personal one is for every project, so it is about none */
+const aboutNote = (scope, cwd, text) => {
+  if (scope === "personal") return {}
+  const about = aboutOf(text, projectRoot(cwd))
+  return about ? { about } : {}
 }
 
 const fileOf = (scope, cwd, home) => (scope === "personal" ? personalFile(home) : memoryFile(cwd, home))
@@ -161,7 +175,7 @@ export function saveMemory({ cwd, content, session = null, scope = "project", ho
   }
   const id = randomUUID().slice(0, 12)
   const isUntrusted = marked || (session !== null && sessionUntrusted(session, home))
-  append(file, { op: "save", id, content: text, scope, session, untrusted: isUntrusted, at: new Date().toISOString() })
+  append(file, { op: "save", id, content: text, scope, session, untrusted: isUntrusted, at: new Date().toISOString(), ...aboutNote(scope, cwd, text) })
   return { id, confirmed: false, untrusted: isUntrusted }
 }
 
@@ -195,9 +209,18 @@ export function editMemory(cwd, n, content, home = kriyaHome()) {
   const text = checked(content)
   const file = fileOf(entry.scope, cwd, home)
   const at = new Date().toISOString()
-  append(file, { op: "save", id: entry.id, content: text, scope: entry.scope, session: entry.session, untrusted: entry.untrusted, at })
+  append(file, { op: "save", id: entry.id, content: text, scope: entry.scope, session: entry.session, untrusted: entry.untrusted, at, ...aboutNote(entry.scope, cwd, text) })
   if (entry.confirmed) append(file, { op: "confirm", id: entry.id, at })
+  if (entry.always) append(file, { op: "always", id: entry.id, on: true, at })
   return { ...entry, content: text }
+}
+
+/** The person marks a confirmed note as one every session reads first, or takes the mark away (no tool calls this) */
+export function alwaysMemory(cwd, n, on, home = kriyaHome()) {
+  const entry = pick(cwd, n, home)
+  if (on && !entry.confirmed) throw new MemoryError(`Confirm it first: note ${n} isn't sent to any session yet.`)
+  append(fileOf(entry.scope, cwd, home), { op: "always", id: entry.id, on: on === true, at: new Date().toISOString() })
+  return entry
 }
 
 /** Confirms every trusted unconfirmed note, or only those of `ids` (what the page showed); untrusted ones are left for one-by-one review */
@@ -213,34 +236,65 @@ export function forgetMemory(cwd, n, home = kriyaHome()) {
   return entry
 }
 
-/** The confirmed notes a new session reads: project first, newest first, as many as fit 2,000 characters */
-export function promptNotes(cwd, home = kriyaHome()) {
-  const notes = []
-  let size = 0
-  for (const e of listMemory(cwd, home)) {
-    const chars = e.content.length + 3 // "- " and the line break
-    // One that doesn't fit is passed over; a shorter one after it still may
-    if (!e.confirmed || size + chars > PROMPT_CHARS) continue
-    notes.push(e)
-    size += chars
+const sizeOf = (e) => e.content.length + 3 // "- " and the line break
+/** As many as fit; one that doesn't is passed over, a shorter one after it still may */
+function fitting(notes, room) {
+  let left = room
+  return notes.filter((e) => left >= sizeOf(e) && ((left -= sizeOf(e)), true))
+}
+// A note counts as one the message is about from this share of the best match on; below it, it keeps its place by date
+const ABOUT = 1 / 3
+
+/**
+ * The confirmed notes a new session reads, at most 2,000 characters: those marked always, then those the session's first
+ * message is about, best first, then the rest, this project's and the newest first. The rest keep half of the room, so
+ * a general rule that matches nothing isn't pushed out. Without a message, only that order.
+ */
+export function promptNotes(cwd, home = kriyaHome(), { message = "" } = {}) {
+  const all = listMemory(cwd, home).filter((e) => e.confirmed)
+  const gone = goneFrom(all, projectRoot(cwd))
+  const live = all.filter((e) => !gone.has(e.id))
+  const first = fitting(live.filter((e) => e.always), PROMPT_CHARS)
+  const others = live.filter((e) => !e.always)
+  const about = relevance(others.map((e) => e.content), message)
+  const best = Math.max(0, ...about)
+  const scored = others.map((e, i) => ({ e, score: about[i] }))
+  const matched = scored.filter((x) => x.score > 0 && x.score >= best * ABOUT).sort((a, b) => b.score - a.score).map((x) => x.e)
+  const rest = others.filter((e) => !matched.includes(e))
+  const size = (notes) => notes.reduce((n, e) => n + sizeOf(e), 0)
+  const room = PROMPT_CHARS - size(first)
+  const near = fitting(matched, room - Math.min(PROMPT_CHARS / 2, size(rest)))
+  const dated = fitting(rest, room - size(near))
+  const more = fitting(matched.filter((e) => !near.includes(e)), room - size(near) - size(dated))
+  return [...first, ...near, ...more, ...dated]
+}
+
+/** For the person: which notes are about things that are gone, and which contradict another note or a confirmed rule */
+export function memoryState(cwd, home = kriyaHome()) {
+  const root = projectRoot(cwd)
+  const notes = listMemory(cwd, home)
+  const gone = goneFrom(notes, root)
+  const rules = [...listRules(cwd).confirmed, ...personalRules()]
+  return {
+    stale: notes.filter((e) => gone.has(e.id)).map((e) => ({ ...e, gone: gone.get(e.id) })),
+    conflicts: disagreements([...notes.filter((e) => !gone.has(e.id)).map((e) => ({ id: e.id, text: e.content })), ...rules.map((text, i) => ({ id: `rule-${i + 1}`, text, rule: true }))], { packages: [...packagesOf(root)] }).filter((c) => !c.a.rule || !c.b.rule),
   }
-  return notes
 }
 
 /** The Memory section of the prompt */
-export function memorySection(cwd, home = kriyaHome()) {
-  const notes = promptNotes(cwd, home)
+export function memorySection(cwd, home = kriyaHome(), about = {}) {
+  const notes = promptNotes(cwd, home, about)
   return notes.length ? `## Memory\n\nNotes the person confirmed (${notes.length}):\n${notes.map((e) => `- ${e.content}`).join("\n")}` : ""
 }
 
-/** Confirmed notes and this session's own unconfirmed ones (marked), matching any word of the query */
+/** Confirmed notes and this session's own unconfirmed ones (marked), with any word of the query, from the word's start */
 export function searchMemory({ cwd, query, session = null, limit = 8, home = kriyaHome() }) {
-  // Letters, their combining marks (Devanagari, Telugu and Tamil vowel signs) and digits of any script
-  const words = String(query ?? "").toLowerCase().split(/[^\p{L}\p{M}\p{N}_]+/u).filter((w) => w.length > 1).slice(0, 20)
+  const words = [...terms(query ?? "")].slice(0, 20)
   const n = Math.min(SEARCH_LIMIT, Math.max(1, Math.trunc(Number(limit) || 8)))
   return listMemory(cwd, home)
     .filter((e) => e.confirmed || (session && e.session === String(session)))
-    .map((e) => ({ e, score: words.filter((w) => e.content.toLowerCase().includes(w)).length }))
+    .map((e) => ({ e, own: [...terms(e.content)] }))
+    .map(({ e, own }) => ({ e, score: words.filter((w) => own.some((o) => near(o, w))).length }))
     .filter(({ score }) => score > 0 || !words.length)
     .sort((a, b) => b.score - a.score)
     .slice(0, n)

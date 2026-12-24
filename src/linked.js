@@ -6,6 +6,7 @@ import { createRepo, RepoError, runner } from "../plugins/repo/repo.js"
 import { repoRoot, treeFile } from "./checkpoints.js"
 import { misfits } from "./compat.js"
 import { fenced, redactText } from "./critic.js"
+import { filteredByProject, filterText, hooksOf } from "./git.js"
 import { gitEnv, kriyaHome, writeAtomic } from "./paths.js"
 import { secretFile } from "./project-secrets.js"
 import { safeRealpath } from "./skill-switches.js"
@@ -367,12 +368,20 @@ export async function openPrs(id, { yes = false, repoFor = repoAt } = {}, home =
     const secret = part.changed.find(secretFile)
     if (secret) throw new LinkedError(`${part.name}: ${secret} holds secrets, so it is never committed. Take it out or ignore it first.`)
   }
-  if (!yes) return { state, parts }
+  // What Git will start as the person's own, outside any sandbox: shown before the yes, and with it
+  const hooks = new Map()
+  for (const part of parts) {
+    const filtered = await filteredByProject(part.dir, part.changed)
+    if (filtered) throw new LinkedError(`${part.name}: ${filterText(filtered)}`)
+    hooks.set(part.name, { commit: await hooksOf("commit", part.dir), push: await hooksOf("push", part.dir) })
+  }
+  const hookLines = [...hooks].flatMap(([name, h]) => [...h.commit.list, ...h.push.list].map((l) => `${name}: ${l.event}: ${l.what}`))
+  if (!yes) return { state, parts, hookLines }
   const plans = []
   for (const part of parts) {
     const repo = repoFor(part.dir)
     if ((await git(part.dir, ["rev-parse", "HEAD^{tree}"])).trim() !== part.files) {
-      const r = await run("git", ["commit", "-m", state.title], part.dir)
+      const r = await run("git", ["commit", "-m", state.title], part.dir, { hooks: hooks.get(part.name).commit })
       if (r.code !== 0) throw new LinkedError(`${part.name}: git commit failed, and nothing was pushed: ${redactText((r.stderr || r.stdout).trim()).slice(0, 400)}`)
       if ((await git(part.dir, ["rev-parse", "HEAD^{tree}"])).trim() !== part.files) throw new LinkedError(`${part.name}: a commit hook changed the files, and nothing was pushed. Check them again: kriya change check ${id}.`)
     }
@@ -382,7 +391,7 @@ export async function openPrs(id, { yes = false, repoFor = repoAt } = {}, home =
   const change = openChange(id, home)
   const saved = (part) => partOf(change, part.name)
   for (const { part, repo } of plans) {
-    await repo.push(part.branch)
+    await repo.push(part.branch, hooks.get(part.name).push)
     if (saved(part).pr) continue
     const others = parts.filter((p) => p !== part).map((p) => `- ${parts.indexOf(p) + 1}. ${p.name}: ${saved(p).pr ?? `branch \`${p.branch}\``}`)
     const after = misfitLines(await fitAfter(state, part.name))
@@ -403,7 +412,7 @@ export async function openPrs(id, { yes = false, repoFor = repoAt } = {}, home =
     saved(part).pr = url
     saveChange(change, home)
   }
-  return { state, parts: parts.map((p) => ({ ...p, pr: saved(p).pr })) }
+  return { state, parts: parts.map((p) => ({ ...p, pr: saved(p).pr })), hookLines }
 }
 
 /** Whether `name` may land now, or a LinkedError saying why not. Kriya never merges: the person does */

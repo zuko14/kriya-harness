@@ -2,7 +2,7 @@
 id: data
 label: Data
 description: Change queries, migrations and data scripts with a rollback
-base: migrate
+base: boost
 effort: high
 verify: required
 paths: ["**/migrations/**", "**/*.sql", "scripts/**", "db/**"]

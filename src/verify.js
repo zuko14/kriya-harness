@@ -1,16 +1,19 @@
-import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync, readdirSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync, readdirSync } from "node:fs"
 import { dirname, join, relative, sep } from "node:path"
 
 import { checkpoint } from "./checkpoints.js"
 import { classify, signature } from "./failure.js"
-import { gitEnv, kriyaHome } from "./paths.js"
+import { failingTests, flake, flakyText } from "./flaky.js"
+import { git as runGit } from "./git.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 import { noteFailure } from "./rules.js"
 import { blastRadius, importGraph, targetedTests } from "./recon.js"
 import { hasBoundaryTest, newSurface, reviewDiff, sentinel } from "./sentinel.js"
 import { canonicalPath, projectRoot } from "./skill-switches.js"
 import { isSource, ladder, saysNothing, silencers, weakenedTest } from "./strict.js"
+import { isTest } from "./test-files.js"
+import { projectKey } from "./runrecord.js"
 
 // The Kriya loop's verify step (H14a, docs/kriya-harness/KRIYA_LOOP.md in
 // the Kriya repository). "Passed" comes only from the exit code of the
@@ -45,7 +48,7 @@ const read = (file) => {
   }
 }
 
-function packageManager(dir) {
+export function packageManager(dir) {
   if (existsSync(join(dir, "pnpm-lock.yaml"))) return "pnpm"
   if (existsSync(join(dir, "yarn.lock"))) return "yarn"
   if (existsSync(join(dir, "bun.lock")) || existsSync(join(dir, "bun.lockb"))) return "bun"
@@ -78,7 +81,14 @@ export function discoverChecks(cwd) {
 // Folders never searched for projects: dependencies, build output, caches, VCS
 const SKIP_DIRS = new Set(["node_modules", "dist", "build", "out", "target", "coverage", "vendor", "venv", "__pycache__"])
 const SAFE_REL = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)?$/
-const PROJECT_FILES = ["package.json", "Makefile", "makefile", "Cargo.toml", "go.mod", "pyproject.toml", "pytest.ini", "deno.json", "deno.jsonc", "gradlew", "pom.xml"]
+const PROJECT_FILES = ["package.json", "Makefile", "makefile", "Cargo.toml", "go.mod", "pyproject.toml", "pytest.ini", "deno.json", "deno.jsonc", "gradlew", "mvnw", "pom.xml", "build.gradle", "build.gradle.kts", "phpunit.xml", "phpunit.xml.dist", "composer.json", ".rspec", "Gemfile"]
+const dotnetProject = (dir) => {
+  try {
+    return readdirSync(dir).some((name) => /\.(sln|slnx|csproj|fsproj)$/i.test(name))
+  } catch {
+    return false
+  }
+}
 
 /** Subfolders (one or two levels down, at most 5) that hold a project, as safe relative paths */
 export function projectFolders(root, limit = 5) {
@@ -93,7 +103,7 @@ export function projectFolders(root, limit = 5) {
       return []
     }
   }
-  const isProject = (dir) => PROJECT_FILES.some((f) => existsSync(join(dir, f)))
+  const isProject = (dir) => PROJECT_FILES.some((f) => existsSync(join(dir, f))) || dotnetProject(dir)
   for (const a of list(root)) {
     if (out.length >= limit) break
     if (isProject(join(root, a))) {
@@ -138,7 +148,12 @@ function checksIn(dir) {
   const deno = read(join(dir, "deno.json")) ?? read(join(dir, "deno.jsonc"))
   if (deno && /"test"\s*:/.test(deno)) add("deno task test", "deno.json task \"test\"")
   if (existsSync(join(dir, "gradlew"))) add("./gradlew test", "Gradle wrapper")
+  else if (existsSync(join(dir, "mvnw"))) add("./mvnw -q test", "Maven wrapper")
   else if (existsSync(join(dir, "pom.xml"))) add("mvn -q test", "pom.xml")
+  else if (existsSync(join(dir, "build.gradle")) || existsSync(join(dir, "build.gradle.kts"))) add("gradle test", "build.gradle")
+  if (dotnetProject(dir)) add("dotnet test", ".NET project")
+  if (existsSync(join(dir, "phpunit.xml")) || existsSync(join(dir, "phpunit.xml.dist")) || /"phpunit\/phpunit"/.test(read(join(dir, "composer.json")) ?? "")) add("php vendor/bin/phpunit", "PHPUnit configuration")
+  if (existsSync(join(dir, ".rspec")) || /^[ \t]*gem\s+["']rspec/m.test(read(join(dir, "Gemfile")) ?? "")) add("bundle exec rspec", "RSpec configuration")
   return found
 }
 
@@ -157,9 +172,7 @@ function readChecks() {
 
 function writeJson(file, value) {
   mkdirSync(dirname(file), { recursive: true })
-  const temp = `${file}.${process.pid}.tmp`
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
-  renameSync(temp, file)
+  writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`)
 }
 
 /**
@@ -247,15 +260,13 @@ export function clearCheck(cwd) {
 // contents) is taken with read-only git commands (no objects written, no
 // index refresh), so Read only stays read-only. Outside a repository there
 // is none, and a pass stays a pass.
-const git = (cwd, args, input, encoding = "utf8") =>
-  new Promise((done) => {
-    const child = execFile("git", args, { cwd, encoding, env: gitEnv({ GIT_OPTIONAL_LOCKS: "0" }), maxBuffer: 64 * 1024 * 1024 }, (error, stdout) =>
-      done(error ? null : stdout)
-    )
-    // A git that ends early closes the pipe; its exit code says why
-    child.stdin?.on("error", () => {})
-    if (input !== undefined) child.stdin?.end(input)
-  })
+const git = async (cwd, args, input, encoding = "utf8") => {
+  const { code, stdout } = await runGit(args, { cwd, encoding, input, env: { GIT_OPTIONAL_LOCKS: "0" } })
+  return code === 0 ? stdout : null
+}
+
+/** A tree's fingerprint: HEAD, git's status text and the blob ids of what is changed there. Release notes (H4-37) ask it of a commit */
+export const fingerprintOf = (head, status, blobs) => createHash("sha256").update(`${head}\0${status}\0${blobs}`).digest("hex").slice(0, 16)
 
 /**
  * @returns {Promise<{ fingerprint: string, changed: string[] } | undefined>}
@@ -275,22 +286,17 @@ export async function workTree(cwd, base = "HEAD") {
   const changed = [...new Set([...open, ...committed.split("\0").filter(Boolean)])]
   // The fingerprint names HEAD, which holds what was committed: the same work gives the same one whatever the base
   const present = open.filter((rel) => existsSync(join(root, rel)))
-  const fingerprint = createHash("sha256").update(`${head}\0${status}\0${await contents(root, present)}`).digest("hex").slice(0, 16)
-  return { fingerprint, changed: changed.sort() }
+  return { fingerprint: fingerprintOf(head, status, await contents(root, present)), changed: changed.sort() }
 }
 
-// Files that decide what "passing" means: tests and the checks' own config.
+// Files that decide what "passing" means: tests (src/test-files.js) and the checks' own config, here.
 // A pass that changed one is still a pass, but the person is told which
 const CHECK_FILE = [
-  /(^|\/)(tests?|__tests__|spec|specs)\//,
-  /\.(test|spec)\.[^/]+$/,
-  /(^|\/)test_[^/]+\.py$/,
-  /_test\.(go|py|rs)$/,
   /(^|\/)(package\.json|Makefile|makefile|pytest\.ini|pyproject\.toml|setup\.cfg|tox\.ini|Cargo\.toml|go\.mod|deno\.jsonc?|conftest\.py)$/,
   /(^|\/)(jest|vitest|playwright|karma|mocha)\.config\.[^/]+$/,
   /(^|\/)\.mocharc[^/]*$/,
 ]
-export const checkFiles = (paths) => paths.filter((p) => CHECK_FILE.some((re) => re.test(p)))
+export const checkFiles = (paths) => paths.filter((p) => isTest(p) || CHECK_FILE.some((re) => re.test(p)))
 
 /**
  * What the changed paths hold now, one line each. git hashes the files; a path it can't hash (a symlinked folder, a
@@ -404,7 +410,7 @@ export async function holdInvariants(cwd, sessionId) {
  * HEAD, so outside a repository none of this applies.
  * @returns {Promise<undefined | { exitCode: number | null, timedOut: boolean, output: string, command: string, kind?: string, level?: number }>}
  */
-async function strictBefore(cwd, plan, work, run, defensive, seen = {}, check) {
+async function strictBefore(cwd, plan, work, run, defensive, seen = {}, check, tiered) {
   const root = await gitRoot(cwd)
   if (!root || !work?.changed.length) return undefined
   const base = baseOf(plan)
@@ -414,7 +420,7 @@ async function strictBefore(cwd, plan, work, run, defensive, seen = {}, check) {
   const checks = new Set(checkFiles(work.changed))
   for (const rel of checks) {
     const before = await head(rel)
-    const why = before !== null && !/(package\.json|Makefile|makefile|\.toml|\.ini|\.cfg|go\.mod|deno\.jsonc?|\.config\.[^/]+|\.mocharc[^/]*)$/.test(rel) && weakenedTest(before, fileNow(join(root, rel)))
+    const why = before !== null && !/(package\.json|Makefile|makefile|\.toml|\.ini|\.cfg|go\.mod|deno\.jsonc?|\.config\.[^/]+|\.mocharc[^/]*)$/.test(rel) && weakenedTest(before, fileNow(join(root, rel)), rel)
     if (why) return refusal("tests changed", "the test files", `${rel} was weakened: ${why}. Put the test back and fix the code; adding tests is fine.`)
   }
   for (const rel of work.changed.filter((f) => isSource(f) && !checks.has(f))) {
@@ -437,7 +443,7 @@ async function strictBefore(cwd, plan, work, run, defensive, seen = {}, check) {
   const local = (rel) => (here === top ? rel : relative(here, join(top, rel)).split(sep).join("/"))
   const targeted = []
   let unsaid = false
-  for (const rung of ladder(here === top ? root : here, work.changed.map(local), tests.map(local), neighbours.map(local), undefined, { top: here === top ? root : top, check })) {
+  for (const rung of ladder(here === top ? root : here, work.changed.map(local), tests.map(local), neighbours.map(local), undefined, { top: here === top ? root : top, check, tiered })) {
     const result = await run(rung.command)
     if (result.aborted) throw new VerifyError("The check was stopped.")
     if (result.exitCode === 0 && !result.timedOut) {
@@ -514,7 +520,6 @@ async function strictAfter(cwd, sessionId, plan, work, check, run, runCheck, def
 
 /* ───────────────────────────── progress ───────────────────────────── */
 
-const projectKey = (root) => createHash("sha256").update(root).digest("hex").slice(0, 16)
 const SESSION = /^[A-Za-z0-9_-]{1,128}$/
 
 export function progressFiles(root, sessionId) {
@@ -603,9 +608,10 @@ function renderProgress(progress) {
     lines.push("")
   }
   for (const s of steps) lines.push(`- ${s.step}: ${s.status} (${s.attempts} run${s.attempts === 1 ? "" : "s"})${s.settled ? ", then the check passed" : ""}`)
+  if (progress.exits) lines.push("", `## At the end of the turn (${progress.exits.mode})`, "", ...progress.exits.results.flatMap((r) => [`- ${r.name}: ${r.state} · ${r.why}`, ...(r.confirm ?? []).map((l) => `  - to confirm: ${l}`)]))
   lines.push("", "## Runs", "")
   for (const run of progress.runs)
-    lines.push(`- ${run.at} · ${run.step} · ${run.status} · exit ${run.exitCode ?? "none"}${run.timedOut ? " (timed out)" : ""} · ${run.durationMs} ms · \`${run.command}\``)
+    lines.push(`- ${run.at} · ${run.step} · ${run.status} · exit ${run.exitCode ?? "none"}${run.timedOut ? " (timed out)" : ""} · ${run.durationMs} ms · \`${run.command}\`${run.flaky ? ` · ${flakyText(run)}` : ""}`)
   return `${lines.join("\n")}\n`
 }
 
@@ -639,22 +645,41 @@ export const normalStep = (step) => (typeof step === "string" ? step : "").repla
 export const stepLabel = (plan, n) => normalStep(`${n} ${plan.steps[n - 1].title}`)
 
 /**
+ * The project's confirmed check and how it is run, or undefined without one.
+ * @param {(command: string, limits?: { workdir?: string }) => Promise<any>} run
+ * @param {ReturnType<typeof confirmedCheck>} [given] Kriya's own code hands over the check: a campaign's copy has none saved for its folder
+ */
+export function checkRunner(cwd, run, given) {
+  const check = given ?? confirmedCheck(cwd)
+  if (!check) return undefined
+  // A check Kriya found is written from the project's top folder, so it runs there, also in a session opened
+  // in a subfolder (a monorepo's package); a command the person typed runs in the session's folder
+  const fromTop = check.auto || (check.command.startsWith("cd ") && discoverChecks(cwd).some((c) => c.command === check.command))
+  return { check, runCheck: async () => check.starter ? (await import("./starter.js")).runStarter(check.starter, { root: check.root, run }) : (fromTop ? run(check.command, { workdir: check.root }) : run(check.command)) }
+}
+
+/** The files this work changed, against the commit it started from: the plan's, else the one before the agent's own commits */
+export async function changedWork(cwd, plan, since, tree = workTree) {
+  // `since`: a commit the agent made after it isn't the person's word on a changed test, so the tests are those of then
+  const own = since && since !== (await git(cwd, ["rev-parse", "--verify", "-q", "HEAD"]))?.trim() ? since : undefined
+  const base = baseOf(baseOf(plan) === "HEAD" ? { base: own } : plan)
+  return { base, work: await (base === "HEAD" ? tree(cwd) : tree(cwd, base)) }
+}
+
+/**
  * Runs the project's confirmed check for one step and records it.
  * @param {{ cwd: string, sessionId: string, step?: string, run: (command: string, limits?: { timeoutMs?: number, workdir?: string }) => Promise<{ exitCode: number | null, timedOut: boolean, aborted?: boolean, output: string }>, now?: () => Date, tree?: (cwd: string) => Promise<{ fingerprint: string, changed: string[] } | undefined>, v2?: { readOnly?: boolean }, guard?: boolean, since?: string }} input
  *   run executes the command under the session's own sandbox (the tool passes DSH's shell)
  *   v2 (loop v2, KRIYA_LOOP_V2=on): a failure's class and excerpt, a pass that changed tests re-run on the originals, repeated failures proposed as rules
  *   guard (KRIYA_LOOP_GUARD=on): a failure's class and excerpt too, with its signature, and the excerpt kept in the run so a resumed step can use it
  *   since: the commit HEAD was on when the person last wrote; without a plan's base, changed tests are compared with it
+ *   check: the check to run instead of the folder's saved one (src/campaigns.js); no tool passes it
  *   strict (KRIYA_STRICT_LOOP=on): the checks of strictBefore and strictAfter around the person's check; never in Read only
  */
-export async function verifyStep({ cwd, sessionId, step, run, now = () => new Date(), tree = workTree, v2, guard, strict, gates, expect, since }) {
+export async function verifyStep({ cwd, sessionId, step, run, now = () => new Date(), tree = workTree, v2, guard, strict, gates, expect, since, check: given }) {
   const label = normalStep(step)
-  const check = confirmedCheck(cwd)
+  const { check, runCheck } = checkRunner(cwd, run, given) ?? {}
   if (!check) return { status: "not configured", step: label, suggestions: discoverChecks(cwd) }
-  // A check Kriya found is written from the project's top folder, so it runs there, also in a session opened
-  // in a subfolder (a monorepo's package); a command the person typed runs in the session's folder
-  const fromTop = check.auto || (check.command.startsWith("cd ") && discoverChecks(cwd).some((c) => c.command === check.command))
-  const runCheck = async () => check.starter ? (await import("./starter.js")).runStarter(check.starter, { root: check.root, run }) : (fromTop ? run(check.command, { workdir: check.root }) : run(check.command))
   const recorded = readProgress(check.root, sessionId)
   const before = verdict(recorded).steps.find((s) => s.step === label)
   const last = before?.status === "blocked" ? recorded.runs.findLast((r) => r.step === label) : undefined
@@ -664,10 +689,7 @@ export async function verifyStep({ cwd, sessionId, step, run, now = () => new Da
   // The files this run checks, taken before the command (a check that writes
   // files, e.g. a build, doesn't make its own pass stale)
   const planned = readProgress(check.root, sessionId).plan
-  // `since`: a commit the agent made after it isn't the person's word on a changed test, so the tests are those of then
-  const own = since && since !== (await git(cwd, ["rev-parse", "--verify", "-q", "HEAD"]))?.trim() ? since : undefined
-  const base = baseOf(baseOf(planned) === "HEAD" ? { base: own } : planned)
-  const work = await (base === "HEAD" ? tree(cwd) : tree(cwd, base))
+  const { base, work } = await changedWork(cwd, planned, since, tree)
   // The changed tests whose exact change the person approved, read with the files this run checks (H4-02)
   const accepted = await (await import("./expectations.js")).approvedChanges(cwd, checkFiles(work?.changed ?? []), base)
   const isAccepted = (rel) => accepted.some((a) => a.path === rel)
@@ -676,7 +698,7 @@ export async function verifyStep({ cwd, sessionId, step, run, now = () => new Da
   const hard = strict && !strict.readOnly && expect !== "red"
   const plan = hard && planned ? { ...planned, ...(base !== "HEAD" && { base }) } : undefined
   const seen = {}
-  const early = hard ? await strictBefore(cwd, plan, work, run, strict.defensive, seen, check.command) : undefined
+  const early = hard ? await strictBefore(cwd, plan, work, run, strict.defensive, seen, check.command, strict.tiered) : undefined
   // Tiered tests (--tiered-tests): a step that isn't the plan's last open one passes on its targeted
   // tests; the step that would finish the plan always runs the person's whole confirmed check, so
   // "verified" still means that check exited 0 on the final tree
@@ -764,6 +786,11 @@ export async function verifyStep({ cwd, sessionId, step, run, now = () => new Da
   // What a refused change was compared with, so the person is shown the same (H4-02)
   const against = status === "fail" && (weakened || checked.kind === "tests changed") ? (await git(cwd, ["rev-parse", "--verify", "-q", base]))?.trim() : undefined
   const sig = guard && failure ? createHash("sha256").update(signature(check.command, failure)).digest("hex").slice(0, 16) : undefined
+  // Flaky, or broken? (H4-32): what the command itself answered on these files, whatever else then failed the step
+  const answer = v2 && !result.own && expect !== "red" ? { command: result.command ?? check.command, status: passes(result) ? "pass" : "fail" } : undefined
+  const targeted = v2 && seen.targeted !== answer?.command ? seen.targeted : undefined
+  const mark = flake(recorded.runs, { ...answer, tree: work?.fingerprint, targeted, ...(answer?.status === "fail" && { kind: classify(result).kind }) })
+  const failing = answer?.status === "fail" && work ? failingTests(result.output, await gitRoot(cwd), [cwd, check.root]) : []
   const progress = recordRun(check.root, sessionId, {
     at: started.toISOString(),
     step: label,
@@ -783,6 +810,9 @@ export async function verifyStep({ cwd, sessionId, step, run, now = () => new Da
     ...(checked.red && { red: true }),
     ...(checked.tiered && { scope: "targeted" }),
     ...(check.starter && { starter: check.starter.behaviours.length }),
+    ...(targeted && { targeted }),
+    ...(failing.length && { failing }),
+    ...(mark && { flaky: mark }),
     ...(gated && { gates: gated.results.map(({ id, status: s, reason, note }) => ({ id, status: s, ...(reason && { reason }), ...(note && { note: String(note).slice(0, 600) }) })) }),
   })
   // The owning role's contracts, hashed once its step passes (the contract bus's ledger)
@@ -790,6 +820,8 @@ export async function verifyStep({ cwd, sessionId, step, run, now = () => new Da
   const proposed = (v2 || strict) && failure && noteFailure(check.root, check.command, failure, now)
   const after = verdict(progress)
   const mine = after.steps.find((s) => s.step === label)
+  const both = mark && flakyText({ at: started, flaky: mark })
+  const output = status === "pass" ? "" : failure ? failure.excerpt : trimOutput(result.output)
   return {
     status: mine.status,
     step: label,
@@ -798,7 +830,8 @@ export async function verifyStep({ cwd, sessionId, step, run, now = () => new Da
     command: checked.command ?? check.command,
     exitCode: checked.exitCode,
     timedOut: checked.timedOut,
-    output: status === "pass" ? "" : failure ? failure.excerpt : trimOutput(result.output),
+    output: both && status !== "pass" ? `${output}\n\n${both}` : output,
+    ...(both && { flaky: both }),
     verdict: verdictText(after),
     ...(status === "pass" && approved && { approved: approved.map((a) => a.path) }),
     ...(checked.tiered && {
@@ -869,6 +902,9 @@ export function latestSession(cwd, sessionId) {
   return rows.sort((a, b) => Number(b.plan) - Number(a.plan) || b.at - a.at)[0]?.id
 }
 
+/** What a mode's exit checks said (src/exit-checks.js), and whether the files moved since. Beside the verdict, never part of it */
+export const exitReport = async (cwd, { mode, at, tree, results }, now = workTree) => ({ mode, at, ...(tree && tree !== (await now(cwd))?.fingerprint && { stale: true }), results })
+
 /** Where a session stands, with its evidence: the verdict on the files as they are now, each step, each run */
 export async function sessionReport(cwd, sessionId) {
   const id = latestSession(cwd, sessionId)
@@ -885,7 +921,8 @@ export async function sessionReport(cwd, sessionId) {
     ...(now.approved && { approved: now.approved }),
     goal: progress.plan?.goal ?? null,
     steps: now.steps,
-    runs: progress.runs.map((r) => ({ at: r.at, step: r.step, status: r.status, exitCode: r.exitCode ?? null, command: r.command, ...(r.kind && { kind: r.kind }), ...(r.stalled && { stalled: r.stalled }) })),
+    ...(progress.exits && { exits: await exitReport(cwd, progress.exits) }),
+    runs: progress.runs.map((r) => ({ at: r.at, step: r.step, status: r.status, exitCode: r.exitCode ?? null, command: r.command, ...(r.kind && { kind: r.kind }), ...(r.stalled && { stalled: r.stalled }), ...(r.flaky && { flaky: flakyText(r) }) })),
     trajectory: trajectory(progress),
   }
 }

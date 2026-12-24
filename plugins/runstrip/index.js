@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
@@ -22,6 +21,7 @@ import { dailyCap, spendGuard, usd } from "../../src/spend.js"
 import { readProgress } from "../../src/verify.js"
 import { activeDevice as readDevice } from "../../src/store.js"
 import { createRepo } from "../repo/repo.js"
+import { projectKey } from "../../src/runrecord.js"
 
 // Harness 2.0 W18 (WD-23), node half: the Run strip, Mission Control and the
 // four tracks' extra sections, as read-only routes inside Connection's fence
@@ -158,10 +158,11 @@ export function handlers(host) {
   const daily = () => {
     const { microUsd: cap } = dailyCap({ env, file: ownFile(host.home) })
     if (cap === null) return null
-    const used = spendGuard({
+    const { microUsd: used, damaged } = spendGuard({
       file: join(host.home ?? kriyaHome(), "own-spend.json"),
       capMicroUsd: cap,
-    }).today().microUsd
+    }).today()
+    if (damaged) return { used: "unknown", cap: usd(cap), over: true }
     return { used: usd(used), cap: usd(cap), over: used >= cap }
   }
 
@@ -285,7 +286,6 @@ export function handlers(host) {
 }
 
 // The receipt's project key: the root's hash, as src/receipts.js and src/verify.js name it
-const projectKey = (root) => createHash("sha256").update(root).digest("hex").slice(0, 16)
 const receiptOf = (id, root) => receiptFiles(projectKey(root), id)
 
 const reply = (body, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } })

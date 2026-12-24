@@ -1,19 +1,19 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 
-import { VERIFY_RANK } from "./mode-catalog.js"
+import { EXIT_CHECKS, VERIFY_RANK } from "./mode-catalog.js"
 import { kriyaHome } from "./paths.js"
 import { projectRoot } from "./skill-switches.js"
 
 // Custom modes (Harness 3.0 HX5, MODES §6; part of modes3).
 // A Markdown file with frontmatter in `.kriya/modes/<id>.md` (project) or `~/.kriya/modes/<id>.md`
 // (personal). `narrow(base, custom)` builds the mode from a built-in one and can only take away:
-// more hidden tools, a stricter verification, fewer engines, a path scope, and guidance. No field
+// more hidden tools, a stricter verification, more exit checks, fewer engines, a path scope, and guidance. No field
 // exists for permission, model, MCP servers, hooks, gates, approvals or URLs, and any unknown field
 // refuses the whole file. Files are read when a session starts, never mid-turn, so an agent that
 // edits one can't widen its own session (and the edit is still narrow-only for the next).
 
-export const FIELDS = Object.freeze(["id", "label", "description", "base", "effort", "hide", "verify", "paths", "engines"])
+export const FIELDS = Object.freeze(["id", "label", "description", "base", "effort", "hide", "verify", "paths", "engines", "exit"])
 export const MAX_BODY = 1500
 export const ID = /^[a-z][a-z0-9_-]*$/
 const LEVELS = ["low", "medium", "high", "max"]
@@ -66,6 +66,9 @@ export function narrow(base, { front, body }, baseName = String(front.base)) {
   }
   const hide = list("hide")
   const paths = list("paths")
+  const exit = list("exit")
+  const noCheck = exit.filter((name) => !EXIT_CHECKS.includes(name))
+  if (noCheck.length) throw new CustomModeError(`unknown exit check${noCheck.length > 1 ? "s" : ""} ${noCheck.join(", ")}: exit takes ${EXIT_CHECKS.join(", ")}`)
   const baseVerify = base.verify ?? "none"
   const verify = front.verify === undefined ? baseVerify : String(front.verify)
   if (!Object.hasOwn(VERIFY_RANK, verify)) throw new CustomModeError(`verify must be one of ${Object.keys(VERIFY_RANK).join(", ")}`)
@@ -91,6 +94,8 @@ export function narrow(base, { front, body }, baseName = String(front.base)) {
     readOnly: base.readOnly === true,
     verify,
     contract: base.contract ?? "none",
+    // The base's own, always, plus the file's
+    exit: Object.freeze([...new Set([...(base.exit ?? []), ...exit])]),
     paths: Object.freeze([...paths]),
     guidance: body ? `${base.guidance}\n\n${label} (a mode you defined, based on ${base.label}):\n${body}` : base.guidance,
   })

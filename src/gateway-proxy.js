@@ -123,8 +123,8 @@ export function routedBody(body, path, headers, routes) {
 /** The S-1 shape, kept for its callers */
 export const localBody = (body, path, headers, local) => routedBody(body, path, headers, local ? { [LOCAL_MODEL]: local } : null)?.body ?? null
 
-/** Token counts (and a provider's own cost, in micro-USD) from the end of an answer: JSON or an SSE stream */
-export function usageOf(tail) {
+/** The last JSON value with a usage object at the end of an answer (JSON or an SSE stream), and that object */
+function usageIn(tail) {
   const candidates = []
   for (const line of String(tail).split("\n").reverse()) {
     const text = line.startsWith("data:") ? line.slice(5).trim() : line.trim()
@@ -140,12 +140,45 @@ export function usageOf(tail) {
     }
     // Groq puts a stream's figures under x_groq
     const u = value?.usage ?? value?.x_groq?.usage
-    if (!u || typeof u !== "object") continue
-    const int = (n) => (Number.isSafeInteger(n) && n >= 0 ? n : 0)
-    const cost = typeof u.cost === "number" && Number.isFinite(u.cost) && u.cost >= 0 ? Math.round(u.cost * 1_000_000) : undefined
-    return { inputTokens: int(u.prompt_tokens), outputTokens: int(u.completion_tokens), ...(cost !== undefined && { reportedCostMicroUsd: cost }) }
+    if (u && typeof u === "object") return { value, u }
   }
   return null
+}
+const tokens = (n) => (Number.isSafeInteger(n) && n >= 0 ? n : 0)
+const costOf = (u) => (typeof u.cost === "number" && Number.isFinite(u.cost) && u.cost >= 0 ? Math.round(u.cost * 1_000_000) : undefined)
+
+/** Token counts (and a provider's own cost, in micro-USD) from the end of an answer: JSON or an SSE stream */
+export function usageOf(tail) {
+  const found = usageIn(tail)
+  if (!found) return null
+  const cost = costOf(found.u)
+  return { inputTokens: tokens(found.u.prompt_tokens), outputTokens: tokens(found.u.completion_tokens), ...(cost !== undefined && { reportedCostMicroUsd: cost }) }
+}
+
+/**
+ * The same figures for the activity ledger (H4-40): the answer's id, and what only some providers say. A part the
+ * provider leaves out stays out: not said isn't zero. Cached tokens are read where DSH reads them.
+ */
+export function answerOf(tail) {
+  const found = usageIn(tail)
+  if (!found) return null
+  const { value, u } = found
+  const said = (...list) => list.find((n) => Number.isSafeInteger(n) && n >= 0)
+  const read = said(u.prompt_tokens_details?.cached_tokens, u.prompt_cache_hit_tokens, u.cached_tokens)
+  const write = said(u.prompt_tokens_details?.cache_write_tokens)
+  const thinking = said(u.completion_tokens_details?.reasoning_tokens)
+  const cost = costOf(u)
+  return {
+    ...(typeof value.id === "string" && { id: value.id }),
+    prompt: tokens(u.prompt_tokens),
+    output: tokens(u.completion_tokens),
+    ...(read !== undefined && { read }),
+    ...(write !== undefined && { write }),
+    ...(thinking !== undefined && { thinking }),
+    ...(cost !== undefined && { cost }),
+    // OpenRouter with the person's own provider key: `cost` is its fee, the provider bills the rest
+    ...(u.is_byok === true && { byok: true }),
+  }
 }
 
 const TAIL = 256 * 1024
@@ -159,7 +192,7 @@ function counting(onEnd) {
       controller.enqueue(chunk)
     },
     flush() {
-      onEnd(usageOf(tail + decoder.decode()))
+      onEnd(tail + decoder.decode())
     },
   })
 }
@@ -176,7 +209,7 @@ function counting(onEnd) {
  * @param {{ target: string, encode: boolean, spend?: { refusal: () => string | null } | null, checkSupport?: () => Promise<boolean>, fetchImpl?: typeof fetch, log?: (text: string) => void, now?: () => number, retryMs?: number }} options
  * @returns {Promise<{ url: string, close: () => Promise<void>, encoding: () => boolean }>} url stands in for device.url inside DSH
  */
-export async function startGatewayProxy({ target = null, offline = null, encode, checkSupport, aliases = {}, local = null, routes = null, onUsage = () => {}, spend = null, governor = null, fetchImpl = fetch, log = () => {}, now = Date.now, retryMs = RETRY_MS, outageMs = OUTAGE_MS, outageWaitMs = OUTAGE_WAIT_MS }) {
+export async function startGatewayProxy({ target = null, offline = null, encode, checkSupport, aliases = {}, local = null, routes = null, onUsage = () => {}, onAnswer = null, spend = null, governor = null, fetchImpl = fetch, log = () => {}, now = Date.now, retryMs = RETRY_MS, outageMs = OUTAGE_MS, outageWaitMs = OUTAGE_WAIT_MS }) {
   // Standalone Mode: no Kriya behind the relay; only routed models answer, anything else gets `offline`
   const origin = target ? new URL(target).origin : null
   if (!origin && !offline) throw new Error("The relay needs a Kriya address, or an offline answer")
@@ -327,7 +360,11 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
           // A small local model's tool calls, repaired before DSH reads them (src/local-stream.js); an own model's only
           // when its arguments don't parse (passthrough: a valid stream is forwarded byte for byte)
           const repaired = answer.ok && /event-stream/i.test(answer.headers.get("content-type") ?? "") && payload.includes('"tools"') ? answer.body.pipeThrough(repairingStream({ passthrough: !local })) : answer.body
-          const counted = answer.ok ? repaired.pipeThrough(counting((u) => onUsage({ provider: route.provider, model: route.model, requests: 1, inputTokens: u?.inputTokens ?? 0, outputTokens: u?.outputTokens ?? 0, ...(u?.reportedCostMicroUsd !== undefined && { reportedCostMicroUsd: u.reportedCostMicroUsd }) }))) : answer.body
+          const counted = answer.ok ? repaired.pipeThrough(counting((end) => {
+            const u = usageOf(end)
+            onUsage({ provider: route.provider, model: route.model, requests: 1, inputTokens: u?.inputTokens ?? 0, outputTokens: u?.outputTokens ?? 0, ...(u?.reportedCostMicroUsd !== undefined && { reportedCostMicroUsd: u.reportedCostMicroUsd }) })
+            onAnswer?.({ provider: route.provider, model: route.model, answer: answerOf(end) })
+          })) : answer.body
           return await pipeline(Readable.fromWeb(counted), res)
         }
         // The daily cap's pause is for the person's own paid keys only (a routed model that isn't local)

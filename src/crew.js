@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { basename, dirname, isAbsolute, join } from "node:path"
 
 import { bundledCartridges, ROLES, selectCartridge } from "./cartridges.js"
-import { kriyaHome } from "./paths.js"
+import { kriyaHome, writeAtomic } from "./paths.js"
 import { chipOf } from "./runstrip.js"
 import { MAX_ATTEMPTS, stepLabel } from "./verify.js"
 
@@ -95,9 +95,7 @@ export function setPin(root, role, home = kriyaHome()) {
   else pins[root] = role
   const file = pinsFile(home)
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-  const temp = `${file}.saving`
-  writeFileSync(temp, `${JSON.stringify({ pins }, null, 2)}\n`, { mode: 0o600 })
-  renameSync(temp, file)
+  writeAtomic(file, `${JSON.stringify({ pins }, null, 2)}\n`)
   return pins
 }
 

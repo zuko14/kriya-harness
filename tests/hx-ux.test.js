@@ -61,7 +61,7 @@ test("HXT-UX-01: steer off: kriya-ux row disabled by default and no Rewind route
   }
   const routes = (env) => {
     const paths = []
-    applyChanges({ sessions: { get: () => undefined }, get: () => undefined, logger: () => ({ warn() {} }), effect: (fn) => fn(), connection: { fetch: { register: ({ path }) => paths.push(path) } } }, env)
+    applyChanges({ provide() {}, sessions: { get: () => undefined }, get: () => undefined, logger: () => ({ warn() {} }), effect: (fn) => fn(), connection: { fetch: { register: ({ path }) => paths.push(path) } } }, env)
     return paths
   }
   assert.deepEqual(routes({}), ["/api/kriya.changes", "/api/kriya.changes.diff"])
