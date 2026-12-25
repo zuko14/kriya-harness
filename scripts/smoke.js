@@ -143,9 +143,18 @@ try {
   assert.equal(mcp.status, 200)
   const { CATALOG, PRESETS } = await import("../src/my-mcp.js")
   const offered = mcp.body.presets.map((p) => p.id)
-  assert.deepEqual(offered, [...Object.keys(PRESETS), ...CATALOG.filter((c) => c.server).map((c) => c.id)])
+  // Connectors for video are offered on the Video page (H4-43)
+  assert.deepEqual(offered, [...Object.keys(PRESETS), ...CATALOG.filter((c) => c.server && c.domain !== "video").map((c) => c.id)])
   assert.equal(new Set(offered).size, offered.length, `offered twice: ${offered}`)
   ok(`MCP page: Playwright, GitHub and the catalogue ready to add (${offered.length})`)
+  // Harness 4.x Video, on in Standalone Mode: the page answers, and its connectors are there and nowhere else
+  const video = await get("api/kriya.video")
+  assert.equal(video.status, 200, JSON.stringify(video.body))
+  assert.deepEqual([video.body.errors, video.body.projects, video.body.sessions, video.body.connectors.damage], [{}, [], [], null])
+  assert.equal(video.body.connectors.catalogue, true)
+  const forVideo = CATALOG.filter((c) => c.domain === "video").map((c) => c.id)
+  assert.deepEqual(forVideo.filter((id) => !video.body.connectors.bridges.some((b) => b.id === id) || offered.includes(id)), [])
+  ok(`Video page: on, with its own ${forVideo.length} checked connectors`)
 } catch (error) {
   // The server's own words (its log has the stack): printed, tokens hidden, before failing
   await new Promise((done) => setTimeout(done, 500))

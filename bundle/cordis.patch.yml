@@ -592,6 +592,14 @@
       name: '@kriya-ai/harness-stats'
       disabled: !!js process.env.KRIYA_RUN_RECORD !== 'on'
 
+# Harness 4.x Video (plugins/video, src/video-*.js, H4-42, HXD-37; Kriya-Tavi docs/kriya-harness/
+# upgrade_4.0/VIDEO_SPACE_SPEC.md): Video Agent and the way to the Editing Studio, which it doesn't
+# load. Part of the run record, whose ledger it shows; no switch of its own (KRIYA_RUN_RECORD=on)
+- insert:
+    - id: kriya-video
+      name: '@kriya-ai/harness-video'
+      disabled: !!js process.env.KRIYA_RUN_RECORD !== 'on'
+
 # Harness 3.0 memory and learning (plugins/memory, src/memory-local.js, src/rules.js,
 # src/skill-drafts.js, src/recall.js; Kriya-Tavi docs/kriya-harness/upgrade_3.0/
 # LEARNING_AND_MEMORY.md): the confirmed-memory section, recall labels, rules from

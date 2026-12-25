@@ -167,6 +167,8 @@ window.__ModuleLoader__.load({
             h("p", { className: "kh-mp-err", role: "status" }, `${st.changed.length} of its tools changed since you added it, so they ask you first: ${st.changed.slice(0, 8).join(" · ")}${st.changed.length > 8 ? " …" : ""}`),
             h("div", null, h("button", { type: "button", disabled: busy, "aria-label": `Accept the changed tools of ${s.name}`, onClick: () => act(API.accept, { id: s.id }) }, "Accept these changes"))
           ),
+        // Where it may be is chosen in Video (H4-42); without a word it is for coding sessions, as always
+        s.scope && h("p", { className: "kh-mp-note" }, s.scope === "video" ? "For Video only: your coding sessions can't see it." : "Video uses it too."),
         s.spends && h("p", { className: "kh-mp-note" }, `It can spend ${s.spends}, so its actions always ask you first.`),
         s.spends && h(Limit, { key: `limit-${JSON.stringify(s.limit ?? null)}`, s, busy, act }),
         // HX15: OAuth state (never a token); signing in opens your browser on this computer

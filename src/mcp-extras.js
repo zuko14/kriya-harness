@@ -29,7 +29,7 @@ export function resourceTools(host) {
     },
     execute: async (args, exec) => {
       const lines = []
-      for (const s of host.sessions().filter((s) => !args.server || s.id === args.server)) {
+      for (const s of host.sessions(exec).filter((s) => !args.server || s.id === args.server)) {
         try {
           const r = await s.rpc("resources/list", {}, exec?.signal)
           for (const res of (r?.resources ?? []).slice(0, MAX_RESOURCES)) lines.push(`${s.id}\t${String(res.uri).slice(0, 300)}\t${String(res.name ?? "").slice(0, 120)}`)
@@ -53,7 +53,7 @@ export function resourceTools(host) {
       render: (_a, v) => [{ type: "text", text: v.report }],
     },
     execute: async (args, exec) => {
-      const s = host.sessions().find((x) => x.id === args.server)
+      const s = host.sessions(exec).find((x) => x.id === args.server)
       if (!s) return { report: `No connected MCP server "${String(args.server).slice(0, 40)}".` }
       const r = await s.rpc("resources/read", { uri: String(args.uri) }, exec?.signal)
       return { report: `${UNTRUSTED}\n${redact(textOf(r?.contents)).slice(0, MAX_READ)}` }

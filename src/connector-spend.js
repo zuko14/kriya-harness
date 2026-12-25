@@ -47,6 +47,9 @@ function writeAll(all, home) {
 /** What one session has sent to one server: { calls, micros } */
 export const spentOn = (session, server, home = kriyaHome()) => ({ calls: 0, micros: 0, ...readAll(home)[session]?.[server] })
 
+/** What each session sent to one server, the one used last at the end */
+export const spentPer = (server, home = kriyaHome()) => Object.entries(readAll(home)).filter(([, by]) => by?.[server]).map(([session, by]) => ({ session, calls: 0, micros: 0, ...by[server] }))
+
 function change(session, server, home, by) {
   if (!ID.test(String(session))) return
   const { [session]: mine = {}, ...rest } = readAll(home)
@@ -57,13 +60,20 @@ function change(session, server, home, by) {
 
 export const amountText = (micros) => String(micros / MICRO)
 
-/** Why one more paid call may not be made, or undefined */
+/** The tighter of two limits, each part for itself; undefined without either (H4-43 D11) */
+export function tighter(a, b) {
+  const least = (k) => [a?.[k], b?.[k]].filter((v) => v !== undefined).sort((x, y) => x - y)[0]
+  const [calls, micros] = [least("calls"), least("micros")]
+  return calls === undefined && micros === undefined ? undefined : { ...(calls !== undefined && { calls }), ...(micros !== undefined && { micros }) }
+}
+
+/** Why one more paid call may not be made, or undefined. `own`: the part of the limit that was set for this session alone */
 export function overLimit(server, { calls, micros }) {
-  const { limit } = server
+  const { limit, own } = server
   if (!limit) return undefined
-  const raise = `The person can change it: kriya mcp limit ${server.id} <calls>, or the MCP page. Don't look for another way to make the call.`
-  if (limit.calls !== undefined && calls >= limit.calls) return `This session's limit for ${server.name} is reached: ${calls} of at most ${limit.calls} paid call${limit.calls === 1 ? "" : "s"}. ${raise}`
-  if (limit.micros !== undefined && micros >= limit.micros) return `This session's limit for ${server.name} is reached: it reported ${amountText(micros)} spent, of at most ${amountText(limit.micros)}. ${raise}`
+  const raise = (k) => `${own?.[k] === limit[k] ? "It was set when this session was started and holds to its end; the person can start another session with another limit." : `The person can change it: kriya mcp limit ${server.id} <calls>, or the MCP page.`} Don't look for another way to make the call.`
+  if (limit.calls !== undefined && calls >= limit.calls) return `This session's limit for ${server.name} is reached: ${calls} of at most ${limit.calls} paid call${limit.calls === 1 ? "" : "s"}. ${raise("calls")}`
+  if (limit.micros !== undefined && micros >= limit.micros) return `This session's limit for ${server.name} is reached: it reported ${amountText(micros)} spent, of at most ${amountText(limit.micros)}. ${raise("micros")}`
   return undefined
 }
 

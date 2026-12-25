@@ -613,6 +613,42 @@ export const SEAMS = [
     users: "src/kept-jobs.js",
   },
   {
+    seam: "a tool registered on one agent's context is that agent's own, over a global one of the same name",
+    file: "dsh-tools/lib/types/index.d.ts",
+    must: [/Register globally or in the calling agent scope\. Scoped tools shadow/, /never what its OWN layer registers/],
+    users: "plugins/video and plugins/my-mcp (H4-42: Video's tools and connectors exist only in Video sessions)",
+  },
+  {
+    seam: "a prompt section on one agent's context shadows the global one",
+    file: "dsh-system-prompt/lib/types/index.d.ts",
+    must: [/section shadows a global section with the same name/, /section\(section: PromptSection\): \(\) => void;/],
+    users: "plugins/video (H4-42: coding memory is out of a Video session's prompt)",
+  },
+  {
+    seam: "a session's picked model: DSH's per-agent listeners put it in after those outside, and the picker reads model/selection from the log",
+    file: "dsh-agent/lib/index.js",
+    must: [/agentCtx\.on\("system-prompt\/assemble", async \(_assembly, _context, next\) => \{\n\s*const selected = selection\.current;\n\s*const assembled = await next\(\);/, /agentCtx\.on\("agent\/request", async \(_payload, next\) => \{\n\s*const resolved = await next\(\);/, /const previous = agent\.session\.requestHeader\(\)\?\.config;/],
+    users: "plugins/video (H4-43: the model a Video session starts on, without DSH's saved default)",
+  },
+  {
+    seam: "model/selection in a session's log is what its picker shows until the first request header",
+    file: "dsh-api-session-controller/lib/index.js",
+    must: [/agent\.session\.append\("model\/selection", selection\);/, /if \(event\.type === "model\/selection"\) return sameSelection\(state\.pending, event\.data\)/],
+    users: "plugins/video (H4-43)",
+  },
+  {
+    seam: "the default model a new session starts on can be read",
+    file: "dsh-agent-default-model/lib/types/index.d.ts",
+    must: [/currentSelection\(\): ModelSelection;/],
+    users: "plugins/video (H4-43: which model a new session starts on when none is picked)",
+  },
+  {
+    seam: "a session can be created under an id chosen before it exists",
+    file: "dsh-api-session-controller/lib/types/types.d.ts",
+    must: [/or the identity of a new Session when none is stored under it\. \*\/\s*readonly sessionId\?: SessionId;/],
+    users: "plugins/video/client.js (H4-42: a session is written down as Video's before its first moment)",
+  },
+  {
     seam: "workspace-changes still starts Git with no guard against the project's own settings",
     file: "dsh-workspace-changes/lib/index.js",
     must: [/env: \{\s*GIT_CONFIG_COUNT: "0",\s*GIT_TERMINAL_PROMPT: "0",\s*GIT_OPTIONAL_LOCKS: "0",\s*LC_ALL: "C",\s*\.\.\.options\.env\s*\}/, /ctx\.provide\("workspaceChanges", \{\s*summary:[^\n]*\n\s*diff:/],

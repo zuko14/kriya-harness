@@ -221,6 +221,22 @@ approval, a permission mode or a verdict. With them on:
   be known. The work ends on a new branch; nothing is merged, pushed or deployed.
   Keeping the computer awake uses the system's own helper, which ends with Kriya;
   no power setting is changed.
+- **Video** (part of `--run-record`) keeps its projects, styles, notes and session records in
+  `~/.kriya/video/` (mode 600, refused to every agent's file tools and shell). A Video
+  session sees Video's connectors, styles and notes and none of your coding ones, and the
+  other way round. What an agent saves there is unconfirmed until you confirm it, and
+  sensitive values are refused. Footage that was there when a session began is read-only
+  to it: refused by name in the file tools and commands, and by the system sandbox on macOS
+  and on Linux with bubblewrap. On Windows, on Linux without it and in Full access there is
+  no such second layer, so a command that hides the name isn't caught: keep a copy.
+  Whatever you allow a connector to do is outside this. A connector that starts a program
+  (Blender's, a bridge someone else wrote, your own) runs as you, outside the sandbox, and
+  Blender's runs any Python in the open Blender. Each asks before it acts, however it was
+  added; tools that buy something or make keys are left out of the ones Kriya offers. A
+  session has the connectors you chose for it and no others, and the lower of two limits
+  counts. "Verified official" says whose server it is, not that we tried it. Footage is
+  never sent to Kriya; a model sees what the session shows it, and a connector gets what
+  you approve. A damaged file is an error, never an empty list.
 - **Local memory** (`--local-memory`, Standalone) is kept in
   `~/.kriya/memory/` (mode 600, outside your projects, refused to the agent's
   file tools). A save is always unconfirmed until you confirm it; sensitive

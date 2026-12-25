@@ -39,10 +39,10 @@ export function handlers(host = {}) {
     Promise.resolve(sync()).catch(() => {})
     return list()
   }
-  // The catalogue beside the two ready-made servers, with mcp-oauth on
+  // The catalogue beside the two ready-made servers, with mcp-oauth on. What is for video has its own page (H4-43 D2)
   const catalog = (servers) =>
     process.env.KRIYA_MCP_OAUTH === "on"
-      ? CATALOG.filter((c) => c.server).map((c) => ({ id: c.id, name: c.name, about: c.about, domain: c.domain, signIn: c.signIn, needsKey: c.signIn === "key", ...(c.spends && { spends: c.spends }), source: c.source, added: servers.some((s) => s.id === c.id) }))
+      ? CATALOG.filter((c) => c.server && c.domain !== "video").map((c) => ({ id: c.id, name: c.name, about: c.about, domain: c.domain, signIn: c.signIn, needsKey: c.signIn === "key", ...(c.spends && { spends: c.spends }), source: c.source, added: servers.some((s) => s.id === c.id) }))
       : []
   function list() {
     const live = new Map(status().map((s) => [s.id, s]))

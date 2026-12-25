@@ -15,9 +15,13 @@ window.__ModuleLoader__.load({
 
     const KEY = "kriya.sidebar.pins.v1"
     // Shown by default: the pages people open most. Every other page (and any added later) starts in More.
-    const VISIBLE = Object.freeze(["kriya-projects", "kriya-edit", "kriya-skills", "kriya-mission", "kriya-campaigns", "kriya-automations", "kriya-stats"])
+    const VISIBLE = Object.freeze(["kriya-projects", "kriya-edit", "kriya-video", "kriya-skills", "kriya-mission", "kriya-campaigns", "kriya-automations", "kriya-stats"])
     // DSH never folds its Plugins page (setPinned ignores it)
     const FIXED = "plugins"
+    // A page that another one holds has no row of its own, nor a place here, while that one is there: the Editing Studio
+    // is one of the two halves of Video (H4-43 D1). What the person saved about it stays saved
+    const HELD = Object.freeze({ "kriya-edit": "kriya-video" })
+    const heldBy = (id, ids) => Object.hasOwn(HELD, id) && ids.includes(HELD[id])
 
     function readPrefs(storage = globalThis.localStorage) {
       try {
@@ -120,7 +124,9 @@ window.__ModuleLoader__.load({
     }
 
     /** The More menu's rows: the folded pages, then Edit sidebar… */
-    function MoreMenu({ entries = [], onOpen, onDismiss }) {
+    function MoreMenu({ entries: all = [], onOpen, onDismiss }) {
+      const ids = all.map((entry) => entry.id)
+      const entries = all.filter((entry) => !heldBy(entry.id, ids))
       const folded = entries.filter((entry) => !entry.pinned)
       return h(
         React.Fragment,
@@ -140,10 +146,8 @@ window.__ModuleLoader__.load({
         const pin = setPinned()
         if (typeof pin !== "function") return
         const prefs = readPrefs()
-        for (const entry of ctx.slots.entriesOfSlot("sidebar.panellist")) {
-          const id = entry.options?.id
-          if (typeof id === "string" && id !== FIXED) pin(id, shown(id, prefs))
-        }
+        const ids = ctx.slots.entriesOfSlot("sidebar.panellist").map((entry) => entry.options?.id)
+        for (const id of ids) if (typeof id === "string" && id !== FIXED) pin(id, !heldBy(id, ids) && shown(id, prefs))
       }
       if (typeof document !== "undefined")
         ctx.effect(() => {
