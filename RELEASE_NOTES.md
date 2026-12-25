@@ -1,5 +1,93 @@
 # Kriya Harness release notes
 
+## 4.0.0
+
+Trust, safety, context efficiency, code-verified modes, Activity & cost,
+Campaigns, Video Space & Connector Bridge Hub, and 4.x Peak Alignment — zero
+DSH edits (`@deepseek-ai/dsh@0.2.1-rc.5`), zero new runtime dependencies,
+switches cut from 77 to **67**, Editing Studio untouched. Everything ships on
+by default in Standalone Mode (except `mcp`, `auto-safety`, `shell-offline`,
+and `edit` on unsupported platforms). Signed-in defaults stay unchanged
+(`run-record`, `automations`, and DSH's `standard` preset remain off by
+default when signed in).
+
+- **Trust, verification & safety (`H4-01`–`H4-04`, `H4-06`–`H4-10`, `H4-30`,
+  `H4-32`–`H4-36`, `F4-01`–`F4-03`, `F4-07`–`F4-08`, `F4-11`, `R4-01`–`R4-10`):**
+  starter checks for untested projects (including built-app/CLI proposals);
+  person-only exact-diff-hash expectation approvals (`HXD-26`); named-items and
+  duplicate-helper findings (`H4-03`, with local outcome counting in `F4-09`);
+  factual diff ranking (`H4-04`); local SQLite/Postgres data snapshots and
+  `kriya undo --data` (`H4-06`); local egress log & never-send wall with simple
+  encoding detection (`H4-07`, `F4-11`); pre-install npm/PyPI package &
+  transitive install-script checks (`H4-08`, `F4-07`); ordered person-only steps
+  with read-only after-checks (`H4-09`, `F4-13` `gh secret`); GitHub Actions
+  parity checks including repo-local reusable workflows & composite actions
+  (`H4-10`, `F4-06`); unified 10-language test detection (`H4-30`, fixing Rust
+  `#[test]`/`#[ignore]` and Python bare `assert` detection); flaky-run detection
+  (`H4-32`); worktree-isolated `kriya bisect` (`H4-33`); changed-line mutation
+  checks (`H4-34`, finding only); `kriya breaks` + enum evolution (`H4-35`);
+  pure-rename verification (`H4-36`); receipt-backed `kriya notes` (`H4-37`);
+  safe Git runner disabling project-local hooks/fsmonitor/filters (`F4-01`),
+  and disabling DSH's vulnerable `workspace-changes` plugin until upstream fixes
+  `HXR-180`; fail-closed damaged spend, never-send, stats, campaign, video, and
+  `mcp-servers.json` files (`F4-03`, `HXR-170`, `HXR-228`, `HXR-233`, `HXR-252`);
+  parent-process checks on `personOnly` commands (`HXR-161`, `HXR-162`, `F4-02`,
+  and Windows PID-reuse guard `HXR-246`); and refusal before the Ask prompt on
+  `personOnly` outward commands (`HXR-225`, `HXR-271`).
+- **Context, memory & cost efficiency (`H4-14`, `H4-21`–`H4-29`, `F4-04`, `H4-40`):**
+  app presets inherit the terminal's 160-char skill cap, 6,000-char pruner cut,
+  and per-model compaction headroom (`H4-21`); delta `late-text` snapshots
+  (`H4-22`); shell output shaping with disk logs and preserved warnings/errors
+  (`H4-23`); sharper compaction digests (`H4-24`); monotonic tool belts & hiding
+  editing skills outside editing projects (`H4-25`); per-session token &
+  cache-break attribution (`H4-26`); ranked, aging, contradiction-checking local
+  memory (`H4-27`); "Where you left off" handoff cards (`H4-28`); cross-session
+  project journal with rewording & escaped `.kriya/journal.md` viewer (`H4-14`,
+  `F4-04`); near-word recall suggestions (`H4-29`); and **Activity & cost**
+  (`H4-40`, `kriya stats`) with exact answer-ID cost matching, separate
+  reported/estimated/unpriced totals, 365-day ledger, charts, and privacy-safe
+  exports (plus role-label fix `HXR-272`).
+- **Multi-session, multi-repo & team workflows (`H4-11`–`H4-13`, `H4-15`–`H4-18`,
+  `H4-20`, `H4-31`, `H4-38`, `M4-01`–`M4-06`, `H4-41`):** ready worktrees
+  (`H4-16`), hash-accepted `.kriya/pack.json` (`H4-17`), linked repositories
+  (`H4-13`), kept jobs on macOS/Linux (`H4-15`), "Show me it works" replays with
+  ready-worktree "before" copies (`H4-18`, `F4-10`), Standalone deploy re-checks
+  (`H4-11`), incident timeline (`H4-12`), connector async polling / safe HTTPS
+  downloads / credit caps (`H4-20`), multi-language outlines/imports/runners
+  (`H4-31`), additive `exit:` contracts (`H4-38`), repaired `Migrate`/`Data`/
+  `Performance` (`M4-06`), five opt-in `kriya-modes/*.md` modes (`Debug`,
+  `Resolve`, `Split`, `Legacy`, `Contract`), and **Campaigns** (`H4-41`,
+  `kriya campaign`) with automatic sequential/parallel DAG, fresh session per
+  phase, verified gates, crash recovery, and cross-platform keep-awake.
+- **Video Space & Connector Bridge Hub (`H4-42`, `H4-43`):** one `Video`
+  sidebar row folding the duplicate Editing Studio launcher inside it (zero
+  edits to `src/edit/**`), isolated video projects/footage/styles/memory/sessions,
+  17 newly verified official media/video connectors (38 total in
+  `src/mcp-catalog.json`), custom/unofficial bridge setup, local hash-pinned
+  plugin/guide import, per-session model/mode/connector/limit picker, and
+  `kriya video`.
+- **Peak Alignment & brand refresh (`H4-44`–`H4-47`, `HXR-256`, `HXR-257`,
+  `HXR-261`, `HXR-264`):** all 16 role cartridges (1.4.0; ML 1.5.0) and 9
+  non-editing skills updated for 4.x, new MIT/Apache-2.0 `kriya-edit-code`
+  guide; flaky/environment/person-only failures never escalate to head model;
+  `route-policy` compares same-kind verified cost per delivery; `Newsreader`
+  display font and refreshed liquid-glass start screen; fixed `HXR-256`,
+  `HXR-257` (2 tests), `HXR-261`, and `HXR-264` (`LIVE-35` on Node 26).
+- **Retired switch names (`H4-19`, `HXD-30` — 77 → 67):** all ten keep working
+  through 4.x with a deprecation line on stderr and are removed in 5.0:
+  - Graduated (always on): `strict-loop`, `recon`, `jit-tools`, `router`,
+    `devenv`, `pruner`, `plan-todos`.
+  - Merged into parent: `custom-modes` → `modes3`, `skill-drafts` → `rules2`,
+    `cc-compat` → `run-record`.
+- **Known limits & deferred items:** `H4-05` stopped at its spike (private Git
+  fetches break without a fetch broker; `F4-12` deferred); signed-in `H4-11`
+  re-checks wait for track N's server contract (`F4-15`); kept jobs aren't
+  offered on Windows (`F4-14`); Netlify/Heroku/Prisma looks wait for real CLI
+  output (`F4-13`); test-account login in replays (`F4-10`) deferred; no paid
+  real-model benchmark was run in 4.0; `dsh-workspace-changes` stays disabled
+  pending upstream fix (`HXR-180`); `tests/edit-engine.test.js` has an existing
+  1-second limit that can flake under load (`HXR-257`).
+
 ## 3.2.0
 
 Reliability redemption arc, Session 1A/1B upgrades across all 16 engineering

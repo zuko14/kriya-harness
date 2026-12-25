@@ -6,7 +6,7 @@ model) or your Kriya account's. **Built on DeepSeek Harness** (MIT), as a
 pinned dependency extended through its documented profile and plugin seams;
 DeepSeek Harness itself isn't modified. Read [SAFETY.md](SAFETY.md) first.
 
-Status: beta. Version 3.2.0 is on npm as [`@kriya-ai/harness`](https://www.npmjs.com/package/@kriya-ai/harness);
+Status: beta. Version 4.0.0 is on npm as [`@kriya-ai/harness`](https://www.npmjs.com/package/@kriya-ai/harness);
 [RELEASE_NOTES.md](RELEASE_NOTES.md) says what changed. DeepSeek Harness is a
 developer preview, and neither it nor Kriya Harness has had a security audit.
 CI runs every test on macOS and Linux. On Windows it runs an install check, the
