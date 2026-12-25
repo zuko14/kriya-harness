@@ -280,7 +280,7 @@ export const PERSONS_ONLY = [
   [/\b(vercel|netlify)\s+env\s+(add|rm|remove|set|unset|pull)\b|\bnetlify\s+env:(set|unset|import)\b/i, "changes a deployment's environment variables"],
   [/\bwrangler\s+secret\s+(put|delete|bulk)\b|\b(fly|flyctl)\s+secrets\s+(set|unset|import)\b|\bheroku\s+config:(set|unset)\b/i, "changes production secrets"],
   [/\b(vercel\s+(dns|domains)|netlify\s+(dns|domains)|wrangler\s+dns|(fly|flyctl)\s+(certs|ips)|aws\s+route53|gcloud\s+dns)\b/i, "changes DNS or domains"],
-  [/\bgh\s+pr\s+merge\b|\bglab\s+mr\s+merge\b|\bgit\s+merge(?![\w-])|\bgit\s+push\b[^\n]*\s(-f|--force|--force-with-lease)\b|\bgit\s+push\b[^\n]*[\s:](main|master)(\s|$)/i, "merges or rewrites a shared branch"],
+  [/\bgh\s+pr\s+merge\b|\bglab\s+mr\s+merge\b|\bgit\s+merge(?![\w-])|\bgit\s+push\b[^\n]*\s(-f|--force|--force-with-lease)\b|\bgit\s+push\b(?:[^\n;&|]|>&|&>)*[\s:]["']?(main|master)(?![\w./-])/i, "merges or rewrites a shared branch"],
   [/\b(vercel\s+(rm|remove)|netlify\s+sites:delete|wrangler\s+pages\s+(project|deployment)\s+delete|(fly|flyctl)\s+(apps\s+destroy|destroy))\b/i, "deletes a deployment or app"],
 ]
 

@@ -96,7 +96,7 @@ export const editingSkills = (() => {
 
 const MEDIA = new Set([".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mts", ".mp3", ".wav", ".m4a", ".aac", ".flac", ".kriya-edit"])
 const NOT_FOOTAGE = new Set(["node_modules", "dist", "build", "target", "vendor", "__pycache__"])
-const VIDEO_WORDS = /\b(videos?|footage|reels?|clips?|film\w*|movies?|podcasts?|vlogs?|montage|b-?roll|subtitles?|captions?|voice-?over|soundtrack|youtube|tiktok|instagram|mp4|mov|wav|mp3|editing studio|kriya edit)\b/i
+const VIDEO_WORDS = /\b(videos?|footage|reels?|clips?|manim|motion[- ]canvas|film\w*|movies?|podcasts?|vlogs?|montage|b-?roll|subtitles?|captions?|voice-?over|soundtrack|youtube|tiktok|instagram|mp4|mov|wav|mp3|editing studio|kriya edit)\b/i
 // Entries looked at, not the whole tree. shortcut: footage past the first 2,000 entries isn't seen; asking for a video, or `kriya skills on`, brings the skills back
 const LOOK = 2000
 

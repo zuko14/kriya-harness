@@ -54,7 +54,7 @@
       "id": "kriya-debug",
       "name": "Debug from evidence",
       "description": "Use when something fails (a test, a build, a crash, wrong output): reproduce it, read the real error, form one hypothesis at a time and test it, fix the root cause once, then prove it with kriya_verify.",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "keywords": [
         "bug",
         "error",
@@ -73,8 +73,8 @@
       ],
       "editing": false,
       "license": "MIT",
-      "body": "# Debug from evidence\n\nGuessing burns attempts. The loop gives you four per step; spend them on evidence.\n\n1. **Reproduce.** Run `kriya_verify` or the smallest command that shows the failure. No reproduction, no fix.\n2. **Read the first error**, not the last, and the line it names.\n3. **One hypothesis at a time.** Say what is wrong and what would prove it, then check that one thing.\n4. **Fix the cause once**, in the shared code. Search for the callers of what you change.\n5. **Prove it.** The original failure passes and nothing else broke.\n\n**What kind of failure:**\n- **Environment** (command not found, refused connection): not a code bug. Say what's missing; don't edit around it. `kriya doctor --tools` lists what's here.\n- **A tool call refused:** read the message and change what it names. `read`, `edit` and `write` take `file_path`; `glob` and `grep` get a `path` inside the project. Never send the same call twice.\n- **File changed since you read it:** read it again, then edit.\n- **Timeout:** start it with `run_in_background: true` and read `job_output`.\n- **Only sometimes:** repeat it until it fails on demand; look for shared state, the clock or a race.\n- **Worse after a change:** `kriya undo`, then a different hypothesis.\n- **It used to work:** look at what changed since (`git log -p` on the file).\n\nTwo hypotheses wrong: stop, list what you know for certain, and question the assumption under both.",
-      "sha256": "ee96fef53dfc45e34c62f07d322cc418b09d300cc30d3193d969c274429ef47e"
+      "body": "# Debug from evidence\n\nThe loop gives you four attempts per step; spend them on evidence.\n\n1. **Reproduce.** Run `kriya_verify` or the smallest command that shows the failure. No reproduction, no fix.\n2. **Read the first error**, not the last, and the line it names.\n3. **One hypothesis at a time.** Say what is wrong and what would prove it, then check that one thing.\n4. **Fix the cause once**, in the shared code. Search for the callers of what you change.\n5. **Prove it.** The original failure passes and nothing else broke.\n\n**What kind of failure:**\n- **Environment** (command not found, refused connection): not a code bug. Say what's missing. `kriya doctor --tools` lists what's here.\n- **A tool call refused:** read the message and change what it names. `read`, `edit` and `write` take `file_path`; `glob` and `grep` get a `path` inside the project. Never send the same call twice.\n- **File changed since you read it:** read it again, then edit.\n- **Timeout:** start it with `run_in_background: true` and read `job_output`.\n- **Only sometimes:** \"both answers on the same files\" means flaky. Leave working code alone; look for shared state, the clock or a race. When a failure offers the step \"rerun alone\", use it.\n- **Worse after a change:** `kriya undo`, then a different hypothesis.\n- **It used to work:** `kriya_bisect`, if you have it, finds the commit; else `git log -p` on the file.\n\nTwo hypotheses wrong: stop, list what you know for certain, and question the assumption under both.",
+      "sha256": "c13cecd20adc8b22212f1bdaf85267444603c508380a54d85f187e1a302e3427"
     },
     {
       "id": "kriya-edit-3d",
@@ -132,6 +132,27 @@
       "license": "MIT",
       "body": "# Captions\n\n1. **Exact words.** Captions show what was said. A wrong word is fixed in the transcript, never invented.\n2. **Short pages**: two to five words for reels, a line or two for long videos; never split a name or a number.\n3. **Readable**: high contrast, a size that reads on a phone, on screen long enough to read.\n4. **Placed** away from the speaker's face and the platform's buttons.\n5. **Emphasis** on a few words that carry the point, not every other word.\n6. **Languages.** Keep the speaker's language and script; mixed Hindi-English or Telugu-English stays as spoken.\n7. **Sidecar.** For YouTube and long videos, a separate SRT is often better than burned-in text.\n\n**Done when** every caption matches the audio and the text checks passed or are named.",
       "sha256": "14046c3ffcb523a284d8517bf83cc62e5efbbf27722032d81229a8af01acaf5c"
+    },
+    {
+      "id": "kriya-edit-code",
+      "name": "Video as code",
+      "description": "Use when making a video from code: animated explainers, diagrams, maths, charts or titles with Manim, Motion Canvas or HTML, CSS and canvas, rendered with FFmpeg and checked on a contact sheet.",
+      "version": "1.0.0",
+      "keywords": [
+        "manim",
+        "motion canvas",
+        "animated explainer",
+        "explainer animation",
+        "animate a diagram",
+        "math animation",
+        "code animation",
+        "video from code",
+        "contact sheet"
+      ],
+      "editing": true,
+      "license": "MIT",
+      "body": "# Video as code\n\nFor a video that is drawn, not filmed, outside the Editing Studio: it has its own blocks and compiler.\n\n**Pick one tool**\n- **Manim** (MIT, Python): maths, graphs, step-by-step diagrams. Draft `manim -ql --media_dir work/manim scene.py Name`; master `-qh`.\n- **Motion Canvas** (MIT, TypeScript): explainers timed to a voice. It renders from its own editor in the browser, so the person may have to press Render.\n- **Plain HTML, CSS, SVG or canvas** with the Web Animations API: titles, cards, charts. Nothing to install but Chrome and FFmpeg.\n\nLook at what is installed first; ask before installing. Use no library, font, picture or sound whose licence doesn't allow this use, and name it in the handover.\n\n**Plain web, frame by frame**\n1. Everything on the page is a function of time: `seek(ms)` draws one moment. No wall clock, no unseeded random. For animations: pause each of `document.getAnimations()` and set its `currentTime`.\n2. Wait for `document.fonts.ready` and the images, then for each frame call `seek(i * 1000 / fps)` and save one screenshot as `work/frames/%05d.png`.\n3. `ffmpeg -n -framerate 30 -i work/frames/%05d.png -c:v libx264 -crf 18 -pix_fmt yuv420p renders/v1.mp4`. Width and height must be even.\n\n**Words**\nTranscribe on this computer: `whisper` or whisper.cpp's `whisper-cli` (both MIT), if there. Time the pictures to the transcript, not to a guess. Without either, ask for the script; names and numbers are checked against the person's words.\n\n**Look before you finish**\n1. Draft small and fast: half size, low quality.\n2. Make a contact sheet: `ffmpeg -n -i renders/v1.mp4 -vf \"fps=1/2,scale=320:-2,tile=4x5\" -frames:v 1 work/sheet.png` (one picture every 2 seconds, 40 seconds a sheet), and open it with `read_image`.\n3. Name each fault with its time: cut-off text, too small on a phone, an empty frame, two things on top of each other, a jump. Look at that second full size.\n4. Fix the cause in the code, render again, look again. Then the master, under a new name.\n5. Check the file with `ffprobe`: length, size, frame rate, sound.\n\nIf you can't see pictures, say so: the length and size were checked, the look wasn't.",
+      "sha256": "f90c18f344fe498c66e9575fc4716cea24dfd6528bcc0944d8a274534334fa56"
     },
     {
       "id": "kriya-edit-color",
@@ -431,7 +452,7 @@
       "id": "kriya-git",
       "name": "Safe git and handover",
       "description": "Use when committing, branching or handing work over: keep the person's branches and uncommitted work safe, write clear Conventional Commit messages, and commit, push or open a pull request only when the person asks.",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "keywords": [
         "commit",
         "branch",
@@ -447,14 +468,14 @@
       ],
       "editing": false,
       "license": "MIT",
-      "body": "# Safe git and handover\n\nThe person's repository is theirs. A checkpoint is saved before each change (on its own `refs/kriya/` ref; `kriya undo` goes back a step), so you never need a destructive command to recover.\n\n**Always:**\n- `git status` first. Uncommitted changes you didn't make stay as they are, and out of your commit.\n- Never `reset --hard`, `clean -fdx`, `checkout -- .`, a force push or a history rewrite unless the person asks for exactly that.\n- Commit, push, merge or open a pull request **only when asked**. On the default branch, make a branch first.\n\n**Commits:** add files by name, never everything. Read `git diff --staged` before committing. Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`), a short imperative subject, a body that says why. One logical change each; no secrets, build output or unrelated files.\n\n**If it fails:**\n- A hook refuses: fix what it found; don't skip it.\n- A conflict: read both sides and keep both intents; ask when they contradict.\n- A push is refused: fetch and look at what is new there; never force it.\n- A secret was committed: tell the person to replace it; removing the line isn't enough.\n\n**Handover:** what changed, what `kriya_verify` showed, what isn't done or checked, the next step. A pull request says the same, with how to test it.",
-      "sha256": "7f144b46f1b109f96b946b57c86781e860e1538100f8cf324ae1f1065e6f5c1e"
+      "body": "# Safe git and handover\n\nThe person's repository is theirs. A checkpoint is saved before each change (on its own `refs/kriya/` ref; `kriya undo` goes back a step), so you never need a destructive command to recover.\n\n**Always:**\n- `git status` first. Uncommitted changes you didn't make stay as they are, and out of your commit.\n- Never `reset --hard`, `clean -fdx`, `checkout -- .`, a force push or a history rewrite unless the person asks for exactly that.\n- Commit, push, merge or open a pull request **only when asked**. On the default branch, make a branch first.\n\n**Commits:** add files by name, never everything. Read `git diff --staged` before committing. Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`), a short imperative subject, a body that says why. One logical change each; no secrets or build output.\n\n**If it fails:**\n- A hook refuses: fix what it found; don't skip it.\n- A conflict: read both sides and keep both intents; ask when they contradict.\n- A push is refused: fetch and look at what is new there; never force it. Before one, `kriya ci` shows where CI differs from here.\n- Kriya refuses a command as the person's (a merge, a push to main, a secret): don't reword it. Tell them the exact command.\n- A secret was committed: tell the person to replace it; removing the line isn't enough.\n\n**Handover:** what changed, what `kriya_verify` showed, what isn't done or checked, the next step. A pull request says the same, with how to test it.",
+      "sha256": "d53e12f01eb2245616c0bcbce50b2d7b6dd4da4442590d3d36e06b9684827611"
     },
     {
       "id": "kriya-lean",
       "name": "Smallest complete change",
       "description": "Use on every coding task: solve the whole problem with the least new code, reuse what the codebase already has, add no speculative options, and finish every caller, test and fixture the change touches.",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "keywords": [
         "code",
         "implement",
@@ -470,14 +491,14 @@
       ],
       "editing": false,
       "license": "MIT",
-      "body": "# Smallest complete change\n\nBe lazy about the solution, never about finishing it.\n\n**Before writing:** list every place the change must reach: callers, tests, fixtures, config, exports. That is the scope.\n\n**Take the first that fully works:**\n1. Does it need to exist? Skip options nobody asked for, and say so in one line.\n2. Already in this codebase? Use it the way the code around it does.\n3. In the standard library or an installed dependency? Use that; add no dependency for a few lines.\n4. Otherwise the least code that reads at a glance.\n\n**Spend few turns:**\n- Search first, then read only what matters. Send independent reads and searches together.\n- `read`, `edit` and `write` take `file_path`. Give `glob` and `grep` a `path` inside the project, never the home folder.\n- Edit the lines that change; don't rewrite a file to change three.\n- Don't read again what you just wrote, or repeat a call that failed: change it.\n\n**While writing:** no wrappers or \"for later\" code. Follow the existing structure and names. Comment why, not what. A known shortcut gets a comment with its limit.\n\n**Never cut:** validation at trust boundaries, error handling that prevents data loss, security, accessibility, or a test for new logic.\n\n**Finish:** every caller and test the change breaks is fixed in the same change, and `kriya_verify` passes. Then stop.",
-      "sha256": "6676c97e5e8b02bd92da311287614dc242b098892f937f6b37d9dd73ae5127f2"
+      "body": "# Smallest complete change\n\nBe lazy about the solution, never about finishing it.\n\n**Before writing:** list every place the change must reach: callers, tests, fixtures, config, exports. That is the scope.\n\n**Take the first that fully works:**\n1. Does it need to exist? Skip options nobody asked for, and say so in one line.\n2. Already in this codebase? Search by what it does, not only by name, and use it as the code around it does.\n3. In the standard library or an installed dependency? Use that; add no dependency for a few lines.\n4. Otherwise the least code that reads at a glance.\n\n**Spend few turns:**\n- Search first, then read only the lines that matter: no `cat` of a large file, no whole log. Send independent reads together.\n- `read`, `edit` and `write` take `file_path`. Give `glob` and `grep` a `path` inside the project, never the home folder.\n- Edit the lines that change; don't rewrite a file to change three.\n- Don't read again what you just wrote, or repeat a call that failed: change it.\n\n**While writing:** no wrappers or \"for later\" code. Follow the existing structure and names. Comment why, not what. A known shortcut gets a comment with its limit.\n\n**Never cut:** validation at trust boundaries, error handling that prevents data loss, security, accessibility, or a test for new logic.\n\n**Finish:** every caller and test the change breaks is fixed in the same change, and `kriya_verify` passes. Then stop.",
+      "sha256": "f344cdb68f7857a79eeb9fc62d75ea3ac7f622c5bc228d1d3a75a8f2bf6f23a5"
     },
     {
       "id": "kriya-migrate",
       "name": "Change data and systems safely",
       "description": "Use when a change touches a database schema, stored data, an integration or a deployment: make it reversible, prove it on a copy, and check the data afterwards, not just that the command exited 0.",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "keywords": [
         "migration",
         "migrate",
@@ -493,14 +514,14 @@
       ],
       "editing": false,
       "license": "MIT",
-      "body": "# Change data and systems safely\n\nA migration that exits 0 can still lose data. Check the data, not the exit code.\n\n**Needs:** the project's migration tool, a local or test database, a way back. Never run against a hosted database from here: if a project's `.env` points off this computer, stop and ask.\n\n1. **Inspect** the current schema and recent migrations; follow their conventions. An applied migration is never edited.\n2. **Write it small and in order:** add first, backfill in batches, remove in a later release. The running version keeps working in between.\n3. **Mind locks:** build indexes concurrently, add constraints as not valid and validate them after, set a lock timeout.\n4. **Write the undo** with it, or say why there can't be one.\n5. **Prove it on a copy:** apply, undo, apply again.\n6. **Validate the data** before and after: row counts, nulls, duplicates, constraints, a few rows.\n7. **Integrations and deploys:** read back from the other side what it received, and check its health.\n\n**Output:** what changed, the undo, the numbers before and after.\n\n**Done when** apply, undo and re-apply work, the data matches, and `kriya_verify` passes.\n\n**If it fails:** stop at the first mismatch and find out why; never patch rows by hand to make numbers agree. A run that stopped half way: read what was applied before running it again. Deploys and production are the person's to approve.",
-      "sha256": "a2de836547b7b7eacc9aca797d124abe26f60f75adb0b81ecceefd8a00ce28a4"
+      "body": "# Change data and systems safely\n\nA migration that exits 0 can still lose data. Check the data, not the exit code.\n\n**Needs:** the project's migration tool, a local or test database, a way back. Never run against a hosted database from here: if a project's `.env` points off this computer, stop and ask.\n\n1. **Inspect** the schema and recent migrations; follow their conventions. An applied one is never edited.\n2. **Write it small and in order:** add first, backfill in batches, remove in a later release. The running version keeps working in between.\n3. **Mind locks:** build indexes concurrently, add constraints as not valid and validate them after, set a lock timeout.\n4. **Write the undo** with it, or say why there can't be one.\n5. **Prove it on a copy:** apply, undo, apply again.\n6. **Validate the data** before and after: row counts, nulls, duplicates, constraints.\n7. **Integrations and deploys:** read back from the other side what it received, and check its health.\n\n**Output:** what changed, the undo, the numbers before and after.\n\n**Done when** all three work, the data matches, and `kriya_verify` passes.\n\n**If it fails:** stop at the first mismatch and find out why; never patch rows by hand to make numbers agree. A run that stopped half way: read what was applied before running it again. Local data lost: Kriya saved it before the command, and the person puts it back (`kriya undo --data`). Deploys and production are theirs too.",
+      "sha256": "c10ee375b0743a844b7a9ebca6edd5aaa0e98ac8dddb587f4d96489e6e9d60a9"
     },
     {
       "id": "kriya-plan",
       "name": "Plan in verifiable steps",
       "description": "Use for a task with several parts: split it into at most seven small steps with kriya_plan, each with files and a done-when the project's check can prove, and the steps each one needs, then run them with kriya_step.",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "keywords": [
         "plan",
         "multi-step",
@@ -515,8 +536,8 @@
       ],
       "editing": false,
       "license": "MIT",
-      "body": "# Plan in verifiable steps\n\nEach step gets a fresh builder, and the project's own check decides pass, retry or blocked. Your job is to make the steps good.\n\n**Only for several parts.** One file or one idea: skip the plan, make the change, run `kriya_verify`.\n\n**Look first:** read the code the plan depends on. A plan made from file names is a guess.\n\n**Make each step:**\n- **One idea**, built and checked in one go. The builder sees only the goal, the plan and its step, so write names, paths and decisions into it.\n- **Checkable:** `done_when` names what a test, typecheck or build will show, not a feeling.\n- **Located:** `files` lists what it will touch. Two steps that touch one file are one step, or one waits for the other.\n- **Ordered by need:** `after` lists only the steps it needs, so a blocked one skips only its dependants. Riskiest first.\n\n**Then:**\n1. Call `kriya_plan` once: the goal and at most seven steps.\n2. Run `kriya_step` 1, 2, … Don't redo a step's work yourself.\n3. A blocked step is information: read its output, say what failed and why. Re-plan only if the plan was wrong (three plans at most).\n4. Finish with each step's result as the harness reported it.\n\n**Goes wrong when** a step says \"and\" twice, `done_when` is \"works well\", or tests are left for the last step.\n\nNo confirmed check here? Say so: the work ends \"not checked\", never \"passed\".",
-      "sha256": "e1f5d77cdcd33989478e6d5ff67eb3d2e4b1f8d03d1cad575aafcf45f668d308"
+      "body": "# Plan in verifiable steps\n\nEach step gets a fresh builder, and the project's own check decides pass, retry or blocked. Your job is to make the steps good.\n\n**Only for several parts.** One file or one idea: skip the plan, make the change, run `kriya_verify`.\n\n**Look first:** read the code the plan depends on, and the helpers it can reuse. A plan made from file names is a guess.\n\n**Make each step:**\n- **One idea**, built and checked in one go. The builder sees only the goal, the plan and its step, so write names, paths and decisions into it.\n- **Checkable:** `done_when` names what a test, typecheck or build will show, and every name the person gave (file, function, flag), spelled as they did.\n- **Located:** `files` lists what it will touch. Two steps that touch one file are one step, or one waits for the other.\n- **Ordered by need:** `after` lists only the steps it needs, so a blocked one skips only its dependants. Riskiest first.\n\n**Then:**\n1. Call `kriya_plan` once: the goal and at most seven steps.\n2. Run `kriya_step` 1, 2, … Don't redo a step's work yourself.\n3. A blocked step is information: read its output, say what failed and why. Re-plan only if the plan was wrong (three plans at most).\n4. Finish with each step's result as the harness reported it.\n\n**Goes wrong when** a step says \"and\" twice, `done_when` is \"works well\", or tests are left for the last step.\n\nNo confirmed check here? Say so: the work ends \"not checked\", never \"passed\".",
+      "sha256": "ff64f7267d6ce51ac386a70eb1106a41f34e34d41719dd847b0613364e54197b"
     },
     {
       "id": "kriya-research",
@@ -545,7 +566,7 @@
       "id": "kriya-review",
       "name": "Review the change",
       "description": "Use before handing work over or opening a pull request: review your own diff as a skeptical reviewer would, for correctness, edge cases, security, tests and needless code, and fix what you find first.",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "keywords": [
         "review",
         "pull request",
@@ -559,14 +580,14 @@
       ],
       "editing": false,
       "license": "MIT",
-      "body": "# Review the change\n\nRead your diff as someone who must maintain it and doesn't trust it.\n\n1. **See the whole change:** `git diff` against where you started, new files too, and the code that calls it.\n2. **Check, in order:**\n   - **Asked for:** go through the request line by line; each part is done, or named as not done.\n   - **Correct:** empty, missing, very large, unicode, repeated and concurrent inputs.\n   - **Safe:** input validated where it enters; no secret logged, committed or returned; nothing destructive without a guard.\n   - **Callers:** everything that uses a changed name, type, column or response still works.\n   - **Tested:** new logic has a test that fails without it; no test was weakened, skipped or made to match the output.\n   - **Needed:** delete dead code, debug prints, leftovers and options nobody asked for.\n   - **Consistent** with the names and patterns around it.\n3. **Prove a finding** before fixing it: the input, and the wrong result. No failing case, no bug.\n4. **Fix**, then run `kriya_verify` again: a pass from before the fix is stale.\n5. **Report** what you checked, fixed and couldn't check, with why, in a few lines.\n\n**Reviewing someone else's change:** change nothing. List findings by impact, each with its file and line, what breaks, and the smallest fix. \"Looks good\" is a fine answer when it's true.\n\nOpening a pull request, pushing or merging is the person's decision: ask first.",
-      "sha256": "c4ce3d6e1215181dffba0220be0b391b604491b759f95c973b64f12244484984"
+      "body": "# Review the change\n\nRead your diff as someone who must maintain it.\n\n1. **See the whole change:** `git diff` against where you started, new files too. `kriya look` says which files to read first.\n2. **Check, in order:**\n   - **Asked for:** go through the request line by line; each part is done, or named as not done.\n   - **Correct:** empty, missing, very large, unicode, repeated and concurrent inputs.\n   - **Safe:** input validated where it enters; no secret logged, committed or returned; nothing destructive without a guard.\n   - **Callers:** everything that uses a changed name, type, column or response still works. `kriya breaks` lists what they lose.\n   - **Tested:** new logic has a test that fails without it; no test was weakened, skipped or made to match the output.\n   - **Needed:** delete dead code, debug prints, a second copy of a helper, options nobody asked for.\n   - **Consistent** with the names and patterns around it.\n3. **Prove a finding** before fixing it: the input, and the wrong result. No failing case, no bug.\n4. **Fix**, then run `kriya_verify` again: a pass from before the fix is stale.\n5. **Report** what you checked, fixed and couldn't check, with why.\n\n**Reviewing someone else's change:** change nothing. List findings by impact, each with its file and line, what breaks, and the smallest fix. \"Looks good\" is a fine answer when it's true.\n\nOpening a pull request, pushing or merging is the person's decision: ask first.",
+      "sha256": "225219bdc3e8605544e4b30d65f08774bfd04adaffdc40ee623c7db0c0985ca7"
     },
     {
       "id": "kriya-security",
       "name": "Security check",
       "description": "Use when code handles input from users or the network, authentication, secrets, files, shell commands or database queries: check the trust boundaries, injection, secrets and permissions before calling the work done.",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "keywords": [
         "auth",
         "login",
@@ -587,14 +608,14 @@
       ],
       "editing": false,
       "license": "MIT",
-      "body": "# Security check\n\nFind where untrusted data enters and follow it to where it does something.\n\n- **Input** from people, files, the network, other services or a model is checked at the boundary: type, size, format.\n- **Injection:** queries take parameters; commands take argument lists, not strings; HTML is escaped; a path can't climb out of its folder.\n- **Addresses:** a URL from outside can't reach private or metadata hosts, and a redirect stays on this site.\n- **Auth:** every route and server action checks who is asking, on the server, and that they own this record. An id from the client proves nothing.\n- **Secrets** come from the environment or a secret store; never in source, logs, errors, URLs or responses. Don't print one to check it.\n- **Personal data** isn't logged; errors carry no internals.\n- **Transport and origins:** certificate checks stay on; no \"any origin\" together with cookies.\n- **Dependencies:** none for a few lines; an added one is pinned and from a known source.\n\n**Prove it:** a test where another user's id, a signed-out call and a hostile value are each refused, beside one where the right person succeeds.\n\n**When you find a problem:** show the path from input to harm; no path means hardening, and say so. Fix it where every caller passes, then search for the same mistake elsewhere. Out of scope: say where and why, by impact.\n\nNever test systems you don't own, and never turn off a safety check to make something work.",
-      "sha256": "f6277cb8e0582dcb02b320acb41a4a0833e7a2febe7750591584cd89b3364826"
+      "body": "# Security check\n\nFind where untrusted data enters and follow it to where it does something.\n\n- **Input** from people, files, the network, other services or a model is checked at the boundary: type, size, format.\n- **Injection:** queries take parameters; commands take argument lists, not strings; HTML is escaped; a path can't climb out of its folder.\n- **Addresses:** a URL from outside can't reach private or metadata hosts, and a redirect stays on this site.\n- **Auth:** every route and server action checks who is asking, on the server, and that they own this record. An id from the client proves nothing.\n- **Secrets** come from the environment or a secret store; never in source, logs, errors, URLs or responses. Don't print one to check it. Setting one (`gh secret set`) is the person's; name it.\n- **Personal data** isn't logged; errors carry no internals.\n- **Transport and origins:** certificate checks stay on; no \"any origin\" together with cookies.\n- **Dependencies:** an added one is pinned and from a known source.\n\n**Prove it:** a test where another user's id, a signed-out call and a hostile value are each refused, beside one where the right person succeeds.\n\n**When you find a problem:** show the path from input to harm; no path means hardening, and say so. Fix it where every caller passes, then search for the same mistake elsewhere. Out of scope: say where and why, by impact.\n\nNever test systems you don't own, and never turn off a safety check to make something work.",
+      "sha256": "dc526d96e95927b46a6d99400da996689e3c2b26169914a390b43f29f415a0f9"
     },
     {
       "id": "kriya-tdd",
       "name": "Test first",
       "description": "Use when adding behaviour or fixing a bug in code with tests: write a failing test that shows the behaviour, see it fail, make it pass with the smallest change, then tidy, checking with kriya_verify at each step.",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "keywords": [
         "test",
         "tests",
@@ -610,14 +631,14 @@
       ],
       "editing": false,
       "license": "MIT",
-      "body": "# Test first\n\nA test written after the code tests the code you wrote, not the behaviour that was asked for.\n\n1. **Red.** Write one small test for the behaviour, or the bug's reproduction. Run only that test and see it fail for the expected reason: a missing behaviour, not an import error. A test that passes at once proves nothing; fix the test.\n2. **Green.** Make the smallest change that passes it. No extra features.\n3. **Edge.** Add the case most likely to break it: empty, zero, the limit, twice, two at once.\n4. **Refactor** names and duplication with the tests green.\n5. **Check.** Call `kriya_verify`; only its exit code says the work passes.\n\n**A good test** calls real code, asserts an exact value the person would notice, has one reason to fail, and needs no sleep, network or order.\n\n**Honest:**\n- Never weaken, skip or delete a test to get green. A pass that changed committed tests is run again on the originals.\n- An old test fails now? Decide from the request which side is right, and say so. Never paste the received value into the expectation.\n- Mock only what you can't run: a paid service, the clock.\n\n**If it's hard to test,** the design is telling you something: pass the clock, the client or the data in.\n\nNo test framework in the project? Say so and propose the smallest one, rather than skipping verification.",
-      "sha256": "79fba567f0d7be9ba4e57c97caafd41d61968cfe6e68db85feb0eaf08452d54a"
+      "body": "# Test first\n\nA test written after the code tests the code you wrote, not the behaviour that was asked for.\n\n1. **Red.** Write one small test for the behaviour, or the bug's reproduction. Run only that test and see it fail for the expected reason: a missing behaviour, not an import error. A test that passes at once proves nothing; fix the test.\n2. **Green.** Make the smallest change that passes it. No extra features.\n3. **Edge.** Add the case most likely to break it: empty, zero, the limit, twice, two at once.\n4. **Refactor** names and duplication with the tests green.\n5. **Check.** Call `kriya_verify`; only its exit code says the work passes.\n\n**A good test** calls real code, asserts an exact value the person would notice, has one reason to fail, and needs no sleep, network or order.\n\n**Honest:**\n- Never weaken, skip or delete a test to get green. A pass that changed committed tests is run again on the originals.\n- An old test fails now? Decide from the request which side is right. If it's the test, stop and name it: the person approves that change (Progress tab). Never paste the received value into the expectation.\n- A test that passes and fails on the same files is flaky: repair the test, not the code.\n- Mock only what you can't run: a paid service, the clock.\n\n**If it's hard to test,** the design is telling you something: pass the clock, the client or the data in.\n\nNo test framework in the project? Say so and propose the smallest one, rather than skipping verification.",
+      "sha256": "4785578919b02465ec5b40ab03985013536791def99dac268636b20ee05f6eb0"
     },
     {
       "id": "kriya-verify",
       "name": "Verify before claiming done",
       "description": "Use before saying work is done, fixed or passing: run kriya_verify, read its result, and report exactly what it shows, including failures, blocked steps, stale passes and changed test files.",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "keywords": [
         "done",
         "finished",
@@ -635,8 +656,8 @@
       ],
       "editing": false,
       "license": "MIT",
-      "body": "# Verify before claiming done\n\n\"Passed\" comes only from the project's own check, run by the harness. Your summary is never evidence.\n\nBefore you say done, fixed, passing or ready:\n1. **Run `kriya_verify`** after your last change. A pass from before a later edit is stale.\n2. **Read the result**, not your expectation:\n   - **pass**: say which check passed. Name any changed test or check files: a changed test can pass for the wrong reason.\n   - **fail**: report the failing lines and what you'll do, or why you can't.\n   - **blocked** (four failed runs): stop and explain.\n   - **not checked** or **not configured**: say exactly that. The person confirms a check with `kriya verify use`.\n3. **Match it to the request**, part by part. Tests that don't cover what was asked prove little: run the thing once yourself and say what you saw.\n4. **For a web app, look at it too** (see kriya-browser-test).\n5. **A long check** runs in the background; wait for its exit code. A log that looks fine isn't a pass, and a tool that isn't installed isn't one either.\n\n**Report:** what was checked and passed; what was checked and failed; what wasn't checked, and why. Three lines are enough.\n\nNever write \"should work\", \"probably fixed\" or \"all tests pass\" without a passing `kriya_verify` in this turn. Never edit the check, a test or a gate's settings to turn red into green.",
-      "sha256": "915d220fa819489ff1753fab19f50d27be6f9aaac956aaad7a309cfed1d84ec8"
+      "body": "# Verify before claiming done\n\n\"Passed\" comes only from the project's own check, run by the harness. Your summary is never evidence.\n\nBefore you say done, fixed, passing or ready:\n1. **Run `kriya_verify`** after your last change. A pass from before a later edit is stale.\n2. **Read the result**, not your expectation:\n   - **pass**: say which check passed. Name any changed test or check files: a changed test can pass for the wrong reason.\n   - **fail**: report the failing lines and what you'll do, or why you can't. Both answers on the same files is flaky: say so; it isn't a pass.\n   - **blocked** (four failed runs): stop and explain.\n   - **not checked** or **not configured**: say exactly that. The person confirms a check with `kriya verify use`.\n3. **Match it to the request**, part by part. Tests that miss what was asked prove little: run the thing once and say what you saw.\n4. **For a web app, look at it too** (see kriya-browser-test).\n5. **A long check** runs in the background; wait for its exit code. A log that looks fine isn't a pass, nor is a missing tool.\n\n**Report:** what was checked and passed; what was checked and failed; what wasn't checked, and why.\n\nNever write \"should work\", \"probably fixed\" or \"all tests pass\" without a passing `kriya_verify` in this turn. Never edit the check, a test or a gate's settings to turn red into green. If a committed test expects the old behaviour, stop and name it: the person approves that change (Progress tab).",
+      "sha256": "080d92e5502589e3e82dc0e7ecfd550f93402cb4a1d50a6892bae199d4480993"
     },
     {
       "id": "kriya-visual",

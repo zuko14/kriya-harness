@@ -56,6 +56,9 @@ export function outwardGuard(host) {
     const lead = topAgent(exec.agent, host.agents())
     // Not asked where the person chose that; a helper whose lead can't be found is held
     if (!approval || (lead && approval.effectivePolicy(lead.session) !== "ask")) return next()
+    // What the person's own guard refuses whatever they answer isn't asked about (HXR-225); with that guard off, nothing is
+    const refused = host.refused?.(exec)
+    if (refused) return { kind: "deny", reason: refused }
     if (lead !== exec.agent) return { kind: "deny", reason: HELPER }
     const reason = `Run in the shell, sending it out of this computer:\n${command}`
     const answer = await approval.request({ agent: exec.agent, toolName: exec.name, callId: exec.callId, reason, signal: exec.signal })

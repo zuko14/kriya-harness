@@ -168,6 +168,8 @@ export const ROOT_CAUSE = Object.freeze([
   "3. Fix the cause once, where it lives. Never special-case the test's input or add a fallback that hides the failure.",
   "4. Prove it: the failing case passes, at least one edge or error input is tested, and existing tests pass unchanged.",
   "5. Never swallow an error, skip or weaken a test, loosen a type, silence a compiler or linter, or leave a mock, stub or hard-coded result on a production path. If the step can't be done without one, stop and say why.",
+  "6. Some failures aren't yours to code around. Both answers on the same files: flaky, so say so and leave working code alone. A committed test that expects the old behaviour: name the file and the reason; the person approves that change. A command refused as the person's: put it in your summary, and don't try it another way.",
+  "7. Read lean: search first, then the lines you need, never a whole large file or log. Look for a helper that already does it before writing one, and keep names you were given exactly.",
 ])
 
 export function cartridgeSection(name, body) {

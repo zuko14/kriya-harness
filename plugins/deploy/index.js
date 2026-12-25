@@ -275,7 +275,12 @@ export function apply(ctx) {
       // Writing it down is best effort; the refusal stands either way
     }
   }
-  ctx.tools.guard(personsOnlyGuard(note))
+  const refuse = personsOnlyGuard(note)
+  ctx.tools.guard(refuse)
+  // The same answer for a listener that would ask the person first (HXR-225, src/outward.js), here as long as the guard is:
+  // `refuse` writes the step down as the guard would, `is` only looks
+  const looks = personsOnlyGuard()
+  ctx.provide?.("kriyaPersonsOnly", { refuse, is: (exec) => looks(exec) !== undefined })
   ctx.on("tools/result", (exec, result) => {
     if (exec?.name === "kriya_plan" && !result?.isError) for (const command of planSteps(exec.arguments)) note(command, personsOnly(command), exec)
   })

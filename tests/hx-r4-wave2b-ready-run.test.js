@@ -44,6 +44,8 @@ test("H4-16n: three real agents at once, each on its own port and database, pass
     args: ["--work", "swarm"],
     env: { KRIYA_SWARM2: "on", KRIYA_SWARM_CONCURRENCY: "3" },
     chat: (body) => {
+      // A child that asks its model is on its way to the check
+      db.alive()
       if (!body.tools?.length) return { content: "Title" }
       const said = body.messages.filter((m) => m.role === "user").map((m) => textOf(m.content)).join("\n")
       const results = body.messages.filter((m) => m.role === "tool").map((m) => textOf(m.content))

@@ -334,6 +334,19 @@ export function phaseUse(asks) {
   return out
 }
 
+/**
+ * What a session's step builders cost between two moments (H4-47): one kind of money for all of their requests, or
+ * "unpriced" when any is of another kind or was never counted. undefined when there was no request.
+ * @returns {{ kind: "reported" | "estimated" | "local" | "unpriced", microUsd?: number } | undefined}
+ */
+export function builderSpend(asks, { session, from, to }) {
+  const mine = asks.filter((a) => a.role === "builder" && a.session === session && a.t >= from && a.t <= to)
+  if (!mine.length) return undefined
+  const kind = mine.every((a) => a.kind === mine[0].kind) ? mine[0].kind : "unpriced"
+  if (kind === "reported" || kind === "estimated") return { kind, microUsd: mine.reduce((n, a) => n + a.money, 0) }
+  return { kind: kind === "local" ? "local" : "unpriced" }
+}
+
 /** How a task ended, by its checks alone: "passed" the first time, "retried" until it passed, "failed", "unchecked", "stopped", "open" */
 export function outcomeOf(turn) {
   if (!turn) return "open"

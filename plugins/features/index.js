@@ -181,7 +181,7 @@ export function apply(ctx) {
     agents.set(agent.session.id, agent)
     if (agents.size > 500) agents.delete(agents.keys().next().value)
   })
-  const activity = activityRecorder({ headerOf: (id) => ctx.sessions.get(id)?.header, modeOf: (id) => workOf(agents.get(id)), ledger: ledgerHere() })
+  const activity = activityRecorder({ headerOf: (id) => ctx.sessions.get(id)?.header, eventsOf: (id) => ctx.sessions.get(id)?.snapshotEvents?.(), modeOf: (id) => workOf(agents.get(id)), ledger: ledgerHere() })
   ctx.on("llm/stream", (options, next) => activity.stream(options, next))
   ctx.on("session/event", (session, event) => activity.event(session, event))
 }

@@ -90,3 +90,9 @@ and are Kriya-native: no wording was copied from any project, so their
 `source` lists are empty. The editorial ideas they draw on, and those projects'
 MIT licences, are recorded in that document's §3. They are served only with
 `editing.skills` on.
+
+`kriya-edit-code` (video as code) is a nineteenth, for the client's Video
+sessions; the server doesn't list it. It is Kriya-native too, with no text or
+code taken from any project. It names tools the person installs themselves:
+Motion Canvas (MIT), Manim Community (MIT), OpenAI Whisper (MIT), whisper.cpp
+(MIT) and FFmpeg (LGPL or GPL, by its build). None is bundled.
