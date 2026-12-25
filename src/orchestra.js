@@ -37,12 +37,26 @@ export function orchestraFromEnv(env = process.env) {
 }
 
 // Failures a weaker model must not be given a second try at: it changed what
-// another role owns, weakened the tests, or tripped a hard security gate
+// another role owns, weakened the tests, broke a contract or an interface
+// others call, or tripped a hard security gate
 export const CRITICAL_KINDS = Object.freeze(["contract changed", "tests changed"])
-export const CRITICAL_GATES = Object.freeze(["G-SAST", "G-SECRETS", "G-TENANT"])
+export const CRITICAL_GATES = Object.freeze(["G-SAST", "G-SECRETS", "G-TENANT", "G-CONTRACT", "G-API"])
+// The diff review's own words for an interface its callers can no longer use (src/sentinel.js)
+const BROKEN_INTERFACE = /\[(?:removed export|broken signature)\]/
 
-/** Whether a recorded failure is critical: its class, or a failed gate id, from the ledger. */
-export const criticalFailure = (previous) => CRITICAL_KINDS.includes(previous?.kind) || (previous?.gates ?? []).some((g) => CRITICAL_GATES.includes(g))
+/** Whether a recorded failure is critical: its class, a failed gate id, or a finding of Kriya's own diff review, from the ledger. */
+export const criticalFailure = (previous) =>
+  CRITICAL_KINDS.includes(previous?.kind) || (previous?.gates ?? []).some((g) => CRITICAL_GATES.includes(g)) || (previous?.kind === "regression hazard" && BROKEN_INTERFACE.test(previous.output ?? ""))
+
+/**
+ * Whether a failure is one no stronger model can fix (HXD-39), so the head is never spent on it: the machine
+ * ("environment"), a check that gave both answers on the same files (H4-32), or a builder that changed nothing because
+ * its command is the person's alone (H4-09). A critical failure is the work's own, flaky check or not; and an sdet
+ * step's work is the flaky test itself (as is G-FLAKE's own failure, which only those steps have).
+ * @param {{ kind?: string, gates?: string[], output?: string, flaky?: boolean, personOnly?: boolean } | undefined} previous
+ * @param {string} [role] the step's
+ */
+export const headCantHelp = (previous, role) => previous?.kind === "environment" || (!criticalFailure(previous) && ((previous?.flaky === true && role !== "sdet") || previous?.personOnly === true))
 
 /** A step that writes contracts (.kriya/contracts/) designs for every later step: the head builds it. */
 export const architectStep = (step) => step?.role === "architect" || (step?.files ?? []).some((f) => /^(?:\.\/)?\.kriya\/contracts\//.test(String(f).replace(/\\/g, "/")))
@@ -55,16 +69,19 @@ const bounded = (e) => Number.isInteger(e) && e >= 0 && e <= 4
  *   head   when attempt > E, where E is the profile's escalateAfter (KRHE) if set, else the
  *          step's cartridge's, else DEFAULT_ESCALATE_AFTER,
  *   head   when `force` (the loop guard would stall a worker; ARCHITECTURE §5),
- *   head   right after a critical failure (contract changed, tests changed, G-SAST/G-SECRETS/G-TENANT),
+ *   head   right after a critical failure (criticalFailure: contracts, tests, security gates, a broken interface),
  *   head   when the worker is stuck: the last two failures had the same signature,
  *   worker otherwise, and always after an `environment` failure (a stronger model can't
- *          install a tool or fix a machine).
+ *          install a tool or fix a machine),
+ *   the step's own first level after any other failure the head can't help with (headCantHelp), whatever the attempt.
  * @param {{ orchestra?: { head: string, worker: string }, attempt: number, previous?: { kind?: string, sig?: string, gates?: string[] }, earlier?: { sig?: string }, force?: boolean, escalateAfter?: number, cartridgeEscalate?: number, role?: string, specTests?: boolean, architect?: boolean }} input
  */
 export function tierFor({ orchestra, attempt, previous, earlier, force = false, escalateAfter, cartridgeEscalate, role, specTests = false, architect = false }) {
   if (!orchestra) return undefined
   if (previous?.kind === "environment") return orchestra.worker
-  const after = role === "architect" || architect || specTests ? 0 : escalateAfter !== undefined ? (bounded(escalateAfter) ? escalateAfter : DEFAULT_ESCALATE_AFTER) : bounded(cartridgeEscalate) ? cartridgeEscalate : DEFAULT_ESCALATE_AFTER
+  const heads = role === "architect" || architect || specTests
+  if (headCantHelp(previous, role)) return heads ? orchestra.head : orchestra.worker
+  const after = heads ? 0 : escalateAfter !== undefined ? (bounded(escalateAfter) ? escalateAfter : DEFAULT_ESCALATE_AFTER) : bounded(cartridgeEscalate) ? cartridgeEscalate : DEFAULT_ESCALATE_AFTER
   if (force || attempt > after) return orchestra.head
   if (criticalFailure(previous)) return orchestra.head
   if (previous?.sig && earlier?.sig === previous.sig) return orchestra.head
@@ -161,6 +178,7 @@ export function coderAttempts({ role, escalateAfter, cartridgeEscalate }) {
 /**
  * The level for attempt `attempt` (1-based) of a step in a Cascade session. Code decides.
  *   coder  after an `environment` failure (no stronger model fixes a machine; the head is never spent on it),
+ *          and after any other failure the head can't help with (headCantHelp), but on a design step,
  *   worker for a scout step (read-only research), first try only; the coder after that,
  *   head   from attempt 1 for architect, designer, graphics and spec-test steps (and steps writing contracts),
  *   head   when attempt > E(role), on `force` (stuck), right after a critical failure, or on the same failure twice,
@@ -196,6 +214,7 @@ export function cascadeTierFor({
   if (scoutStep(step) && attempt === 1 && !force) return worker
   if (DESIGN_ROLES.includes(step?.role) || architect || step?.specTests)
     return head
+  if (headCantHelp(previous, step?.role)) return coder
   if (
     force ||
     attempt >

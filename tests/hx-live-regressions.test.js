@@ -12,7 +12,7 @@ import { blindReviewer, notice, WHOLE_ANSWER } from "../src/blind-review.js"
 import { unrunCommand } from "../src/commands.js"
 import { spikeRun } from "./fixtures/hx/spike.js"
 import { repairArguments, repairingStream } from "../src/local-stream.js"
-import { MAX_PLANS, runStep, savePlan, stepLabel, validatePlan } from "../src/loop.js"
+import { MAX_PLANS, runStep, savePlan, stepLabel, testsFolders, validatePlan } from "../src/loop.js"
 import { bindPlan, saveMilestones, syncMilestones } from "../src/milestones.js"
 import { tierFor } from "../src/orchestra.js"
 import { DECLINED, HELPER, outwardGuard, sendsOut } from "../src/outward.js"
@@ -513,12 +513,22 @@ test("LIVE-35: an acceptance command that hands a folder to node --test is refus
   mkdirSync(join(root, "tests", "unit"), { recursive: true })
   writeFileSync(join(root, "tests", "unit", "a.test.mjs"), 'import { test } from "node:test"\ntest("a", () => {})\n')
   const runs = (...args) => spawnSync(process.execPath, args, { cwd: root, env: { ...process.env, NODE_TEST_CONTEXT: undefined } }).status
-  assert.notEqual(runs("--test", "tests/"), 0, "the reason for the rule")
+  // The reason for the rule, on the Node this runs on: before 26.8 a folder can't pass, from there on it is searched (HXR-264)
+  const [major, minor] = process.versions.node.split(".").map(Number)
+  const takesFolders = major > 26 || (major === 26 && minor >= 8)
+  assert.equal(testsFolders(), takesFolders)
+  assert.equal(runs("--test", "tests/") === 0, takesFolders, "the reason for the rule")
   assert.equal(runs("--test"), 0, "what the message says to use")
+  for (const [version, takes] of [["24.9.0", false], ["24.22.0", false], ["25.9.0", false], ["26.0.0", false], ["26.7.9", false], ["26.8.0", true], ["26.12.0", true], ["27.0.0", true], ["28.0.0-nightly2026", true]]) assert.equal(testsFolders(version), takes, version)
   let n = 0
-  const plan = (command) => savePlan(root, `s-acc-${++n}`, { ...PLAN("g", "one"), acceptance: [command] }, undefined, { strict: true }).acceptance
+  const planOn = (node) => (command) => savePlan(root, `s-acc-${++n}`, { ...PLAN("g", "one"), acceptance: [command] }, undefined, { strict: true, node }).acceptance
+  const plan = planOn("24.9.0")
   for (const bad of ["node --test tests/", "node --test tests", 'node --test "tests/unit"', "npm run lint && node --test ./tests", "node --test --test-reporter=spec later/"]) assert.throws(() => plan(bad), /as one file, so this command fails whatever is built/, bad)
   for (const good of ["node --test", "node --test tests/unit/a.test.mjs", "node --test 'tests/**/*.test.mjs'", "node --test --test-reporter tests", "npm test -- tests/", "pytest tests/", "node --test && ls tests/"]) assert.deepEqual(plan(good), [good])
+  // Where Node can run it, it isn't refused; without a version named, this Node's own answer holds
+  for (const works of ["node --test tests/", "npm run lint && node --test ./tests"]) assert.deepEqual(planOn("26.8.0")(works), [works])
+  if (takesFolders) assert.deepEqual(planOn(undefined)("node --test tests/"), ["node --test tests/"])
+  else assert.throws(() => planOn(undefined)("node --test tests/"), /as one file/)
 })
 
 test("LIVE-36: a plan that forbids a file one of its own steps changes is refused when it is made", () => {

@@ -663,8 +663,14 @@ export const SEAMS = [
   {
     seam: "a helper's session says what it was started as",
     file: "dsh-subagent/lib/types/descriptor.d.ts",
-    must: [/readonly label: string/],
+    must: [/readonly label: string/, /'subagent\/descriptor': SubagentDescriptorData/],
     users: "src/activity-ledger.js roleOf (H4-40): builders, scouts, reviewers and advisors told apart",
+  },
+  {
+    seam: "a session's events so far can be read",
+    file: "dsh-session/lib/types/index.d.ts",
+    must: [/snapshotEvents\([^)]*\): readonly SessionEvent\[\]/],
+    users: "src/activity-ledger.js labelOf (HXR-272): a helper's label is written before a listener hears it; also src/decisions.js, src/auto-safety.js",
   },
   {
     seam: "a turn's start carries its number",

@@ -27,7 +27,7 @@ window.__ModuleLoader__.load({
 /* The whole card opens its session; the button's name is the session's */
 .kh-rb-open { all: unset; cursor: pointer; font-size: 14px; line-height: 20px; font-weight: 560; letter-spacing: -0.01em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kh-rb-open::after { content: ""; position: absolute; inset: 0; border-radius: 16px; }
-.kh-page .kh-rb-open:focus-visible { outline: none; }
+.kh-page button.kh-rb-open:focus-visible { outline: none; }
 .kh-page .kh-rb-open:focus-visible::after { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
 .kh-rb-line { display: flex; gap: 8px; align-items: center; justify-content: space-between; min-width: 0; }
 .kh-rb-line > .kh-page-tag { flex: none; }

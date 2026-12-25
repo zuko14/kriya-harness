@@ -25,7 +25,7 @@ import { architectStep,
   cascadeTierFor,
   criticTier,
   DESIGN_ROLES,
-  escalateAfterFromEnv, limitedModels, orchestraFromEnv, sessionOrchestrated, tierFor, workerRateLimit } from "../../src/orchestra.js"
+  escalateAfterFromEnv, headCantHelp, limitedModels, orchestraFromEnv, sessionOrchestrated, tierFor, workerRateLimit } from "../../src/orchestra.js"
 import { linkChild, noteCall, noteInlined } from "../../src/usage.js"
 import { record, recordedPath, redact } from "../../src/runrecord.js"
 import { cacheTracker, collectSections } from "../../src/cache-tracker.js"
@@ -39,7 +39,8 @@ import { changeSizes } from "../../src/changes.js"
 import { diagnosticsHook } from "../../src/diagnostics.js"
 import { readDedup } from "../../src/read-cache.js"
 import { mapWanted, repoMaps } from "../../src/repo-map.js"
-import { chooseLevel, readStats, recordOutcome as recordRouteOutcome, staticLevel, statsKey, writeStats } from "../../src/route-policy.js"
+import { builderSpend, readLedger } from "../../src/activity-stats.js"
+import { chooseLevel, costLine, readStats, recordCost, recordOutcome as recordRouteOutcome, staticLevel, statsKey, writeStats } from "../../src/route-policy.js"
 import { shapeShell } from "../../src/shell-output.js"
 import { firstFailure, shapeTestOutput } from "../../src/test-shape.js"
 import { unrunCommand } from "../../src/commands.js"
@@ -800,7 +801,8 @@ export function stepTool(host) {
       const awake = (o) =>
         !host.limited || !o || o.localLead ? o : { ...o, tier: (input) => {
               const tier = o.tier(input)
-              if (tier === o.head || !host.limited.has(tier)) return tier
+              // Nor is the head spent on a failure it can't help with (HXD-39): the step waits instead
+              if (tier === o.head || !host.limited.has(tier) || headCantHelp(input.previous, input.step?.role)) return tier
               rested = true
               return o.head
             } }
@@ -816,7 +818,7 @@ export function stepTool(host) {
         ...(host.guardSteps && { guard: host.guardSteps(exec, cwd) }),
         ...(host.questions && { pickCheck: (found) => askCheck(host.questions(), exec, found) }),
         ...(host.cartridge && { cartridge: host.cartridge }),
-        ...(host.orchestra && (host.orchestrated?.(exec) ?? true) && { orchestra: awake(((o) => (o && host.routeTier ? { ...o, tier: host.routeTier(o.tier, exec) } : o))(host.orchestraFor?.(exec, cwd) ?? host.orchestra)),
+        ...(host.orchestra && (host.orchestrated?.(exec) ?? true) && { orchestra: ((o) => (o && host.routeTier ? { ...o, tier: host.routeTier(o.tier, exec) } : o))(awake(host.orchestraFor?.(exec, cwd) ?? host.orchestra)),
           }),
         ...(host.contracts && { slices: (step) => contractSlices(projectRoot(cwd), step.contracts) }),
         ...(host.polish && { polish: host.polish(exec, cwd) }),
@@ -890,10 +892,11 @@ export function builderGuard(limits, host = {}) {
       s.warned = true
       return { ...decision, messages: [...decision.messages, message(builderWarning(Math.max(1, left)))] }
     },
-    /** tools/pre-execute (waterfall): the builder's latest tool, for the Progress tab */
+    /** tools/pre-execute (waterfall): the builder's latest tool, for the Progress tab; and whether it asked for the person's own command */
     async preExecute(exec, next) {
       const s = exec.agent && bounded.get(String(exec.agent.id))
       if (s) s.live.last = exec.name
+      if (s && host.personsOnly?.(exec)) s.live.personOnly = true
       return next()
     },
   }
@@ -1827,7 +1830,7 @@ function decisionNotes(ctx, { host, folders, builders, kept, startOnce, note, ho
  * routing per step and diagnostics after edits. Each part registers listeners only when its switch is
  * on; with all off this returns an empty object and nothing is registered (HXT-REG-02).
  */
-export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, env = process.env, home = undefined }) {
+export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, resting = () => false, env = process.env, home = undefined }) {
   const out = {}
   const recordOn = env.KRIYA_RUN_RECORD === "on"
   const note = (agent, kind, fields) => {
@@ -2152,15 +2155,21 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, e
     ctx.on("agent/created", ({ agent }) => startOnce(agent, "route-policy", levels ? { levels: offered.length } : { reason: "no orchestra levels offered (needs --orchestra and Kriya's head and worker levels)" }, levels ? "engine" : "skip"))
     if (levels) {
       const decide = (agent, cls, attempt, original) => {
-        const { level, reason } = chooseLevel({ cls, attempt, offered, stats: readStats(), adaptive: true })
+        // A level whose model is rate-limited right now isn't one that is offered (R4-01)
+        const { level, reason, cost } = chooseLevel({ cls, attempt, offered: offered.filter((l) => l === "head" || !resting(tierOf(l))), stats: readStats(), adaptive: true })
         // Code's own escalation reasons (critical failure, same failure twice, design steps) always stand
-        const tier = original !== undefined && original !== tierOf(staticLevel(cls, { attempt })) ? original : (tierOf(level) ?? original)
-        note(agent, "route", { cls, attempt, level: tier === original ? "default" : level, reason })
-        return { tier, reason, adapted: reason === "adapted" && tier !== original }
+        const tier = original !== undefined && (original !== tierOf(staticLevel(cls, { attempt })) || resting(original)) ? original : (tierOf(level) ?? original)
+        note(agent, "route", { cls, attempt, level: tier === original ? "default" : level, reason, ...(cost && { cost: costLine(cost) }) })
+        return { tier, reason, cost, adapted: reason === "adapted" && tier !== original }
       }
       const outcome = (c, pass) => {
-        const { stats, movedBack } = recordRouteOutcome(readStats(), { cls: statsKey("build", c.attempt), level: c.level, pass, adapted: c.adapted })
+        const cls = statsKey("build", c.attempt)
+        const { stats, movedBack } = recordRouteOutcome(readStats(), { cls, level: c.level, pass, adapted: c.adapted })
         writeStats(stats)
+        // What the attempt's builder cost (H4-47), from the activity ledger, once the verdict stands. Best effort: a
+        // cost that can't be read is no cost, and the outcome above is kept either way
+        const window = { session: c.session, from: c.at, to: c.over ?? Date.now() }
+        if (c.session && !c.shared) out.costs = Promise.resolve(out.costs).then(() => readLedger()).then(({ asks }) => builderSpend(asks, window)).then((spent) => void writeStats(recordCost(readStats(), { cls, level: c.level, pass, spent }))).catch(() => {})
         return movedBack
       }
       // `scope`: the calling session, so two sessions' steps with the same title never share a decision
@@ -2172,10 +2181,13 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, e
         const last = chosen.get(key)
         if (last && last.attempt < attempt) outcome(last, false)
         // The step tool's input names no agent: the decision is recorded with its outcome (tools/result below)
-        const { tier, reason, adapted } = decide(undefined, "build", attempt, original)
+        const { tier, reason, cost, adapted } = decide(undefined, "build", attempt, original)
         if (input.step?.title) {
           chosen.delete(key)
-          chosen.set(key, { level: tier === levels.head ? "head" : tier === levels.coder ? "coder" : "worker", adapted, reason, attempt })
+          // Two steps of one session at once: whose requests are whose can't be told, so neither gets a cost
+          const beside = [...chosen.values()].filter((c) => scope && c.session === scope && !c.over)
+          for (const c of beside) c.shared = true
+          chosen.set(key, { level: tier === levels.head ? "head" : tier === levels.coder ? "coder" : "worker", adapted, reason, attempt, session: scope, at: Date.now(), ...(cost && { cost }), ...(beside.length && { shared: true }) })
           if (chosen.size > 500) chosen.delete(chosen.keys().next().value)
         }
         return tier
@@ -2183,13 +2195,19 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, e
       out.critic = (exec) => decide(exec.agent, "critic", 1, levels.head).tier
       ctx.on("tools/result", (exec, result) => {
         const v = result?.value
-        if (exec?.name !== "kriya_step" || !v?.title || !["pass", "fail", "blocked"].includes(v.status)) return
-        const key = `${String(exec.agent?.session?.id ?? exec.agent?.id ?? "")}\0${v.title}`
+        if (exec?.name !== "kriya_step") return
+        const session = String(exec.agent?.session?.id ?? exec.agent?.id ?? "")
+        if (!v?.title || !["pass", "fail", "blocked"].includes(v.status)) {
+          // Stopped or interrupted: what the session spends from here on isn't this attempt's
+          for (const c of chosen.values()) if (c.session === session) c.over ??= Date.now()
+          return
+        }
+        const key = `${session}\0${v.title}`
         const c = chosen.get(key)
         if (!c) return
         chosen.delete(key)
         const movedBack = outcome(c, v.status === "pass")
-        note(exec.agent, "route", { cls: "build", attempt: c.attempt, level: c.level, reason: c.reason, outcome: v.status })
+        note(exec.agent, "route", { cls: "build", attempt: c.attempt, level: c.level, reason: c.reason, ...(c.cost && { cost: costLine(c.cost) }), outcome: v.status })
         if (movedBack) note(exec.agent, "route", { cls: "build", event: "moved back" })
       })
     }
@@ -2333,7 +2351,7 @@ export function apply(ctx) {
   // The critic's and advisor's children: read-only helpers, never given the lead's guidance
   const helpers = new Set()
   const limits = builderLimits()
-  const guard = builderGuard(limits, { tokens: (agent) => { try { return ctx.get("tokenMeter")?.measure(agent.session).totalTokens } catch { return undefined } } })
+  const guard = builderGuard(limits, { personsOnly: (exec) => ctx.get("kriyaPersonsOnly")?.is(exec), tokens: (agent) => { try { return ctx.get("tokenMeter")?.measure(agent.session).totalTokens } catch { return undefined } } })
   // A builder's mask, waiting for that builder (agent/created runs before its first step)
   const masks = maskQueue()
   const pushMask = masks.push
@@ -2383,7 +2401,7 @@ export function apply(ctx) {
   const levels = orchestraFromEnv()
   // Harness 3.0 wave D (HX11, HX12): context engine, tool repair, routing and diagnostics, each behind its switch
   const wordsOf = (exec) => (process.env.KRIYA_AUTO_SAFETY === "on" ? personWords(exec.agent, ctx.get("agents")) : undefined)
-  const waveD = waveDEngines(ctx, { host, folders, builders, readOnly, levels })
+  const waveD = waveDEngines(ctx, { host, folders, builders, readOnly, levels, resting: (model) => limited.has(model) })
   // With the picker's Orchestration choice (KRIYA_ORCHESTRA_PICK), the split is for the sessions that chose it;
   // a session on a single model runs its steps on that model. Without the choice, every session, as before
   const pick = process.env.KRIYA_ORCHESTRA_PICK

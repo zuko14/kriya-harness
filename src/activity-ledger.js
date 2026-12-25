@@ -117,9 +117,9 @@ const ENDS = { completed: "done", "max-tokens": "done", aborted: "stopped", inte
 
 /**
  * DSH's side of the ledger: one line for each model request, one for each ended turn. It only listens.
- * @param {{ headerOf: (id: string) => any, modeOf?: (id: string) => string | undefined, ledger: { write: (kind: string, fields: any, t?: number) => any }, env?: any, now?: () => number, progress?: typeof readProgress }} host
+ * @param {{ headerOf: (id: string) => any, eventsOf?: (id: string) => any[] | undefined, modeOf?: (id: string) => string | undefined, ledger: { write: (kind: string, fields: any, t?: number) => any }, env?: any, now?: () => number, progress?: typeof readProgress }} host
  */
-export function activityRecorder({ headerOf, modeOf = () => undefined, ledger, env = process.env, now = Date.now, progress = readProgress }) {
+export function activityRecorder({ headerOf, eventsOf = () => undefined, modeOf = () => undefined, ledger, env = process.env, now = Date.now, progress = readProgress }) {
   const turns = new Map()
   const labels = new Map()
   const phase = phaseOf(env)
@@ -127,6 +127,14 @@ export function activityRecorder({ headerOf, modeOf = () => undefined, ledger, e
     map.delete(key)
     map.set(key, value)
     if (map.size > 500) map.delete(map.keys().next().value)
+  }
+  /** A helper's label. DSH writes it while the helper is being made, before its events reach a listener (HXR-272) */
+  const labelOf = (id) => {
+    if (!labels.has(id)) {
+      const event = eventsOf(id)?.find((e) => e?.type === "subagent/descriptor")
+      if (event) keep(labels, id, String(event.data?.label ?? ""))
+    }
+    return labels.get(id)
   }
   /** The session the person sees: a helper's work counts for its lead's */
   const leadOf = (id) => {
@@ -159,7 +167,7 @@ export function activityRecorder({ headerOf, modeOf = () => undefined, ledger, e
       ...(turns.has(lead) && { turn: turns.get(lead).turn }),
       ...place(lead),
       ...(modeOf(lead) && { mode: word(modeOf(lead), 40) }),
-      role: roleOf({ header: headerOf(id), label: labels.get(id), purpose: options.purpose, env }),
+      role: roleOf({ header: headerOf(id), label: labelOf(id), purpose: options.purpose, env }),
       ...(phase && { phase }),
       where: asked.where,
       model: asked.model,

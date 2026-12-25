@@ -352,3 +352,19 @@ test("H4-16m: kriya worktree shows the recipe and confirms only by its id, never
   assert.equal(cli(["forget", "1"]).status, 1)
   assert.throws(() => forgetLease(1, home), ReadyError)
 })
+
+test("H4-16-fixture: the meeting waits for a slow third as long as somebody is at work, and gives up only when all is quiet (HXR-257)", { timeout: 60_000 }, async (t) => {
+  const meet = (d) => fetch(`http://127.0.0.1:${d.port}/meet`, { method: "POST", headers: { authorization: "pw" } })
+  const slow = await startDb({ databases: new Map(), password: "pw", patienceMs: 2000 })
+  t.after(() => slow.close())
+  const two = [meet(slow), meet(slow)]
+  // Longer in all than the patience, never quiet for that long
+  for (let i = 0; i < 13; i++) (await new Promise((done) => setTimeout(done, 200)), slow.alive())
+  assert.equal(slow.met, 0, "nobody was sent on alone")
+  await Promise.all([...two, meet(slow)])
+  assert.equal(slow.met, 3)
+  const quiet = await startDb({ databases: new Map(), password: "pw", patienceMs: 50 })
+  t.after(() => quiet.close())
+  await Promise.all([meet(quiet), meet(quiet)])
+  assert.equal(quiet.met, 2, "the third never came, and that is what it says")
+})

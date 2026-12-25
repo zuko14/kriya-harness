@@ -313,6 +313,8 @@ shown as $0. It is part of the run record (`run-record`), works the same signed 
 or not, and is counted from the day you have it: older run records add tokens only.
 The picture and the table (`kriya stats --csv`) leave out project names and money
 until you tick them.
+With `route-policy` on, `kriya stats` also says what a verified step cost on each
+level; Kriya then won't move a kind of step to a level whose deliveries cost more.
 
 **Campaigns** (in the sidebar, below Run board) and `kriya campaign` run a whole plan,
 in several projects at once. Paste the phases, name a document in the project, or give

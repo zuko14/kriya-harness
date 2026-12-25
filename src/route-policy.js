@@ -10,6 +10,8 @@ import { kriyaHome, writeAtomic } from "./paths.js"
 // enough local outcomes a class may move to the next cheaper offered level (≥ 20 samples on both,
 // delivered rate within 5 points) and moves back after 3 consecutive failures there. Bounded to the
 // offered levels; approvals, risk classes and gates are not step classes and never routed here.
+// Harness 4.x H4-47 (HXD-40): where what the deliveries cost is known on both levels, the move also needs the cheaper
+// level to have been cheaper for each one it delivered. A cost can only keep a class where it is, never move it.
 
 export const MIN_SAMPLES = 20
 export const WITHIN_POINTS = 5
@@ -48,10 +50,28 @@ export const statsKey = (cls, attempt = 1) => (cls === "build" && attempt > 2 ? 
 const cheaperThan = (level, offered) => LEVELS.filter((l) => offered.includes(l)).find((l) => LEVELS.indexOf(l) > LEVELS.indexOf(level))
 const rate = (s) => (s?.n ? (s.pass * 100) / s.n : 0)
 
+// The kinds of money two levels are compared in, best first. Never one kind with the other; "unpriced" and "local" have
+// no amount to compare, and an unknown cost is never 0
+const COMPARED = ["reported", "estimated"]
+/** What each delivery cost, failed attempts included: whole micro-USD, rounded up */
+const perDelivery = (s) => Number((BigInt(s.microUsd) + BigInt(s.pass) - 1n) / BigInt(s.pass))
+
+/** Both levels' cost for each verified delivery, in the first kind of money both have MIN_SAMPLES attempts in; undefined without one */
+export function deliveryCosts(stats, a, b) {
+  for (const kind of COMPARED) {
+    const [x, y] = [a, b].map((level) => stats?.[level]?.spent?.[kind])
+    if (!(x?.n >= MIN_SAMPLES && y?.n >= MIN_SAMPLES && x.pass && y.pass)) continue
+    const of = (s) => ({ perDelivery: perDelivery(s), microUsd: s.microUsd, delivered: s.pass, attempts: s.n })
+    return { kind, [a]: of(x), [b]: of(y) }
+  }
+  return undefined
+}
+
 /**
  * The level for one step.
  * @param {{ cls: string, attempt?: number, offered: string[], stats?: any, adaptive?: boolean }} input
- * @returns {{ level: string | undefined, reason: "static" | "adapted" | "moved back" | "too few samples" }}
+ * @returns {{ level: string | undefined, reason: "static" | "adapted" | "moved back" | "too few samples" | "costs more", cost?: any }}
+ *   cost: the numbers of both levels, when there were any to compare
  */
 export function chooseLevel({ cls, attempt = 1, offered, stats = {}, adaptive = false }) {
   const level = bound(staticLevel(cls, { attempt }), offered)
@@ -63,7 +83,47 @@ export function chooseLevel({ cls, attempt = 1, offered, stats = {}, adaptive = 
   const dear = s[level]
   const cheap = s[cheaper]
   if (!(dear?.n >= MIN_SAMPLES && cheap?.n >= MIN_SAMPLES)) return { level, reason: "too few samples" }
-  return rate(dear) - rate(cheap) <= WITHIN_POINTS ? { level: cheaper, reason: "adapted" } : { level, reason: "static" }
+  if (rate(dear) - rate(cheap) > WITHIN_POINTS) return { level, reason: "static" }
+  const cost = deliveryCosts(s, level, cheaper)
+  // The model with the lower price can need so many more requests that each delivery costs more
+  if (cost && cost[cheaper].perDelivery > cost[level].perDelivery) return { level, reason: "costs more", cost }
+  return { level: cheaper, reason: "adapted", ...(cost && { cost }) }
+}
+
+/**
+ * What one attempt's builder cost, added to its level. An attempt whose requests aren't all of one kind of money counts
+ * as unpriced: part of a cost isn't the cost.
+ * @param {any} stats
+ * @param {{ cls: string, level: string, pass: boolean, spent?: { kind: string, microUsd?: number } }} attempt
+ * @returns the new stats (the input is not changed)
+ */
+export function recordCost(stats, { cls, level, pass, spent }) {
+  if (!spent) return stats
+  const next = structuredClone(stats ?? {})
+  const all = (((next[cls] ??= {})[level] ??= { n: 0, pass: 0, streak: 0 }).spent ??= {})
+  const kind = spent.kind === "local" || (COMPARED.includes(spent.kind) && Number.isSafeInteger(spent.microUsd) && spent.microUsd >= 0) ? spent.kind : "unpriced"
+  const sum = (all[kind] ??= { n: 0, pass: 0, ...(COMPARED.includes(kind) && { microUsd: 0 }) })
+  sum.n++
+  if (pass) sum.pass++
+  if (COMPARED.includes(kind)) sum.microUsd += spent.microUsd
+  return next
+}
+
+const STEP_NAMES = { build: "First two attempts at a step", "build:takeover": "Third attempt and later" }
+const KIND_NAMES = { reported: "as the provider reported it", estimated: "estimated from Kriya's prices", unpriced: "no cost known", local: "on this computer" }
+const dollars = (micro) => `$${Math.floor(micro / 1_000_000)}.${String(micro % 1_000_000).padStart(6, "0")}`
+
+/** A decision's numbers in one line, for the run record: "reported: head $0.100000 (20 delivered in 20 attempts), worker …" */
+export const costLine = ({ kind, ...by }) => `${kind}: ${Object.entries(by).map(([level, s]) => `${level} ${dollars(s.perDelivery)} (${s.delivered} delivered in ${s.attempts} attempts)`).join(", ")}`
+
+/** The numbers the routing goes by, for the person (`kriya stats`); undefined while no cost was kept */
+export function costsText(stats) {
+  const lines = []
+  for (const [cls, name] of Object.entries(STEP_NAMES))
+    for (const level of LEVELS)
+      for (const [kind, s] of Object.entries(stats?.[cls]?.[level]?.spent ?? {}))
+        lines.push(`  ${name}, ${level}: ${s.pass} delivered in ${s.n} attempt${s.n === 1 ? "" : "s"}, ${kind in KIND_NAMES ? KIND_NAMES[kind] : kind}${COMPARED.includes(kind) ? (s.pass ? `, ${dollars(perDelivery(s))} each` : `, ${dollars(s.microUsd)} and none delivered`) : ""}`)
+  return lines.length ? ["What a verified step cost, by level (all time, for routing):", ...lines, `  Levels are compared from ${MIN_SAMPLES} attempts each, and only in the same kind of money.`].join("\n") : undefined
 }
 
 /**

@@ -265,7 +265,7 @@ export function repoTools(host) {
 export function apply(ctx) {
   const sandboxPolicy = ctx.get("sandboxPolicy")
   // The same two steps through the shell ask the person too (LIVE-37)
-  ctx.on("tools/pre-execute", outwardGuard({ approval: () => ctx.get("approval"), agents: () => ctx.get("agents") }))
+  ctx.on("tools/pre-execute", outwardGuard({ approval: () => ctx.get("approval"), agents: () => ctx.get("agents"), refused: (exec) => ctx.get("kriyaPersonsOnly")?.refuse(exec) }))
   const folders = new WeakMap()
   const failures = new Map()
   const pollers = new Set()

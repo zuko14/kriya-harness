@@ -29,7 +29,7 @@ window.__ModuleLoader__.load({
 .kh-ca-card:hover { background: var(--kh-chip-hover, var(--dsw-alias-bg-layer-2)); }
 .kh-ca-open { all: unset; cursor: pointer; font-size: 15px; line-height: 22px; font-weight: 560; letter-spacing: -0.01em; overflow-wrap: anywhere; min-width: 0; }
 .kh-ca-open::after { content: ""; position: absolute; inset: 0; border-radius: 16px; }
-.kh-page .kh-ca-open:focus-visible { outline: none; }
+.kh-page button.kh-ca-open:focus-visible { outline: none; }
 .kh-page .kh-ca-open:focus-visible::after { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
 .kh-ca-line { display: flex; gap: 8px 12px; align-items: center; justify-content: space-between; min-width: 0; }
 .kh-ca-line > :is(.kh-page-tag, .kh-page-btn) { flex: none; }

@@ -1512,6 +1512,7 @@ async function main(given) {
     case "stats": {
       personOnly("your activity and what it cost")
       const { BY, caveats, csv, RANGES, readLedger, report, statsText } = await import("../src/activity-stats.js")
+      const { costsText, readStats } = await import("../src/route-policy.js")
       const after = (flag) => (args.includes(flag) ? (args[args.indexOf(flag) + 1] ?? "") : undefined)
       const known = ["--range", "--by", "--project", "--model", "--json", "--csv", "--names", "--money"]
       const odd = args.find((a, i) => (a.startsWith("--") ? !known.includes(a) : !["--range", "--by", "--project", "--model"].includes(args[i - 1])))
@@ -1537,7 +1538,7 @@ async function main(given) {
       }
       const out = report(ledger, { ...ask, campaigns })
       if (args.includes("--csv")) process.stdout.write(csv(ledger, ask, { names: args.includes("--names"), money: args.includes("--money") }))
-      else say(args.includes("--json") ? JSON.stringify({ ...out, caveats: caveats(out) }) : statsText(out, { by }))
+      else say(args.includes("--json") ? JSON.stringify({ ...out, caveats: caveats(out) }) : [statsText(out, { by }), costsText(readStats())].filter(Boolean).join("\n\n"))
       if (args.includes("--csv")) for (const note of caveats(out)) process.stderr.write(`! ${note}\n`)
       return out.state === "damaged" ? 1 : 0
     }
