@@ -1,5 +1,45 @@
 # Kriya Harness release notes
 
+## 4.0.1
+
+Reliability, safety, and CI patch release on top of 4.0.0 — zero DSH edits
+(`@deepseek-ai/dsh@0.2.1-rc.5`), zero new runtime dependencies, switch count
+unchanged at **67**, Editing Studio untouched.
+
+- **Monorepo & loop reliability (`HXR-277`–`HXR-294`, PR #52):**
+  package-scoped test runners, `caseName`, and `tsconfig` alias resolution;
+  language-aware silencer and weakened-test scanning; non-negative refusal
+  ranks; fast-stall on missing confirmed executables (POSIX + PowerShell);
+  workspace-scoped `ci.js`; normalized diagnostic paths; `GIT_CONFIG_COUNT`
+  fixture isolation; temp archive cleanup; Intel Mac `whisper-cli` default
+  `extraDirs`; and Start guide scrolling so Live → Agent's browser is
+  reachable in short panes.
+- **Data, spend, MCP, checkpoint & compatibility hardening (`HXR-295`–`HXR-311`, PR #52):**
+  damaged connector spend validation; strict calendar date round-trip in
+  `spend.js`; preflight, atomic restore, and deferred prune in `data-undo.js`;
+  leading-newline JSONL append in `memory-local.js`; stripped `GIT_CONFIG_*`,
+  `DATABASE_URL`, and `AWS_ACCESS_KEY_ID` from stdio MCP environments;
+  validated campaign limits, DAG, and unpriced holds; checkpoint ignored-file
+  and `ENOTDIR` preflight; large JSON completion metering in
+  `gateway-proxy.js`; protected expectations and data dirs in `keyguard`;
+  preserved `.damaged` decision backups (ignoring only `EEXIST` on repeat
+  corruption); callable-export compatibility checks; and approval + spend
+  enforcement for metered read-only MCP tools.
+- **Route-policy cost boundary (`PEAK-25`, PR #53):**
+  snapshot monthly activity-ledger byte ends via `markLedger()` on attempt
+  start, stop, and close, and partition builder `request` lines by
+  `[fromMark, toMark]` in `builderSpend()` so same-millisecond transitions
+  neither double-count nor drop requests, duplicate/missing IDs do not collide,
+  month rollovers work, and late `answer` lines still join their request.
+  Unmarked timestamp-window callers remain unchanged.
+- **Banner & CI hardening (PR #52, PR #53):**
+  updated standalone/settings startup banner copy from Harness 2.0 to
+  Harness 4.0; deterministic clock for `H4-38` measured-pass test; Windows
+  short-path normalization in `tests/hxr-reliability.test.js` (added to
+  `windows-harness3`); regression coverage `PEAK-25b` and `PEAK-25c` in
+  `tests/hx-r4-peak-route.test.js`; and queue-drain wait in `WT-OV-C3`
+  (`tests/workforce-outcomes.test.js`).
+
 ## 4.0.0
 
 Trust, safety, context efficiency, code-verified modes, Activity & cost,
