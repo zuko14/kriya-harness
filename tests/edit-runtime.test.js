@@ -567,12 +567,12 @@ test("ET-RT-INTEL-01 an Intel Mac hears through Homebrew's whisper-cli, and says
     const bin = join(root, "bin")
     const runtime = { dir: join(root, "rt") }
     mkdirSync(bin, { recursive: true })
-    assert.match(recogniser(runtime, "darwin-x64", { path: bin }).missing ?? "", new RegExp(INTEL_MAC_SPEECH_FIX))
+    assert.match(recogniser(runtime, "darwin-x64", { path: bin, extraDirs: [] }).missing ?? "", new RegExp(INTEL_MAC_SPEECH_FIX))
     writeFileSync(join(bin, "whisper-cli"), "")
-    assert.match(recogniser(runtime, "darwin-x64", { path: bin }).missing ?? "", /speech model/)
+    assert.match(recogniser(runtime, "darwin-x64", { path: bin, extraDirs: [] }).missing ?? "", /speech model/)
     mkdirSync(join(runtime.dir, "packs", "pack-speech", MODEL), { recursive: true })
     writeFileSync(join(runtime.dir, "packs", "pack-speech", MODEL, GGML_MODEL), "")
-    assert.deepEqual(recogniser(runtime, "darwin-x64", { path: bin }), { command: join(bin, "whisper-cli"), model: join(runtime.dir, "packs", "pack-speech", MODEL, GGML_MODEL), engine: WHISPER_CPP })
+    assert.deepEqual(recogniser(runtime, "darwin-x64", { path: bin, extraDirs: [] }), { command: join(bin, "whisper-cli"), model: join(runtime.dir, "packs", "pack-speech", MODEL, GGML_MODEL), engine: WHISPER_CPP })
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

@@ -32,10 +32,14 @@ test("LG-RUN-02: a builder that changes nothing costs two builders, not four", {
   assert.match(on.last, /stopped early/, report)
 })
 
-test("LG-RUN-03: a check that can't run costs two builders, not four", { timeout: 300_000 }, async () => {
+test("LG-RUN-03: a missing confirmed executable stops after one builder with either guard setting", { timeout: 300_000 }, async () => {
   const { off, on, report } = await pair("env-missing")
-  assert.equal(off.builders, 4, report)
-  assert.equal(on.builders, 2, report)
+  for (const result of [off, on]) {
+    assert.equal(result.builders, 1, report)
+    assert.equal(result.trajectory.failedRuns, 1, report)
+    assert.equal(result.trajectory.stalled, 1, report)
+    assert.match(result.last, /kriya-no-such-tool.*PATH/, report)
+  }
 })
 
 test("LG-RUN-04: an outage of four builders blocks the step off; on, the attempts survive and it passes", { timeout: 300_000 }, async () => {

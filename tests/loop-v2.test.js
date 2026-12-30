@@ -400,3 +400,56 @@ test("KV2-LS-01: the loop-state text shows the goal, each step, the next step an
     ].join("\n")
   )
 })
+
+test("pre-check refusals retain non-negative ranks", () => {
+  for (const refusal of ["silenced", "tests changed", "invariant broken"]) assert.ok(RANK[refusal] >= 0)
+})
+
+test("an unavailable confirmed executable stalls on its first run", async () => {
+  for (const exitCode of [126, 127]) {
+    freshHome()
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "kriya-path-")))
+    confirmCheck(dir, "pnpm test")
+    savePlan(dir, "s", { goal: "g", steps: [{ title: "Fix sum", done_when: "tests pass" }] }, undefined, { v2: true })
+    const result = await runStep({
+      cwd: dir, sessionId: "s", n: 1, spawn: async () => ({ output: [] }),
+      verify: (step) => verifyStep({ cwd: dir, sessionId: "s", step, v2: {}, tree: async () => undefined,
+        run: async () => ({ exitCode, timedOut: false, output: exitCode === 127 ? "zsh: command not found: pnpm" : "sh: pnpm: Permission denied" }) }),
+    })
+    assert.equal(result.status, "blocked")
+    assert.equal(result.builders.length, 1)
+    assert.match(result.stalled, /pnpm.*PATH.*\.node-version.*corepack/)
+  }
+})
+
+for (const refusal of ["silenced", "tests changed", "invariant broken"])
+  for (const pair of [[refusal, "unknown"], ["environment", refusal]])
+    test(`keep the new tree across ${pair.join(" → ")}`, async () => {
+      freshHome()
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), "kriya-retry-")))
+      confirmCheck(dir, "check")
+      savePlan(dir, "s", { goal: "g", steps: [{ title: "Fix sum", done_when: "tests pass" }] }, undefined, { v2: true })
+      const failures = [...pair]
+      let attempts = 0
+      const result = await runStep({
+        cwd: dir, sessionId: "s", n: 1, spawn: async () => ({ output: [] }),
+        verify: async () => ({ status: failures.length ? "fail" : "pass", command: "check", failure: failures.shift(), attempts: ++attempts, output: "" }),
+        v2: { snapshot: async (label) => label, restore: async () => assert.fail("restored the refused tree") },
+      })
+      assert.equal(result.status, "pass")
+      assert.equal(result.builders.length, 3)
+    })
+
+test("a missing package manager in a confirmed workspace chain stops after one builder", async () => {
+  freshHome()
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "kriya-chain-")))
+  confirmCheck(dir, "cd packages/a && pnpm test")
+  savePlan(dir, "s", { goal: "g", steps: [{ title: "Fix sum", done_when: "tests pass" }] })
+  const result = await runStep({
+    cwd: dir, sessionId: "s", n: 1, spawn: async () => ({ output: [] }),
+    verify: (step) => verifyStep({ cwd: dir, sessionId: "s", step, v2: {}, tree: async () => undefined,
+      run: async () => ({ exitCode: 127, timedOut: false, output: "sh: pnpm: command not found" }) }),
+  })
+  assert.equal(result.builders.length, 1)
+  assert.match(result.stalled, /pnpm.*PATH/)
+})

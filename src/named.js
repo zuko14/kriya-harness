@@ -277,7 +277,7 @@ const parse = (rel, text) => {
 /**
  * The names a JavaScript, TypeScript or Python file offers: each with its parameters where they can be read, a type's
  * own text where it is a TypeScript type, and whether it passes on another file's names (`export * from`).
- * @returns {{ names: Map<string, { params?: object[], shape?: string, type?: string, members?: string[] }>, star: boolean }}
+ * @returns {{ names: Map<string, { params?: object[], callable?: boolean, shape?: string, type?: string, members?: string[] }>, star: boolean }}
  */
 export function surface(rel, text) {
   const names = new Map()
@@ -288,14 +288,20 @@ export function surface(rel, text) {
   const at = (i) => tokens[i]?.t
   const pair = brackets(tokens)
   /** Gives `name` the shape of the local definition called `local` */
-  const add = (name, local = name, line) => {
+  const add = (name, local = name, line, value) => {
     const f = functions.find((d) => d.name === local && d.top && d.params && (line === undefined || d.line === line)) ?? functions.find((d) => d.name === local && d.top && d.params)
-    names.set(name, f ? { params: f.params, shape: f.shape } : {})
+    // Only a complete literal proves the value cannot be called. A factory or alias may return a function.
+    const token = at(value)
+    const end = pair.get(value) ?? value
+    const literal = /^(?:true$|false$|null$|[0-9"])/.test(token) || ((token === "{" || token === "[") && pair.has(value))
+    if (literal && (!at(end + 1) || [";", "export"].includes(at(end + 1)))) names.set(name, { callable: false })
+    else if (f) names.set(name, { params: f.params, shape: f.shape })
+    else names.set(name, token === "class" || token === "function" ? { callable: true } : {})
   }
   if (kind === "py") {
     const all = /^__all__\s*(?::[^=]*)?=\s*[[(]([^\])]*)[\])]/m.exec(text)
     for (const f of functions) if (f.top && f.exported) add(f.name)
-    for (const m of text.matchAll(/^(?:class\s+([A-Za-z_]\w*)|([A-Za-z]\w*)\s*(?::[^=\n]*)?=(?!=))/gm)) if (!names.has(m[1] ?? m[2]) && !(m[1] ?? "").startsWith("_")) names.set(m[1] ?? m[2], {})
+    for (const m of text.matchAll(/^(?:class\s+([A-Za-z_]\w*)|([A-Za-z]\w*)\s*(?::[^=\n]*)?=(?!=))/gm)) if (!names.has(m[1] ?? m[2]) && !(m[1] ?? "").startsWith("_")) names.set(m[1] ?? m[2], m[1] ? { callable: true } : {})
     if (/(^|\/)__init__\.py$/.test(rel)) for (const m of text.matchAll(/^from\s+\.[\w.]*\s+import\s+\(?([^)\n#]+)/gm)) for (const part of m[1].split(",")) if (part.trim() && part.trim() !== "*") names.set(part.trim().split(/\s+as\s+/).at(-1), {})
     if (all) {
       const listed = [...all[1].matchAll(/["']([\w]+)["']/g)].map((m) => m[1])
@@ -314,7 +320,7 @@ export function surface(rel, text) {
     // module.exports = { a, b: c } · module.exports.a = · exports.a =
     const cjs = t === "module" && at(i + 1) === "." && at(i + 2) === "exports" ? i + 3 : t === "exports" && at(i - 1) !== "." ? i + 1 : 0
     if (cjs && depth === 0) {
-      if (at(cjs) === "." && at(cjs + 2) === "=") add(at(cjs + 1), IDENT.test(at(cjs + 3) ?? "") && at(cjs + 3) !== "function" && at(cjs + 3) !== "async" ? at(cjs + 3) : at(cjs + 1))
+      if (at(cjs) === "." && at(cjs + 2) === "=") add(at(cjs + 1), IDENT.test(at(cjs + 3) ?? "") && at(cjs + 3) !== "function" && at(cjs + 3) !== "async" ? at(cjs + 3) : at(cjs + 1), undefined, cjs + 3)
       else if (at(cjs) === "=" && at(cjs + 1) === "{" && pair.has(cjs + 1)) {
         for (let k = cjs + 2, end = pair.get(cjs + 1); k < end; k++) {
           if ((k === cjs + 2 || at(k - 1) === ",") && IDENT.test(at(k))) add(at(k), at(k + 1) === ":" && IDENT.test(at(k + 2) ?? "") ? at(k + 2) : at(k))
@@ -330,7 +336,7 @@ export function surface(rel, text) {
     if (word === "*") {
       if (at(k + 1) === "as") names.set(at(k + 2), {})
       else star = true
-    } else if (word === "default") add("default", functions.find((f) => f.line === tokens[i].line && f.top && f.params)?.name ?? "default")
+    } else if (word === "default") add("default", functions.find((f) => f.line === tokens[i].line && f.top && f.params)?.name ?? "default", undefined, k + 1)
     else if (word === "{" || (word === "type" && at(k + 1) === "{")) {
       const open = word === "{" ? k : k + 1
       for (let j = open + 1, end = pair.get(open) ?? open; j < end; j++) {
@@ -352,12 +358,11 @@ export function surface(rel, text) {
       names.set(at(n), { type: body.map((b) => b.t).join(" "), ...(isEnum && { members: body.filter((b, j) => j > 1 && /^[{,]$/.test(body[j - 1].t) && b.t !== "}").map((b) => b.t) }) })
     } else if (word === "function" || word === "class") {
       const n = at(k + 1) === "*" ? k + 2 : k + 1
-      if (word === "function") add(at(n), at(n), tokens[n]?.line)
-      else names.set(at(n), {})
+      add(at(n), at(n), tokens[n]?.line, k)
     } else if (/^(?:const|let|var)$/.test(word)) {
       if (at(k + 1) === "{" || at(k + 1) === "[") {
         for (let j = k + 2, end = pair.get(k + 1) ?? k + 1; j < end; j++) if (IDENT.test(at(j)) && at(j + 1) !== ":") names.set(at(j), {})
-      } else add(at(k + 1), at(k + 1), tokens[k + 1]?.line)
+      } else add(at(k + 1), at(k + 1), tokens[k + 1]?.line, at(k + 2) === "=" ? k + 3 : undefined)
     }
   }
   return { names, star }

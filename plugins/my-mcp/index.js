@@ -10,7 +10,7 @@ import { noteConnector } from "../../src/egress.js"
 import { parsePromptInput, promptText, resourceTools } from "../../src/mcp-extras.js"
 import { capResult, definitionHash } from "../../src/mcp.js"
 import { markSessionUntrusted } from "../../src/memory-local.js"
-import { acceptTools, changedTools, keysHash, mayRun, offered, readServers, sessionFor, spends, UNTRUSTED } from "../../src/my-mcp.js"
+import { acceptTools, changedTools, freeRead, keysHash, mayRun, offered, readServers, sessionFor, spends, UNTRUSTED } from "../../src/my-mcp.js"
 import { kriyaHome } from "../../src/paths.js"
 import { record } from "../../src/runrecord.js"
 import { schemaChars, searchTool, shouldDefer, TOOL_NAME, waiting } from "../../src/tool-search.js"
@@ -336,14 +336,14 @@ async function run(entry, tool, args, exec) {
   const { server } = entry
   // Money (H4-20): what mayRun asks about on a server that spends counts towards the person's limit for this session,
   // read from the file each time, so a new one holds from the next call
-  const free = tool.annotations?.readOnlyHint === true && entry.changed?.get(tool.name)?.readOnly !== false
+  const free = freeRead(server, tool, entry.changed?.get(tool.name))
   const session = rootSession(exec)
   const own = hub.video.get(exec?.agent)?.limit
   const payer = spends(server) && !free && { ...server, limit: tighter(readServers(hub.home).find((s) => s.id === server.id)?.limit, own), own }
   const spent = payer && spentOn(session, server.id, hub.home)
   const over = payer && overLimit(payer, spent)
   if (over) throw new Error(over)
-  const price = payer && mode !== "read-only" && entry.session?.running ? await priceOf({ tools: entry.tools.map((t) => t.tool).filter((t) => !entry.changed?.has(t.name)), tool, args, signal: exec.signal, call: (name, sent, signal) => (noteConnector(exec, server.name, sent), entry.session.call(name, sent, signal)) }) : undefined
+  const price = payer && mode !== "read-only" && entry.session?.running ? await priceOf({ tools: entry.tools.map((t) => t.tool).filter((t) => !entry.changed?.has(t.name) && freeRead(server, t)), tool, args, signal: exec.signal, call: (name, sent, signal) => (noteConnector(exec, server.name, sent), entry.session.call(name, sent, signal)) }) : undefined
   const note = [spends(server) && `can spend ${spends(server)}`, payer && spendNote(payer, spent), entry.changed?.has(tool.name) && "this tool changed since you added the server"].filter(Boolean).join("; ")
   const ask = async () =>
     (await ctx.get("approval").request({ agent: exec.agent, toolName: exec.name ?? `mcp__${server.id}`, callId: exec.callId, reason: `${server.name}${note && ` (${note})`}: ${tool.name} ${JSON.stringify(args ?? {}).slice(0, 300)}${price ? ` The service says of its price: "${price}"` : ""}`, signal: exec.signal })) === "allowed-once"

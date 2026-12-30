@@ -183,12 +183,16 @@ export function answerOf(tail) {
 
 const TAIL = 256 * 1024
 /** Passes an answer through untouched, keeping its tail to read the usage when it ends */
-function counting(onEnd) {
+function counting(onEnd, json) {
+  // A JSON answer is one object. Cutting off its head loses both the id and the price.
+  // Keep it only up to the relay body bound. SSE still needs only the final events.
+  const limit = json ? MAX_BODY : TAIL
   const decoder = new TextDecoder()
   let tail = ""
   return new TransformStream({
     transform(chunk, controller) {
-      tail = (tail + decoder.decode(chunk, { stream: true })).slice(-TAIL)
+      tail += decoder.decode(chunk, { stream: true })
+      if (tail.length > limit) tail = tail.slice(-TAIL)
       controller.enqueue(chunk)
     },
     flush() {
@@ -364,7 +368,7 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
             const u = usageOf(end)
             onUsage({ provider: route.provider, model: route.model, requests: 1, inputTokens: u?.inputTokens ?? 0, outputTokens: u?.outputTokens ?? 0, ...(u?.reportedCostMicroUsd !== undefined && { reportedCostMicroUsd: u.reportedCostMicroUsd }) })
             onAnswer?.({ provider: route.provider, model: route.model, answer: answerOf(end) })
-          })) : answer.body
+          }, /application\/json/i.test(answer.headers.get("content-type") ?? ""))) : answer.body
           return await pipeline(Readable.fromWeb(counted), res)
         }
         // The daily cap's pause is for the person's own paid keys only (a routed model that isn't local)

@@ -463,3 +463,16 @@ test("H4-41h: a money limit that can't be held stops the phase instead of guessi
     }),
   )
 })
+
+test("HXR-304: a persistently unpriced phase puts the campaign's money limit on hold", async () => {
+  const home = freshHome()
+  const c = await begin(home, repo(), [{ files: ["half.txt"] }], { limits: { micro: 100_000 } })
+  const r = runner(home, { p1: spends(home, {}) })
+  try {
+    await at(c.id, "p1", "needs", home)
+    const held = readCampaign(c.id, home)
+    assert.deepEqual([held.status, held.hold?.reason], ["paused", "uncounted"])
+  } finally {
+    await r.stop()
+  }
+})

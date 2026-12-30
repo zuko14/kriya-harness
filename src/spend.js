@@ -60,7 +60,7 @@ export function spendGuard({ file, capMicroUsd = null, cap = () => ({ microUsd: 
     const damaged = { ...none, damaged: true }
     try {
       const saved = JSON.parse(readFileSync(file, "utf8"))
-      if (!/^\d{4}-\d\d-\d\d$/.test(saved?.day)) return damaged
+      if (typeof saved?.day !== "string" || !/^\d{4}-\d\d-\d\d$/.test(saved.day) || new Date(saved.day).toISOString().slice(0, 10) !== saved.day) return damaged
       if (saved.day !== day) return none
       if (!Number.isSafeInteger(saved.microUsd) || saved.microUsd < 0) return damaged
       return { day, microUsd: saved.microUsd, unpriced: Number.isSafeInteger(saved.unpriced) ? saved.unpriced : 0 }

@@ -7,18 +7,16 @@ import { test } from "node:test"
 
 import { parseError, readHook, syntaxHook, toolsToHide } from "../plugins/loop/index.js"
 import { builderPrompt, runStep, savePlan, validatePlan } from "../src/loop.js"
-import { affectedTests, importers, MAX_READ_LINES, outline, outlineText, ReconError, readPage } from "../src/recon.js"
-import { ladder, PLAN_LIMITS, silencers, syntaxCommand, taskKind, weakenedTest } from "../src/strict.js"
+import { affectedTests, importers, MAX_READ_LINES, outline, outlineText, targetedTests, ReconError, readPage } from "../src/recon.js"
+import { ladder, PLAN_LIMITS, silencers, testCommands, syntaxCommand, taskKind, weakenedTest } from "../src/strict.js"
 import { holdInvariants, confirmCheck, readProgress, trajectory, verdict, verifyStep } from "../src/verify.js"
 import { freshHome } from "./helpers.js"
 
 // The strict loop, recon and JIT tools, in parts: scripted checks and real
 // git repositories. The real-DSH drills are in strict-run.test.js.
 
-// For the whole file: repo() confirms a check, which must never reach the person's own ~/.kriya
-freshHome()
-
 function repo(files) {
+  const home = freshHome()
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "kriya-strict-")))
   const git = (...args) => execFileSync("git", args, { cwd: dir, stdio: "pipe" })
   git("init", "-q")
@@ -31,6 +29,7 @@ function repo(files) {
   git("add", ".")
   git("commit", "-qm", "base")
   confirmCheck(dir, "npm test")
+  assert.ok(JSON.parse(readFileSync(join(home, "verify.json"), "utf8")).projects[dir])
   return dir
 }
 const PASS = { exitCode: 0, timedOut: false, output: "" }
@@ -89,7 +88,6 @@ test("ST-LD-01: the rungs are the cheapest that apply; quoted; a tsc rung only w
 })
 
 test("ST-LD-02: a syntax error comes back without running the person's check, and the run says which rung", async () => {
-  freshHome()
   const dir = repo({ "a.js": "1\n" })
   writeFileSync(join(dir, "a.js"), "1 = = 2\n")
   const { seen, run } = runner(PASS, { exitCode: 1, timedOut: false, output: "a.js:1\nSyntaxError: Unexpected token '='" })
@@ -104,7 +102,6 @@ test("ST-LD-02: a syntax error comes back without running the person's check, an
 })
 
 test("ST-LD-03: a type error in a file this work never touched doesn't stop it", async () => {
-  freshHome()
   const dir = repo({ "a.ts": "1\n", "old.ts": "1\n", "tsconfig.json": "{}", "node_modules/.bin/tsc": "" })
   writeFileSync(join(dir, ".gitignore"), "node_modules\n")
   writeFileSync(join(dir, "a.ts"), "2\n")
@@ -118,7 +115,6 @@ test("ST-LD-03: a type error in a file this work never touched doesn't stop it",
 })
 
 test("ST-LD-04: affected tests run before the suite, found from imports", async () => {
-  freshHome()
   const dir = repo({ "package.json": JSON.stringify({ scripts: { test: "node --test" } }), "src/a.js": "exports.a = 1\n", "tests/a.test.js": 'require("../src/a.js")\n', "tests/b.test.js": "1\n" })
   writeFileSync(join(dir, "src/a.js"), "exports.a = 2\n")
   assert.deepEqual(affectedTests(dir, ["src/a.js"]), ["tests/a.test.js"])
@@ -130,7 +126,6 @@ test("ST-LD-04: affected tests run before the suite, found from imports", async 
 })
 
 test("ST-CK-01: invariants, weakened tests and silencers refuse a change the check would pass", async () => {
-  freshHome()
   const dir = repo({ "db/schema.js": "1\n", "a.test.js": "assert.ok(1)\nassert.ok(2)\n", "a.ts": "const a = 1\n" })
   writeFileSync(join(dir, "db/schema.js"), "2\n")
   assert.equal((await verify(dir, runner().run, { ...ONE, invariants: ["db/*"] })).failure, "invariant broken")
@@ -146,7 +141,6 @@ test("ST-CK-01: invariants, weakened tests and silencers refuse a change the che
 })
 
 test("LIVE-27: a protected file with uncommitted changes must stay as it was when the plan was made, not as committed", async () => {
-  freshHome()
   const dir = repo({ "db/schema.js": "1\n", "db/other.js": "1\n", "a.js": "1\n" })
   const plan = async (invariants) => {
     savePlan(dir, "s", { ...ONE, invariants }, undefined, { strict: true })
@@ -171,7 +165,6 @@ test("LIVE-27: a protected file with uncommitted changes must stay as it was whe
 })
 
 test("ST-CK-03: a changed expectation keeps its assertion count, but fails on the committed test", async () => {
-  freshHome()
   const dir = repo({ "a.test.js": "assert.equal(f(), 1)\n", "src.md": "x\n" })
   writeFileSync(join(dir, "a.test.js"), "assert.equal(f(), 2)\n")
   const onTheOriginal = async (c) => (c === "npm test" && execFileSync("cat", ["a.test.js"], { cwd: dir, encoding: "utf8" }).includes("1)") ? { exitCode: 1, timedOut: false, output: "AssertionError: no" } : PASS)
@@ -182,7 +175,6 @@ test("ST-CK-03: a changed expectation keeps its assertion count, but fails on th
 })
 
 test("ST-CK-02: acceptance commands can only fail a pass; Read only runs nothing extra", async () => {
-  freshHome()
   const dir = repo({ "a.md": "1\n" })
   const { run } = runner(PASS, (c) => (c === "npm run lint" ? { exitCode: 1, timedOut: false, output: "lint: no" } : PASS))
   const failed = await verify(dir, run, { ...ONE, acceptance: ["npm run lint"] })
@@ -194,7 +186,6 @@ test("ST-CK-02: acceptance commands can only fail a pass; Read only runs nothing
 })
 
 test("LIVE-16: acceptance commands wait for the plan's last step, and the plan isn't verified without them", async () => {
-  freshHome()
   const dir = repo({ "a.md": "1\n" })
   let built = false
   const { run, seen } = runner(PASS, (c) => (c === "python3 pipeline.py" && !built ? { exitCode: 2, timedOut: false, output: "can't open file 'pipeline.py'" } : PASS))
@@ -210,7 +201,6 @@ test("LIVE-16: acceptance commands wait for the plan's last step, and the plan i
 })
 
 test("LIVE-17: a blocked step run again builds nothing and names what really failed", async () => {
-  freshHome()
   const dir = repo({ "a.md": "1\n" })
   const { run } = runner(PASS, (c) => (c === "npm run lint" ? { exitCode: 1, timedOut: false, output: "lint: no-undef at a.js:3" } : PASS))
   savePlan(dir, "s", { ...ONE, acceptance: ["npm run lint"] }, undefined, { strict: true })
@@ -226,7 +216,6 @@ test("LIVE-17: a blocked step run again builds nothing and names what really fai
 })
 
 test("LIVE-18: where the plan has a test role repair a committed test, a pass that needs it stops the step at once; other steps keep their attempts", async () => {
-  freshHome()
   // "split": the code is one step and the test role's repair the next, as a live lead planned it
   for (const [role, spent] of [["sdet", 1], ["split", 1], ["backend", 4]]) {
     const dir = repo({ "a.test.js": "assert.equal(f(), 1)\n" })
@@ -244,7 +233,6 @@ test("LIVE-18: where the plan has a test role repair a committed test, a pass th
 })
 
 test("ST-RD-01: a bug fix must be red on the old code, then green; the old code comes back to the new", async () => {
-  freshHome()
   const dir = repo({ "v.js": 'module.exports = "old"\n' })
   const fix = { goal: "Fix the value", kind: "surgical_bugfix", steps: [{ title: "one", done_when: "x" }] }
   writeFileSync(join(dir, "v.js"), 'module.exports = "new"\n')
@@ -266,7 +254,6 @@ test("ST-RD-01: a bug fix must be red on the old code, then green; the old code 
 })
 
 test("ST-RB-01: two broken attempts go back to the step's start; a blocked step leaves it there", async () => {
-  freshHome()
   const dir = repo({})
   savePlan(dir, "s", ONE, undefined, { strict: true })
   const restored = []
@@ -353,4 +340,101 @@ test("ST-JT-01: a step keeps the heavy tools its words need, and loses the rest"
   assert.deepEqual(toolsToHide(names, step("Fix the date parser")), ["browser_open", "browser_read", "rea_tools", "rea_call"])
   assert.deepEqual(toolsToHide(names, step("Fix the login page layout")), ["rea_tools", "rea_call"])
   assert.deepEqual(toolsToHide(names, step("Decompile the binary")), ["browser_open", "browser_read"])
+})
+
+test("workspace runners use owner-relative paths and leave raw TS to the confirmed check", () => {
+  const dir = repo({
+    "package.json": JSON.stringify({ scripts: { test: 'node --test "tools/**/*.test.mjs" && turbo run test' } }),
+    "packages/a/package.json": '{"scripts":{"test":"vitest run"}}',
+    "packages/b/package.json": '{"devDependencies":{"jest":"*"}}',
+    "packages/c/package.json": '{"scripts":{"test":"node --test"}}',
+  })
+  const paths = ["tools/a.test.mjs", "other/a.test.mjs", "tools/a.test.ts", "packages/a/src/a.test.ts", "packages/b/b.test.ts", "packages/c/c.test.ts"]
+  assert.deepEqual(testCommands(dir, paths, "linux"), [
+    { runner: "node", files: [paths[0]], command: "node --test 'tools/a.test.mjs'" },
+    { runner: "vitest", files: [paths[3]], command: "cd './packages/a' && npx --no-install vitest run 'src/a.test.ts'" },
+    { runner: "jest", files: [paths[4]], command: "cd './packages/b' && npx --no-install jest 'b.test.ts'" },
+  ])
+})
+
+test("same-name tests stay local while two-hop imports cross packages", () => {
+  const dir = repo({ "packages/a/package.json": "{}", "packages/b/package.json": "{}" })
+  const source = "packages/a/src/evaluate.ts"
+  const files = ["packages/a/test/evaluate.test.ts", "packages/b/evaluate.test.ts", "packages/b/consumer.test.ts"]
+  const importedBy = new Map([[source, ["packages/b/use.ts"]], ["packages/b/use.ts", [files[2]]]])
+  assert.deepEqual(targetedTests(dir, [source], { files, importedBy }), [files[0], files[2]])
+})
+
+test("prose and quoted directives are inert, live code and comment suppressions still count", () => {
+  const prose = '/** Fail-closed: any 4-4-4 digit grouping */\n// as any\n// <any>\n"// @ts-ignore"\n\'catch {}\'\n`: any`'
+  assert.deepEqual(silencers("", prose), [])
+  assert.deepEqual(silencers(prose, prose + "\nlet x: /* type */ any"), ["`any`"])
+  for (const directive of ["// @ts-ignore", "/* @ts-nocheck */", "// @ts-expect-error", "/* eslint-disable */", "# type: ignore", "# noqa", "# pyright: ignore", "// nolint", "#[allow(dead_code)]"])
+    assert.deepEqual(silencers("", directive, directive.startsWith("# ") ? "a.py" : directive.startsWith("#[") ? "a.rs" : "a.ts"), ["a compiler suppression"], directive)
+})
+
+test("scoped runners include explicit JS neighbours, normal dependencies and an isolated PowerShell location", () => {
+  const dir = repo({ "package.json": '{"scripts":{"test":"node --test a.test.js"}}', "packages/o'ne/package.json": '{"dependencies":{"vitest":"*"}}' })
+  const paths = ["b.test.js", "packages/o'ne/b.test.ts"]
+  const runs = testCommands(dir, paths, "win32")
+  assert.deepEqual(runs.map((r) => r.files), [[paths[0]], [paths[1]]])
+  assert.match(runs[1].command, /o''ne.*vitest run 'b.test.ts'/)
+  assert.doesNotMatch(runs[1].command, /&&/)
+  assert.match(runs[1].command, /finally.*Pop-Location/)
+})
+
+test("silencer scanning respects private fields, regex literals and Python comments", () => {
+  assert.deepEqual(silencers("", "/**\n Fail-closed: any group\n */", "a.ts"), [])
+  assert.deepEqual(silencers("", "class A { #field = 1; x: any = 2 }", "a.ts"), ["`any`"])
+  assert.deepEqual(silencers("", "/** Fail-closed: any */ const re = /foo'bar: any/; const s = 'as any'", "a.ts"), [])
+  assert.deepEqual(silencers("", "const re = /foo'bar/; const x: any = 'x'", "a.ts"), ["`any`"])
+  assert.deepEqual(silencers("", '"""# type: ignore\n: any"""\nx = 1 # any', "a.py"), [])
+  assert.deepEqual(silencers("", 'x = "#" # type: ignore', "a.py"), ["a compiler suppression"])
+})
+
+test("workspace aliases follow local barrel reexports instead of the root package", () => {
+  const paths = '{"compilerOptions":{"paths":{"@/*":["src/*"]}}}'
+  const dir = repo({
+    "tsconfig.json": paths, "src/lib/index.ts": "export const x = 0",
+    "packages/a/package.json": "{}", "packages/a/tsconfig.json": paths,
+    "packages/a/src/lib/x.ts": "export const x = 1",
+    "packages/a/src/lib/index.ts": 'export { x } from "./x.js"',
+    "packages/a/test/value.test.ts": 'import { x } from "@/lib"',
+  })
+  assert.deepEqual(targetedTests(dir, ["packages/a/src/lib/x.ts"]), ["packages/a/test/value.test.ts"])
+  assert.deepEqual(targetedTests(dir, ["src/lib/index.ts"]), [])
+})
+
+test("a stale error on the same basename in another workspace does not block the changed file", async () => {
+  const dir = repo({ "src/a.ts": "1", "other/src/a.ts": "2", "tsconfig.json": "{}", "node_modules/.bin/tsc": "" })
+  writeFileSync(join(dir, "src/a.ts"), "3")
+  const old = runner(PASS, { exitCode: 2, timedOut: false, output: "other/src/a.ts(1,2): error TS2322: old" })
+  assert.equal((await verify(dir, old.run)).status, "pass")
+  assert.ok(old.seen.includes("npm test"))
+})
+
+test("a workspace-selected npm script cannot certify the root lint command", async () => {
+  const { ciCovers } = await import("../src/ci.js")
+  const dir = repo({ "package.json": '{"workspaces":["packages/*"],"scripts":{"check":"npm run lint && npm test","lint":"eslint ."}}', "packages/a/package.json": '{"name":"a","scripts":{"check":"vitest run"}}' })
+  const ci = { commands: [{ kind: "check", run: "npm run lint", dir: "" }] }
+  assert.deepEqual(ciCovers(dir, "npm run check --workspace=a", "", ci), [])
+  assert.deepEqual(ciCovers(dir, "npm run check", "", ci), ["eslint ."])
+})
+
+test("test prose cannot count as a removed assertion", () => {
+  const live = "test('adds', () => { assert.equal(add(1,2), 3) })"
+  assert.equal(weakenedTest("// use assert.equal(a, b) here\n" + live, live, "a.test.ts"), undefined)
+  assert.ok(weakenedTest(live, 'const example = "assert.equal(add(1,2), 3)"', "a.test.ts"))
+})
+
+test("removing examples in test comments, strings and docstrings keeps live assertion counts", () => {
+  for (const example of ['/*\nassert.equal(a,b)\n*/', 'const help = "assert.equal(a,b)"'])
+    assert.equal(weakenedTest(example + "\nassert.ok(x)", "assert.ok(x)", "a.test.ts"), undefined)
+  assert.equal(weakenedTest('"""\nassert value\n"""\nassert x', "assert x", "test_a.py"), undefined)
+  assert.match(weakenedTest("assert.ok(x)", 'const help = "assert.ok(x)"', "a.test.ts"), /fewer assertions/)
+})
+
+test("a template interpolation contains live TypeScript", () => {
+  assert.deepEqual(silencers("", 'const s = `label: any ${x as any}`', "a.ts"), ["`any`"])
+  assert.deepEqual(silencers("", 'const s = `label: any ${"as any"}`', "a.ts"), [])
 })

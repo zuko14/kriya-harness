@@ -523,14 +523,14 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
     const note = await import("./kept-jobs.js").then((m) => m.jobsNotice(projectRoot(process.cwd()))).catch(() => undefined)
     if (note) say(note)
   }
-  if (standalone) say(`${STANDALONE_WHY[tiers.reason]} Standalone Mode: Harness 2.0 runs on this computer with your own API keys or a local model (Developer tab). Kriya's own models come back with kriya login${tiers.reason === "requested" ? " and without --standalone" : ""}.`)
+  if (standalone) say(`${STANDALONE_WHY[tiers.reason]} Standalone Mode: Harness 4.0 runs on this computer with your own API keys or a local model (Developer tab). Kriya's own models come back with kriya login${tiers.reason === "requested" ? " and without --standalone" : ""}.`)
   // Harness 2.0: the owner's switches (standalone: this computer's), where the person set none of their own (src/modes.js applyWorkforce)
   const turned = applyWorkforce(process.env, tiers.workforce, standalone ? STANDALONE_SWITCHES : undefined)
   // The Developer tab from the owner's settings (standalone: always), unless the person said --no-cockpit
   if (tiers.cockpit && !(process.env[SET_BY_PERSON] ?? "").split(",").includes("cockpit")) process.env.KRIYA_COCKPIT = "on"
   // Work modes (src/work.js) decide per session whether the critic, milestones, effort and auto-continue run
   if (process.env.KRIYA_WORK_MODES === "on" && process.env.KRIYA_LOOP === "on") turned.push(...applyWorkforce(process.env, true, WORK_ENGINES))
-  if (turned.length) say(`${standalone ? "Harness 2.0 + 3.0 + 3.1 are on" : "Harness 2.0 is on from your Kriya owner settings"}: ${turned.join(", ")}. Turn one off with --no-<name>, e.g. --no-${turned[0]}.`)
+  if (turned.length) say(`${standalone ? "Harness 4.0 is on" : "Harness 4.0 is on from your Kriya owner settings"}: ${turned.join(", ")}. Turn one off with --no-<name>, e.g. --no-${turned[0]}.`)
   // Crew (on by default, owner 2026-12-02): each step gets its role's cartridge, shipped with Kriya
   // Harness when Kriya serves none; only where the person didn't turn cartridges off themself
   if (process.env.KRIYA_CREW === "on" && applyWorkforce(process.env, true, ["cartridges"]).length) say("Crew is on: each step gets its role's guidance (Crew page). Turn it off with --no-crew.")

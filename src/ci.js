@@ -350,7 +350,9 @@ function leaves(root, command, dir = "", depth = 0) {
       continue
     }
     const m = mixed(text) ? null : /^(npm|pnpm|yarn|bun)\s+(?:(?:-s|--silent)\s+)*(?:(run(?:-script)?)\s+)?(?:(?:-s|--silent)\s+)*([\w:.-]+)(\s.*)?$/.exec(text)
-    const name = m && (m[2] || m[1] === "yarn" || (m[1] !== "bun" && /^(?:test|t|start)$/.test(m[3]))) ? (m[3] === "t" ? "test" : m[3]) : undefined
+    // A workspace selection changes which manifest supplies the script. Keep it opaque.
+    const scoped = m && /(?:^|\s)(?:--workspaces?|--prefix|--filter|--dir|-w|-C)(?:[=\s]|$)/.test(m[4] ?? "")
+    const name = m && !scoped && (m[2] || m[1] === "yarn" || (m[1] !== "bun" && /^(?:test|t|start)$/.test(m[3]))) ? (m[3] === "t" ? "test" : m[3]) : undefined
     let scripts
     try {
       scripts = name && JSON.parse(read(join(root, folder, "package.json")) ?? "{}").scripts

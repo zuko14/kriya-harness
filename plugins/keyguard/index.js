@@ -167,7 +167,7 @@ export function fileGuard(exec, home = kriyaHome(), platform = process.platform)
 // Harness 4.0 (add-only, H4-14, H4-20): the project journal, which only the person writes, and the count of paid calls
 // Harness 4.x (add-only, H4-40): the activity ledger, which names every project on this computer
 // Harness 4.x (add-only, H4-42): Video's styles, notes and sessions, which only the person confirms
-export const PROTECTED_DIRS = Object.freeze(["memory", "trust", "side", "web-browse", "egress", "journal", "connectors", "linked", "jobs", "scenarios", "activity", "campaigns", "video"])
+export const PROTECTED_DIRS = Object.freeze(["memory", "trust", "side", "web-browse", "egress", "journal", "connectors", "linked", "jobs", "scenarios", "activity", "campaigns", "video", "expectations", "data"])
 const STORE = new RegExp(`\\.kriya(?:\\\\|/)+(?:${PROTECTED_DIRS.join("|")})(?![\\w.-])`)
 const STORE_ANY_CASE = new RegExp(STORE.source, "i")
 

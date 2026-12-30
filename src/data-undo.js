@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { chmodSync, closeSync, copyFileSync, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, closeSync, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, relative, resolve } from "node:path"
 
 import { redact } from "../plugins/repo/repo.js"
@@ -519,7 +519,7 @@ async function keep({ root, files, db, about, tools, maxBytes, now }) {
   }
   const entry = { version: 1, id, root, at: at.toISOString(), ...about, items }
   writeAtomic(join(folder, "entry.json"), `${JSON.stringify(entry, null, 2)}\n`)
-  pruneData(at)
+  if (about.kind !== "undo") pruneData(at)
   return { entry: { ...entry, folder }, missing }
 }
 
@@ -566,6 +566,12 @@ export async function restoreData(cwd, n = 1, { tools = runTool, maxBytes = MAX_
   if (dump && (!db || !isLocalDatabase(db) || partsOf(db).db !== dump.db || partsOf(db).port !== dump.port)) throw new DataError(`Nothing was changed: this snapshot is of ${dump.name}, which isn't the database confirmed for this project now (kriya stack use --db).`)
   for (const { name } of files) if (slashes(relative(root, canonicalPath(join(root, name)))) !== name) throw new DataError(`Nothing was changed: ${name} isn't inside this project.`)
 
+  // Check every saved file before touching any live database.
+  for (const item of entry.items) {
+    const info = lstatSync(join(entry.folder, item.file), { throwIfNoEntry: false })
+    if (!info?.isFile() || info.size !== item.bytes) throw new DataError(`Nothing was changed: ${item.name} couldn't be put back.`)
+  }
+
   const here = files.filter((f) => existsSync(join(root, f.name))).map((f) => f.name)
   const present = here.length || db ? await keep({ root, files: here, db, about: { kind: "undo", command: `kriya undo --data (${entry.command})` }, tools, maxBytes, now }) : { missing: [] }
   if (present.missing.length) {
@@ -582,6 +588,8 @@ export async function restoreData(cwd, n = 1, { tools = runTool, maxBytes = MAX_
       throw new DataError(`${item.name} couldn't be put back: ${String(error?.message ?? error).split("\n")[0]}.${back.length ? ` ${back.join(", ")} was.` : ""} What was there before is kept (kriya undo --list).`)
     }
   }
+  // The safety copy may have put the selected snapshot past the retention limit.
+  if (present.entry) pruneData(new Date(present.entry.at))
   return { entry, back, kept: present.entry }
 }
 
@@ -590,14 +598,15 @@ async function putBack(root, item, from, db, tools) {
   const to = join(root, item.name)
   const there = existsSync(to)
   const whole = isSqlite(from)
-  // Written into the file that's there, which an app may have open, only where both are SQLite
-  if (!there || !whole || !isSqlite(to)) for (const f of [to, `${to}-wal`, `${to}-shm`, `${to}-journal`]) rmSync(f, { force: true })
+  // Live SQLite databases may be open. Restore those in place, as before.
+  const live = whole && there && isSqlite(to)
   mkdirSync(dirname(to), { recursive: true })
-  if (whole) await copySqlite(from, to)
-  else {
-    copyFileSync(from, `${to}.kriya`)
-    renameSync(`${to}.kriya`, to)
+  if (!live) {
+    for (const f of [`${to}-wal`, `${to}-shm`, `${to}-journal`]) rmSync(f, { force: true })
+    if (whole && there) rmSync(to)
   }
+  if (whole) await copySqlite(from, to)
+  else writeAtomic(to, readFileSync(from))
   if (!there) chmodSync(to, item.mode)
 }
 

@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
-import { dirname, join, posix, relative } from "node:path"
+import { dirname, join, matchesGlob, posix, relative } from "node:path"
 
-import { blindSpot } from "./recon.js"
+import { blindSpot, packageRoot } from "./recon.js"
 import { COLLECTS, testLines } from "./test-files.js"
 
 // The strict loop (on; KRIYA_STRICT_LOOP=off until 5.0; Kriya repository,
@@ -39,7 +39,7 @@ const count = (text, re) => (text.match(re) ?? []).length
 export function weakenedTest(before, after, path) {
   if (after === null) return "deleted"
   const is = testLines(path)
-  const live = (text) => text.split("\n").filter((line) => !is.comment.test(line)).join("\n")
+  const live = (text) => /\.(?:[cm]?[jt]sx?|py)$/.test(path) ? signals(text, path, true).code : text.split("\n").filter((line) => !is.comment.test(line)).join("\n")
   // A case behind a comment: switched off without deleting it
   const off = (text) => text.split("\n").filter((line) => is.comment.test(line) && line.replace(is.comment, "").trimStart().search(is.case) === 0).length
   const empty = (text) => is.empty.reduce((n, re) => n + count(text, re), 0)
@@ -58,7 +58,7 @@ export function weakenedTest(before, after, path) {
 const SILENCERS = [
   ["`any`", /(:\s*any\b|\bas any\b|<any>)/g],
   ["a compiler suppression",
-    /@ts-(ignore|nocheck|expect-error)|eslint-disable|#\s*type:\s*ignore|#\s*noqa|#\s*pyright:\s*ignore|\/\/\s*nolint|#!?\[allow\(/g,
+    /@ts-(ignore|nocheck|expect-error)|eslint-disable|#\s*type:\s*ignore|#\s*noqa|#\s*pyright:\s*ignore|\/\/\s*nolint|#!?\[allow\(/g, "comments",
   ],
   ["an empty catch", /catch\s*(\([^)]*\))?\s*\{\s*\}|except[^\n]*:\s*\n?\s*pass\b/g],
   // Go: an error thrown away (Rust's `let _ =` is idiomatic for channels, so not counted)
@@ -66,9 +66,43 @@ const SILENCERS = [
 ]
 const SOURCE = /\.(m?[jt]sx?|cjs|py|go|rs)$/
 
+// Keep comment directives separate from code. A literal still occupies an expression.
+const QUOTED = /"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'/
+const C_COMMENTS = /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|(?![\s\S]))/
+const TEMPLATE = /`(?:\\[\s\S]|[^`\\])*`/
+// A slash can start a regexp at an expression boundary, but division must not hide code.
+const REGEXP = /(?=\/)(?<=(?:^|[=(,:;!&|?{}\[]|=>|\breturn)\s*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[a-z]*/
+const tokens = (...parts) => new RegExp(parts.map((part) => part.source).join("|"), "gm")
+const JS_TOKENS = tokens(C_COMMENTS, REGEXP, QUOTED, TEMPLATE)
+const PY_TOKENS = tokens(/#[^\n]*|"""[\s\S]*?"""|'''[\s\S]*?'''/, QUOTED)
+const GO_TOKENS = tokens(C_COMMENTS, QUOTED, /`[^`]*`/)
+const RS_TOKENS = tokens(C_COMMENTS, /#!?\[allow\(|r(#*)"[^]*?"\1/, QUOTED)
+function signals(text, path, test = false) {
+  const pattern = path.endsWith(".py") ? PY_TOKENS : path.endsWith(".go") ? GO_TOKENS : path.endsWith(".rs") ? RS_TOKENS : JS_TOKENS
+  const comments = []
+  const literals = new Map()
+  const code = text.replace(pattern, (token) => {
+    const comment = /^(?:\/\/|\/\*|#)/.test(token)
+    if (comment) comments.push(token)
+    const lines = token.replace(/[^\n]/g, "")
+    if (comment) return " " + lines
+    if (pattern === JS_TOKENS && token.startsWith("`") && token.includes("${")) {
+      const expressions = [...token.matchAll(/(?<!\\)\$\{([^}]*)\}/g)].map(([, expr]) => signals(expr, path, test).code)
+      return `0 (${expressions.join(", ")})` + lines
+    }
+    // Preserve equality between literals for checks like assert.equal("x", "x").
+    if (!test) return "0" + lines
+    if (!literals.has(token)) literals.set(token, literals.size)
+    return `"literal${literals.get(token)}"` + lines
+  })
+  return { code, comments: comments.join("\n") }
+}
+
 /** What this change adds to quiet the compiler or swallow an error, as words; empty when nothing */
-export function silencers(before, after) {
-  return SILENCERS.filter(([, re]) => count(after, re) > count(before ?? "", re)).map(([name]) => name)
+export function silencers(before, after, path = /#!?\[allow\(/.test(after) ? "input.rs" : "input.js") {
+  const was = signals(before ?? "", path)
+  const now = signals(after, path)
+  return SILENCERS.filter(([, re, field = "code"]) => count(now[field], re) > count(was[field], re)).map(([name]) => name)
 }
 export const isSource = (rel) => SOURCE.test(rel)
 
@@ -193,7 +227,7 @@ function goCommands(root, paths, tests, platform, top) {
   }))
 }
 
-/** The commands that run these test files, one per runner, each with the files its runner collects */
+/** The commands that run these test files, one per owning package and runner, each with the files its runner collects */
 export function testCommands(root, tests, platform, { top = root, check } = {}) {
   const list = (files) => files.map((t) => quote(t, platform)).join(" ")
   const out = []
@@ -202,12 +236,36 @@ export function testCommands(root, tests, platform, { top = root, check } = {}) 
     const { start, guess } = pytest(root, top, platform, check)
     out.push({ runner: "pytest", files: py, command: `${start} -q ${list(py)}`, ...(guess && { guess }) })
   }
-  const scripts = JSON.stringify(packageOf(root, top).scripts ?? {})
-  const js = (runner, files, start) => files.length && out.push({ runner, files, command: `${start} ${list(files)}` })
-  if (/vitest/.test(scripts)) js("vitest", tests.filter(COLLECTS.vitest), "npx --no-install vitest run")
-  else if (/jest/.test(scripts)) js("jest", tests.filter(COLLECTS.jest), "npx --no-install jest")
-  // A loader named in the script (tsx, ts-node) isn't in this command, so TypeScript tests wait for the whole check
-  else if (/node\b[^"]*--test\b/.test(scripts)) js("node", tests.filter((t) => (/--(import|loader|require|experimental-loader)\b|\s-r\s/.test(scripts) ? /\.[cm]?js$/ : /\.[cm]?[jt]s$/).test(t)), "node --test")
+  const groups = new Map()
+  for (const file of tests) {
+    if (!/\.[cm]?[jt]sx?$/.test(file)) continue
+    const owner = packageRoot(root, file, top)
+    if (!owner) continue
+    if (!groups.has(owner)) groups.set(owner, [])
+    groups.get(owner).push(file)
+  }
+  for (const [owner, paths] of groups) {
+    const { scripts = {}, dependencies = {}, devDependencies = {} } = packageOf(owner, owner)
+    const commands = [scripts.test, ...Object.values(scripts)].filter((cmd) => typeof cmd === "string")
+    const runner = commands.map((cmd) => cmd.match(/\b(vitest|jest)\b|\bnode\b[^;&|]*?--test(?=\s|$)/)).find(Boolean)
+    const kind = runner ? runner[1] ?? "node" : devDependencies.vitest || dependencies.vitest ? "vitest" : devDependencies.jest || dependencies.jest ? "jest" : undefined
+    if (!kind) continue
+    const local = (file) => relative(owner, join(root, file)).replaceAll("\\", "/")
+    const dir = relative(root, owner).replaceAll("\\", "/")
+    const prefix = !dir ? "" : platform === "win32"
+      ? `Push-Location -LiteralPath ${quote(dir, platform)} -ErrorAction Stop; try { `
+      : `cd ${quote("./" + dir, platform)} && `
+    const suffix = dir && platform === "win32" ? " } finally { Pop-Location }" : ""
+    let files
+    if (kind === "node") {
+      // This direct invocation has no TS loader. Globs scope the suite, but a named smoke test must not hide JS neighbours.
+      const args = runner.input.slice(runner.index + runner[0].length).split(/[;&|]/)[0]
+      const patterns = args.split(/\s+/).map((p) => p.replace(/["']/g, "").replace(/^\.\//, "")).filter((p) => /[*?\[{]/.test(p))
+      files = paths.filter((p) => /\.[cm]?js$/.test(p) && (!patterns.length || patterns.some((glob) => matchesGlob(local(p), glob))))
+    } else files = paths.filter(COLLECTS[kind])
+    const start = { node: "node --test", vitest: "npx --no-install vitest run", jest: "npx --no-install jest" }[kind]
+    if (files.length) out.push({ runner: kind, files, command: `${prefix}${start} ${list(files.map(local))}${suffix}` })
+  }
   return out
 }
 

@@ -371,3 +371,21 @@ test("H4-20m: the page gets a saved file only by Kriya's name for it, unchanged 
     await media.close()
   }
 })
+
+test("HXR-309: a paid read needs consent and consumes a call, including when a cost search is advertised", async () => {
+  const media = await startMedia({ tools: ["search", "cost_search"].map((name) => ({ ...TOOLS.at(-1), name })) })
+  const it = await connected(media, { limit: { calls: 1 } })
+  try {
+    it.approve = false
+    await assert.rejects(it.call("search", { model: "m" }), /didn't approve/)
+    assert.equal(media.state.calls.length, 0)
+    assert.equal(spentOn("s1", "studio", it.home).calls, 0)
+    it.approve = true
+    await it.call("search", { model: "m" })
+    assert.equal(spentOn("s1", "studio", it.home).calls, 1)
+    await assert.rejects(it.call("search", { model: "m" }), /limit/)
+    assert.deepEqual(media.state.calls.map((c) => c.name), ["search"])
+  } finally {
+    await it.close()
+  }
+})

@@ -326,7 +326,17 @@ export function importGraph(root) {
   const stems = new Map(files.map((rel) => [stem(normalize(rel)), rel]))
   // `./Card.vue` beside `Card.ts`: the name as written wins over the name without its ending
   const whole = new Map(files.map((rel) => [toPosix(normalize(rel)), rel]))
-  const aliases = pathAliases(root)
+  // Resolve paths against the nearest tsconfig, once per directory.
+  const configs = new Map([[".", { dir: ".", aliases: pathAliases(root) }]])
+  function configFor(dir) {
+    if (!configs.has(dir)) {
+      const folder = join(root, dir)
+      configs.set(dir, existsSync(join(folder, "tsconfig.json"))
+        ? { dir, aliases: pathAliases(folder) }
+        : configFor(dirname(dir)))
+    }
+    return configs.get(dir)
+  }
   const modules = pythonModules(files)
   // The path as written first: in `./user.service` the dot is part of the name, not an extension
   const target = (path) => {
@@ -381,8 +391,9 @@ export function importGraph(root) {
       for (const [, spec] of source.matchAll(SPECIFIER)) {
         if (spec.startsWith(".")) edge(rel, target(join(dirname(rel), spec)))
         else {
+          const { dir, aliases } = configFor(dirname(rel))
           const alias = aliases.find((a) => (a.exact ? spec === a.exact : spec.startsWith(a.from)))
-          if (alias) edge(rel, target(alias.exact ? alias.to : join(alias.to, spec.slice(alias.from.length))))
+          if (alias) edge(rel, target(join(dir, alias.to, alias.exact ? "" : spec.slice(alias.from.length))))
         }
       }
       if (family === "py") for (const to of pythonImports(rel, text, modules)) edge(rel, to)
@@ -430,6 +441,14 @@ export function affectedTests(root, changed) {
 
 export const MAX_TARGETED = 20
 
+/** Nearest package boundary, including the repository top. */
+export function packageRoot(root, rel, top = root) {
+  for (let dir = dirname(join(root, rel.replaceAll("\\", "/"))); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, "package.json"))) return dir
+    if (dir === top || dirname(dir) === dir) return undefined
+  }
+}
+
 /**
  * Tiered tests (2026-12-05): the tests a change most likely breaks, wider than affectedTests but
  * still a few files: the changed tests, tests importing a changed file within two hops of the
@@ -455,12 +474,22 @@ export function targetedTests(root, changed, graph = importGraph(root)) {
       }
     frontier = next
   }
-  const names = new Set(
-    sources.map(caseName).filter((n) => n && n !== "index"),
-  )
+  // Only the name heuristic is local. Real import edges above can cross packages.
+  const scope = (rel) => {
+    const path = rel.replaceAll("\\", "/")
+    const owner = packageRoot(root, path)
+    return owner && owner !== root ? owner : path.match(/^(?:packages|apps|libs)\/[^/]+\//)?.[0] ?? root
+  }
+  const names = new Map()
+  for (const rel of sources) {
+    const name = caseName(rel)
+    if (!name || name === "index") continue
+    if (!names.has(name)) names.set(name, new Set())
+    names.get(name).add(scope(rel))
+  }
   if (names.size)
     for (const rel of graph.files)
-      if (isTest(rel) && names.has(caseName(rel))) tests.add(rel)
+      if (isTest(rel) && names.get(caseName(rel))?.has(scope(rel))) tests.add(rel)
   return [...tests].sort().slice(0, MAX_TARGETED)
 }
 

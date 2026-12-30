@@ -252,7 +252,7 @@ test("H4-38 cited, not checked: api_changes isn't offered, a file Kriya can't re
 
 /* ───────────────────────────── measured ───────────────────────────── */
 
-const SLOW = 'await new Promise((done) => setTimeout(done, 260))\nexport const work = () => 1\n'
+const SLOW = "export const work = () => [1].pop()\n"
 const FAST = "export const work = () => 1\n"
 const BENCH = 'import { work } from "../src/work.js"\nwork()\n'
 const bench = () => repo({ "package.json": PKG, "src/work.js": SLOW, "bench/run.js": BENCH, "src/fast.js": FAST })
@@ -263,7 +263,17 @@ test("H4-38 measured, pass: the same command, five times on each version, a gain
   const start = await turnStart(dir)
   put(dir, { "src/work.js": FAST })
   const ran = []
-  const { measured } = await look(dir, ["measured"], start, { ...NAMED, run: (command) => (ran.push(readFileSync(join(dir, "src/work.js"), "utf8") === FAST ? "new" : "old"), run(command, dir)) })
+  let at = 0
+  const { measured } = await look(dir, ["measured"], start, {
+    ...NAMED,
+    clock: () => at,
+    run: (command) => {
+      const version = readFileSync(join(dir, "src/work.js"), "utf8") === FAST ? "new" : "old"
+      ran.push(version)
+      at += version === "new" ? 100 : 300
+      return run(command, dir)
+    },
+  })
   assert.equal(measured.state, "pass", measured.why)
   assert.match(measured.why, /faster/)
   // One run first on each version that isn't timed, then five
