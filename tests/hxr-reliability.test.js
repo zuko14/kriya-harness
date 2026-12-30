@@ -8,6 +8,7 @@ import { takeCall } from "../src/connector-spend.js"
 import { spendGuard } from "../src/spend.js"
 import { restoreData } from "../src/data-undo.js"
 import { projectKey } from "../src/runrecord.js"
+import { projectRoot } from "../src/skill-switches.js"
 import { listMemory, personalFile, saveMemory } from "../src/memory-local.js"
 
 function fixture(t) {
@@ -48,8 +49,9 @@ test("HXR-296: impossible dates cannot reset daily spend", (t) => {
 
 function snapshot(t) {
   const home = fixture(t)
-  const cwd = join(home, "project")
-  mkdirSync(cwd)
+  const raw = join(home, "project")
+  mkdirSync(raw)
+  const cwd = projectRoot(raw)
   writeFileSync(join(cwd, "package.json"), "{}")
   const folder = join(home, "data", projectKey(cwd), "sample")
   mkdirSync(folder, { recursive: true })
@@ -64,7 +66,7 @@ function snapshot(t) {
 test("HXR-297: a truncated data snapshot cannot replace the current database", async (t) => {
   const { cwd, folder } = snapshot(t)
   writeFileSync(join(folder, "1.db"), "cut")
-  await assert.rejects(restoreData(cwd))
+  await assert.rejects(restoreData(cwd), /couldn't be put back/)
   assert.equal(readFileSync(join(cwd, "dev.db"), "utf8"), "current")
 })
 
