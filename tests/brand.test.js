@@ -344,3 +344,9 @@ test("pinned DSH still has the structures the theme relies on", () => {
   assert.match(dshClient("dsh-client-ui-theme"), /overrideTokens\(source, tokens\)/)
   assert.match(dshClient("dsh-client-ui-settings-models"), /WELCOME_NOTICE_VERSION = "2026-09-28\.1"/)
 })
+
+test("Start keeps the guide scrollable from the first card to the last", () => {
+  const rule = loadClient().exports.CSS.match(/\[data-sidebar-right-guide\] \{([^}]+)\}/)?.[1]
+  for (const property of ["box-sizing: border-box", "justify-content: flex-start", "max-height: 100%", "overflow-y: auto", "padding-block: 12px"])
+    assert.ok(rule?.includes(property), property)
+})

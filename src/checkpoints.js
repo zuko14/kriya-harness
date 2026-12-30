@@ -255,8 +255,13 @@ async function differences(root, from, to) {
   const fields = out.split("\0").filter(Boolean)
   const write = []
   const remove = []
-  for (let i = 0; i + 1 < fields.length; i += 2) (fields[i] === "D" ? remove : write).push(fields[i + 1])
-  return { write, remove }
+  const added = []
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    if (fields[i] === "A") added.push(fields[i + 1])
+    const paths = fields[i] === "D" ? remove : write
+    paths.push(fields[i + 1])
+  }
+  return { write, remove, added }
 }
 
 /**
@@ -304,7 +309,18 @@ export async function restoreTree(cwd, tree, label, now = () => new Date()) {
 }
 
 async function restore(root, current, tree, label, now) {
-  const { write, remove } = await differences(root, current, tree)
+  const { write, remove, added } = await differences(root, current, tree)
+  // These paths have no copy in the safety snapshot. Check before removing even .gitignore.
+  const present = added.filter((path) => {
+    try {
+      return lstatSync(join(root, path), { throwIfNoEntry: false })?.isDirectory() === false
+    } catch (error) {
+      if (error.code === "ENOTDIR") return false
+      throw error
+    }
+  })
+  const ignored = present.length && (await ignoredPaths(root, present))[0]
+  if (ignored) throw new CheckpointError(`${ignored} is ignored by Git.`)
   // What this replaces is kept first: nothing is lost
   const saved = await save(root, `${REF_ROOT}/undone`, current, label, now)
 

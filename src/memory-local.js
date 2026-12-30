@@ -134,7 +134,8 @@ export function fold(events) {
 
 function append(file, event) {
   mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 })
-  appendFileSync(file, `${JSON.stringify(event)}\n`, { mode: 0o600 })
+  // A crash can leave a partial line. Keep the next event independently readable.
+  appendFileSync(file, `\n${JSON.stringify(event)}\n`, { mode: 0o600 })
   try {
     chmodSync(file, 0o600)
   } catch {}

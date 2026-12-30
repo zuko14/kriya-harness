@@ -425,7 +425,7 @@ async function strictBefore(cwd, plan, work, run, defensive, seen = {}, check, t
   }
   for (const rel of work.changed.filter((f) => isSource(f) && !checks.has(f))) {
     const now = fileNow(join(root, rel))
-    const added = now === null ? [] : silencers(await head(rel), now)
+    const added = now === null ? [] : silencers(await head(rel), now, rel)
     if (added.length) return refusal("silenced", "the changed source", `${rel} adds ${added.join(" and ")} to get past a check. Fix the cause instead.`)
   }
   const graph = importGraph(root)
@@ -456,7 +456,14 @@ async function strictBefore(cwd, plan, work, run, defensive, seen = {}, check, t
     }
     // A type error in a file this work never touched is older than it
     // Windows checkers print `src\a.ts`; the changed paths are git's `src/a.ts`
-    if (rung.names && !rung.names.some((rel) => result.output.replaceAll("\\", "/").includes(rel))) continue
+    if (rung.names) {
+      const diagnostics = result.output.replaceAll("\\", "/").replace(/\x1b\[[\d;]*m/g, "").split(/\r?\n/)
+      const changed = new Set(rung.names.map((rel) => join(here, rel).replaceAll("\\", "/")))
+      if (!diagnostics.some((line) => {
+        const file = line.trim().split(/\(\d+,\d+\)|:\d+:\d+/)[0]
+        return changed.has(file) || changed.has(join(here, file).replaceAll("\\", "/"))
+      })) continue
+    }
     return { ...result, command: rung.command, level: rung.level, ...(rung.kind && { kind: rung.kind }) }
   }
   // Tiered tests: every targeted suite passed (a step may pass on them while others stay open)

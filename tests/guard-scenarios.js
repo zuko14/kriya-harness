@@ -123,7 +123,8 @@ export const SCENARIOS = {
 
 // node:test marks its children; a `node --test` under that mark reports nothing and exits 0
 function plainEnv() {
-  const { NODE_TEST_CONTEXT: _, ...env } = process.env
+  // DSH filters GIT_CONFIG_KEY_n in the shell. Never pass its orphaned count to fixture Git.
+  const { NODE_TEST_CONTEXT: _, GIT_CONFIG_COUNT: _count, ...env } = process.env
   return env
 }
 

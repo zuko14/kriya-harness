@@ -41,10 +41,10 @@ export const speechArgs = (source, output) => ["-hide_banner", "-nostdin", "-log
  * Where the runtime's recogniser is, or why there isn't one.
  * @param {{ dir: string } | null} runtime from activeRuntime()
  */
-export function recogniser(runtime, platform = `${process.platform}-${process.arch}`, { system32 = join(process.env.SystemRoot ?? "C:\\Windows", "System32"), path = process.env.PATH ?? "" } = {}) {
+export function recogniser(runtime, platform = `${process.platform}-${process.arch}`, { system32 = join(process.env.SystemRoot ?? "C:\\Windows", "System32"), path = process.env.PATH ?? "", extraDirs } = {}) {
   if (!runtime) return { missing: "Speech-to-text needs the Media Runtime. Run kriya edit setup." }
   if (platform.startsWith("win32")) return windowsRecogniser(runtime, system32)
-  if (platform === "darwin-x64") return intelMacRecogniser(runtime, path)
+  if (platform === "darwin-x64") return intelMacRecogniser(runtime, path, extraDirs)
   const python = venvPython(join(runtime.dir, "python"), platform.split("-")[0])
   // Placed by hand into models/, or installed as the speech pack (EB-11)
   const model = [join(runtime.dir, "models", MODEL), join(runtime.dir, "packs", "pack-speech", MODEL)].find((dir) => existsSync(join(dir, "weights.safetensors"))) ?? join(runtime.dir, "models", MODEL)
@@ -76,8 +76,8 @@ function windowsRecogniser(runtime, system32) {
 // An Intel Mac hears through whisper.cpp (MIT) as Windows does: MLX needs Apple silicon. Its whisper-cli is the
 // person's own, from Homebrew (EDD-06 (c), like FFmpeg), confined like FFmpeg (engine/tool.js); the model is the speech pack's
 export const INTEL_MAC_SPEECH_FIX = "brew install whisper-cpp"
-function intelMacRecogniser(runtime, path) {
-  const command = [...path.split(delimiter).filter(Boolean), "/usr/local/bin", "/opt/homebrew/bin"].map((dir) => join(dir, "whisper-cli")).find((file) => existsSync(file))
+function intelMacRecogniser(runtime, path, extraDirs = ["/usr/local/bin", "/opt/homebrew/bin"]) {
+  const command = [...path.split(delimiter).filter(Boolean), ...extraDirs].map((dir) => join(dir, "whisper-cli")).find((file) => existsSync(file))
   if (!command) return { missing: `Speech-to-text on an Intel Mac needs whisper.cpp. Install it with: ${INTEL_MAC_SPEECH_FIX}` }
   const model = [join(runtime.dir, "models", MODEL, GGML_MODEL), join(runtime.dir, "packs", "pack-speech", MODEL, GGML_MODEL)].find((file) => existsSync(file))
   if (!model) return { missing: "The speech model isn't installed with this Media Runtime yet. Run kriya edit setup --pack speech." }

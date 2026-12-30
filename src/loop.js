@@ -4,7 +4,7 @@ import { join, resolve } from "node:path"
 import { RANK } from "./failure.js"
 import { checkPremortem } from "./sentinel.js"
 import { PLAN_LIMITS, taskKind, TASK_KINDS } from "./strict.js"
-import { confirmCheck, markStalled, MAX_ATTEMPTS, protects, readProgress, stepLabel, trimOutput, verdict, VerifyError, writeProgress } from "./verify.js"
+import { confirmCheck, confirmedCheck, markStalled, MAX_ATTEMPTS, protects, readProgress, stepLabel, trimOutput, verdict, VerifyError, writeProgress } from "./verify.js"
 import { headCantHelp } from "./orchestra.js"
 import { projectRoot } from "./skill-switches.js"
 import { stepsProof } from "./proof.js"
@@ -633,6 +633,18 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
     // A builder that died on an error says nothing about the code; its attempts just run out
     // Only exit 126/127 proves the command can't run; ENOENT or a missing module can be the code's own bug
     const cantRun = checked.exitCode === 126 || checked.exitCode === 127
+    // A missing nested tool (npm test -> jest) still gets the normal retry.
+    if (cantRun && checked.command && checked.command === confirmedCheck(cwd)?.command) {
+      const missing = checked.output?.match(/(?:(?:command not found|permission denied):\s*(\S+)|([^\s:]+):\s*(?:command not found|not found|permission denied)(?!:))/i)
+      const programs = checked.command.split(/&&|\|\||;/).map((part) => part.trim().split(/\s+/)[0])
+      const powerShell = checked.output?.match(/The term '([^']+)' is not recognized/i)
+      const binary = missing ? missing[1] ?? missing[2] : powerShell?.[1] ?? programs[0]
+      if (programs.includes(binary)) {
+        const reason = `The check can't run. Make sure ${binary} is installed, executable and on PATH in the current shell. For Node projects, select .node-version in your Node manager and enable the package manager with corepack if needed.`
+        const after = markStalled(root, sessionId, reason)
+        return { status: "blocked", step: n, title: plan.steps[n - 1].title, attempts: checked.attempts, builders, command: checked.command, output: checked.output ?? "", verdict: after.status, stalled: reason }
+      }
+    }
     // Orchestra: a worker that repeats itself without changing a file gets one head-level attempt
     // first; the head repeating itself, or a check that can't run, stalls exactly as before
     // A committed test that the plan has a test role repair: the check holds only with the new one, and no builder can change that
@@ -657,7 +669,9 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
     // A strict rollback just put the step's starting files back: restoring an earlier attempt over them would undo it
     if (v2 && !builders.at(-1).rolledBack) {
       const rank = RANK[checked.failure] ?? RANK.unknown
-      if (best?.tree && v2.restore && rank < best.rank) {
+      // Refusals never ran a check, so neither direction is a regression in runner progress.
+      const refused = (kind) => ["tests changed", "silenced", "invariant broken"].includes(kind)
+      if (best?.tree && v2.restore && !refused(best.previous.kind) && !refused(checked.failure) && rank < best.rank) {
         await v2.restore(best.tree, `back to attempt ${best.attempt} of step ${n}`)
         builders.at(-1).setAside = true
         start = best.tree

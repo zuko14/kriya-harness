@@ -32,7 +32,11 @@ const fileOf = (home) => join(home, "connectors", "spend.json")
 function readAll(home) {
   try {
     const all = JSON.parse(readFileSync(fileOf(home), "utf8"))
-    return all && typeof all === "object" && !Array.isArray(all) ? all : {}
+    const record = (v) => v && typeof v === "object" && !Array.isArray(v)
+    const count = (n) => Number.isSafeInteger(n) && n >= 0
+    if (!record(all) || !Object.values(all).every((servers) => record(servers) &&
+      Object.values(servers).every((v) => record(v) && count(v.calls) && count(v.micros)))) throw new TypeError()
+    return all
   } catch (error) {
     // None yet. A file that can't be read must not read as "nothing spent"
     if (error.code === "ENOENT") return {}

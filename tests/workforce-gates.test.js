@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -18,12 +18,15 @@ import { freshHome, ROOT } from "./helpers.js"
 // without gates. WT-GATE-*, WT-CB-*, WT-REG-03.
 
 let head
+let archive
+after(() => { if (archive) rmSync(archive, { recursive: true, force: true }) })
 before(async () => {
-  const dir = mkdtempSync(join(ROOT, "tests", ".head-"))
+  const dir = mkdtempSync(join(tmpdir(), "kriya-head-"))
+  archive = dir
+  symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"), "junction")
   execFileSync("sh", ["-c", `git archive HEAD src contract package.json | tar -x -C "${dir}"`], { cwd: ROOT })
   head = { dir, verify: await import(pathToFileURL(join(dir, "src", "verify.js")).href) }
 })
-after(() => rmSync(head.dir, { recursive: true, force: true }))
 
 // A fixed date too: two identical fixtures then have the same HEAD, so run records
 // (whose tree fingerprint includes HEAD) compare equal whatever second they were made in

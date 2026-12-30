@@ -300,7 +300,8 @@ test("LIVE-21: an agent that commits its own changed test isn't verified by it; 
     mode: "full",
     job: "Make the test pass",
     args: ["--loop", "--loop-v2"],
-    env: { KRIYA_AUTO_CHECK: "on" },
+    // The shell filters GIT_CONFIG_KEY_n, so isolate the fixture from the host count too.
+    env: { KRIYA_AUTO_CHECK: "on", GIT_CONFIG_COUNT: "0" },
     chat: (body) => (!body.tools?.length ? { content: "Title" } : at < calls.length ? { toolCall: calls[at++] } : { content: "Done." }),
   })
   assert.equal(run.code, 0, run.stderr.slice(-800))
@@ -591,7 +592,7 @@ test("LIVE-37: on the real DSH, in Ask mode a push from the shell needs the pers
     let lead = 0
     let builder = 0
     const r = await spikeRun({
-      dir, mode, answer, job: "Ship it", args: ["--repo-tools", "--loop"], env: { KRIYA_LOOP_V2: "on" },
+      dir, mode, answer, job: "Ship it", args: ["--repo-tools", "--loop"], env: { KRIYA_LOOP_V2: "on", GIT_CONFIG_COUNT: "0" },
       chat: (body) => {
         if (!body.tools?.length) return { content: "Title" }
         const built = JSON.stringify(body.messages).includes("Do only this step, then stop.")

@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 import { redactLine } from "./critic.js"
@@ -37,23 +37,30 @@ export function dropNotes(session, home = kriyaHome()) {
   } catch {
     // No notes yet
   }
-  for (const project of projects) rmSync(join(root, project, `${session}.json`), { force: true })
+  for (const project of projects) {
+    const file = join(root, project, `${session}.json`)
+    rmSync(file, { force: true })
+    rmSync(`${file}.damaged`, { force: true })
+  }
 }
 
 /** The notes as saved; none yet, or a file that can't be read, is an empty set */
-export function readNotes(file) {
+export function readNotes(file, onDamage) {
   const empty = { v: 1, next: 1, lastRun: "", entries: [], files: {} }
   try {
     const saved = JSON.parse(readFileSync(file, "utf8"))
-    return Array.isArray(saved?.entries) && saved.files && typeof saved.files === "object" && Number.isInteger(saved.next) ? { ...empty, ...saved } : empty
-  } catch {
-    return empty
+    if (Array.isArray(saved?.entries) && saved.files && typeof saved.files === "object" && Number.isInteger(saved.next)) return { ...empty, ...saved }
+  } catch (error) {
+    if (error.code === "ENOENT") return empty
   }
+  onDamage?.()
+  return empty
 }
 
 /** Reads, changes and saves in one go; a change that throws or changes nothing saves nothing. @returns what `change` returned */
 export function changeNotes(file, change) {
-  const notes = readNotes(file)
+  let damaged = false
+  const notes = readNotes(file, () => { damaged = true })
   const before = JSON.stringify(notes)
   const result = change(notes)
   // Over the bound, what no longer matters goes first: replaced decisions and settled failures, then the oldest
@@ -66,6 +73,14 @@ export function changeNotes(file, change) {
   const after = JSON.stringify(notes)
   if (after !== before) {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+    // Preserve the original before recovering. Never replace an earlier recovery copy.
+    if (damaged) {
+      try {
+        writeFileSync(`${file}.damaged`, readFileSync(file), { flag: "wx", mode: 0o600 })
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error
+      }
+    }
     writeAtomic(file, `${after}\n`)
   }
   return result

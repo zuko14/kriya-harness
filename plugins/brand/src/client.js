@@ -903,6 +903,15 @@ span:has(> div > .kh-hero) { flex: 1 1 auto; min-width: 0; max-width: 100%; }
   .kh-stitch { width: 52px; height: 52px; }
 }
 @media (max-height: 640px) { .kh-orbits { display: none; } }
+/* Keep the first and last Start cards reachable in short panes. */
+html [data-sidebar-right-guide] {
+  box-sizing: border-box;
+  justify-content: flex-start;
+  max-height: 100%;
+  overflow-y: auto;
+  padding-block: 12px;
+}
+html [data-sidebar-right-guide] > * { flex-shrink: 0; }
 ${GLASS_CSS}
 ${PAGE_CSS}
 `

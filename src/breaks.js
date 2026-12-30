@@ -458,6 +458,9 @@ export async function breaks(cwd, { from = "HEAD", to } = {}) {
         // It may still come through `export * from`
         if (is.star) notFollowed.push(`${plain(path)}: ${code(name)} isn't declared there now, and may come through ${code("export * from")}`)
         else found.push({ name, what: after === undefined ? `${code(name)} was removed with its file` : `${code(name)} is no longer exported` })
+      } else if ((a.params || a.callable) && !b.params && !b.callable) {
+        if (b.callable === false) found.push({ name, what: `${code(name)} is no longer callable` })
+        else found.push({ name, uncertain: true, what: `couldn't tell whether ${code(name)} is still callable` })
       } else if (a.members && b.members) {
         for (const m of a.members) if (!b.members.includes(m)) found.push({ name, key: m, what: `${code(`${name}.${m}`)} was removed` })
       } else if (a.type !== undefined && b.type !== undefined) {
@@ -471,12 +474,14 @@ export async function breaks(cwd, { from = "HEAD", to } = {}) {
     const pkg = await packageOf(path)
     const entry = pkg.files.some((f) => f.path === path)
     const passedOn = pkg.files.some((f) => /\bexport\s+\*/.test(f.text) && f.text.includes(posix.basename(path).replace(/\.\w+$/, "")))
-    for (const { name, key = name, what } of found) {
+    for (const { name, key = name, what, uncertain } of found) {
       const callers = name === "default" ? [] : namers(graph, path, name)
       // Public: in the package's entry file, named from outside the package, or still named by a file that imports it
       const outside = pkg.dir !== "." && callers.some((f) => !f.startsWith(`${pkg.dir}/`))
-      if (entry || passedOn || outside || callers.length || pkg.files.some((f) => word(name).test(f.text))) items.push({ file: path, what, key, callers: callers.slice(0, 4) })
-      else internal++
+      if (entry || passedOn || outside || callers.length || pkg.files.some((f) => word(name).test(f.text))) {
+        if (uncertain) notFollowed.push(`${plain(path)}: ${what}`)
+        else items.push({ file: path, what, key, callers: callers.slice(0, 4) })
+      } else internal++
     }
   }
   return { from, items: items.slice(0, MAX_ITEMS), more: Math.max(0, items.length - MAX_ITEMS), internal, notFollowed, compared }

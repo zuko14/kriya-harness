@@ -107,12 +107,32 @@ function locked(home, work) {
 }
 
 const isText = (v, most = 1e6) => typeof v === "string" && v.length <= most
+function validLimits(value) {
+  return value && typeof value === "object" && !Array.isArray(value) &&
+    [value.tokens, value.micro].every((n) => n === undefined || (Number.isSafeInteger(n) && n > 0 && n <= 1e12))
+}
+
+// A damaged graph must not start a dependent phase early or leave a running campaign stuck forever.
+function validNeeds({ phases, plan }) {
+  const pending = new Set(phases.map((p) => p.id))
+  for (const p of phases) {
+    const deps = plan?.needs?.[p.id]
+    if (!Array.isArray(deps) || !deps.every((id) => pending.has(id)) || !p.after.every((id) => deps.includes(id))) return false
+  }
+  while (pending.size) {
+    const before = pending.size
+    for (const id of pending) if (!plan.needs[id].some((dep) => pending.has(dep))) pending.delete(id)
+    if (pending.size === before) return false
+  }
+  return true
+}
+
 /** A state as it was written by this version; anything else is said to be damaged, never read as empty */
 function sound(c, id) {
   return (
-    c?.id === id && STATUSES.includes(c.status) && isText(c.title) && isText(c.project) && Array.isArray(c.phases) &&
-    c.phases.every((p, i) => p?.id === `p${i + 1}` && STATES.includes(p.state) && isText(p.prompt) && isText(p.title) && Array.isArray(p.files) && Array.isArray(p.after) && Array.isArray(p.runs) && (p.state !== "needs" || REASONS.includes(p.reason))) &&
-    (["planning", "draft"].includes(c.status) || (SHA.test(c.tip) && SHA.test(c.base?.head) && c.plan?.needs && c.phases.every((p) => Array.isArray(c.plan.needs[p.id]))))
+    c?.id === id && validLimits(c.limits) && STATUSES.includes(c.status) && isText(c.title) && isText(c.project) && Array.isArray(c.phases) &&
+    c.phases.every((p, i) => p?.id === `p${i + 1}` && validLimits(p) && STATES.includes(p.state) && isText(p.prompt) && isText(p.title) && Array.isArray(p.files) && Array.isArray(p.after) && Array.isArray(p.runs) && (p.state !== "needs" || REASONS.includes(p.reason))) &&
+    (["planning", "draft"].includes(c.status) || (SHA.test(c.tip) && SHA.test(c.base?.head) && validNeeds(c)))
   )
 }
 
@@ -874,6 +894,7 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
       }
     })
 
+  const uncounted = () => ["uncounted", "The provider gave no price for some requests, so a money limit can't be held. Take it out, or limit tokens instead."]
   /** What a phase is held to while its session runs; the reason to end it, or undefined */
   const beyond = (c, p) => {
     const mine = use.asks.get(`${c.id}/${p.id}`)
@@ -882,7 +903,7 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
     if (use.broken) return ["uncounted", "What the sessions used can't be read, so a limit on it can't be held."]
     const spent = (s) => s.reported + s.estimated
     if (p.tokens && mine && tokensOf(mine) - (p.usedBefore?.tokens ?? 0) >= p.tokens) return ["tokens", `This phase used its ${p.tokens.toLocaleString("en")} tokens.`]
-    if ((p.micro || c.limits.micro) && [...use.unpriced].some((k) => (p.micro ? k === `${c.id}/${p.id}` : k.startsWith(`${c.id}/`)))) return ["uncounted", "The provider gave no price for some requests, so a money limit can't be held. Take it out, or limit tokens instead."]
+    if (p.micro && use.unpriced.has(`${c.id}/${p.id}`)) return uncounted()
     if (p.micro && mine && spent(mine) - (p.usedBefore?.micro ?? 0) >= p.micro) return ["money", "This phase used the money you set for it."]
     return whole(c)
   }
@@ -890,6 +911,7 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
   const whole = (c) => {
     if (!c.limits.tokens && !c.limits.micro) return undefined
     if (use.broken) return ["uncounted", "What the sessions used can't be read, so a limit on it can't be held.", true]
+    if (c.limits.micro && [...use.unpriced].some((k) => k.startsWith(`${c.id}/`))) return [...uncounted(), true]
     const all = [...use.asks].filter(([k]) => k.startsWith(`${c.id}/`)).map(([, s]) => s)
     if (c.limits.tokens && all.reduce((n, s) => n + tokensOf(s), 0) >= c.limits.tokens) return ["tokens", "The campaign used all its tokens.", true]
     if (c.limits.micro && all.reduce((n, s) => n + s.reported + s.estimated, 0) >= c.limits.micro) return ["money", "The campaign used all the money you set for it.", true]
