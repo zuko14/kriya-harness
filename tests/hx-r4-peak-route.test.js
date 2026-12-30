@@ -127,6 +127,96 @@ test("PEAK-25: the router keeps each attempt's reported cost beside its verdict,
   assert.deepEqual(readStats().build.worker.spent.unpriced, { n: 1, pass: 1 })
   assert.deepEqual(readStats().build.worker.spent.reported, { n: 2, pass: 1, microUsd: 600 })
 })
+
+test("PEAK-25b: same-millisecond boundaries never double-count or drop asks, even with missing or duplicate ids or stopped steps", async () => {
+  const home = freshHome()
+  const realNow = Date.now
+  const at = 1_700_000_000_000
+  Date.now = () => at
+  try {
+    const r = router(home)
+    const tier = r.out.tier(() => "budget", "s")
+    // Start, a1, a2, attempt 2 transition, a3, and end all share the exact same millisecond; no await between tier(2) and a3
+    tier({ attempt: 1, step: { title: "one" } })
+    spend(home, "a1", 300)
+    spend(home, "a2", 200)
+    tier({ attempt: 2, step: { title: "one" } })
+    spend(home, "a3", 100)
+    r.end("one", "pass")
+    await out(r)
+    assert.deepEqual(readStats().build.worker, { n: 2, pass: 1, streak: 0, spent: { reported: { n: 2, pass: 1, microUsd: 600 } } })
+
+    // Missing ids and duplicate ids in the same millisecond are each attributed once
+    tier({ attempt: 1, step: { title: "two" } })
+    spend(home, undefined, 40)
+    spend(home, undefined, 40)
+    r.end("two", "pass")
+    tier({ attempt: 1, step: { title: "three" } })
+    spend(home, "dup", 10)
+    spend(home, "dup", 15)
+    r.end("three", "pass")
+    tier({ attempt: 1, step: { title: "four" } })
+    spend(home, "mix", 50)
+    spend(home, undefined)
+    r.end("four", "fail")
+    await out(r)
+    assert.deepEqual(readStats().build.worker.spent, {
+      reported: { n: 4, pass: 3, microUsd: 705 },
+      unpriced: { n: 1, pass: 0 },
+    })
+
+    // Stopped step followed by another step whose outcome runs first, all in the same millisecond
+    tier({ attempt: 1, step: { title: "five" } })
+    spend(home, "c1", 40)
+    r.end(undefined, undefined)
+    tier({ attempt: 1, step: { title: "six" } })
+    spend(home, "d1", 7)
+    r.end("six", "pass")
+    tier({ attempt: 2, step: { title: "five" } })
+    r.end("five", "pass")
+    await out(r)
+    assert.deepEqual(readStats().build.worker.spent, {
+      reported: { n: 6, pass: 4, microUsd: 752 },
+      unpriced: { n: 1, pass: 0 },
+    })
+  } finally {
+    Date.now = realNow
+  }
+})
+
+test("PEAK-25c: a late answer still joins its request's attempt, and marks span month rollover", async () => {
+  const home = freshHome()
+  const realNow = Date.now
+  let now = Date.UTC(2026, 11, 31, 23, 59, 59, 999)
+  Date.now = () => now
+  try {
+    const r = router(home)
+    const tier = r.out.tier(() => "budget", "s")
+    // Request written in attempt 1 before attempt 1 closes; its answer arrives after attempt 2 starts
+    tier({ attempt: 1, step: { title: "late" } })
+    const ledger = activityLedger({ home })
+    ledger.write("request", { session: "s", helper: "b", role: "builder", where: "own", model: "x", input: 10, output: 5, id: "late-1" })
+    tier({ attempt: 2, step: { title: "late" } })
+    ledger.write("answer", { provider: "openrouter", model: "x", input: 10, output: 5, cost: 250, id: "late-1" })
+    r.end("late", "pass")
+    await out(r)
+    assert.deepEqual(readStats().build.worker.spent, { reported: { n: 1, pass: 0, microUsd: 250 } })
+
+    // Attempt spans 2026-12.jsonl -> 2027-01.jsonl; next step gets only its January request
+    tier({ attempt: 1, step: { title: "rollover" } })
+    spend(home, "dec", 90)
+    now = Date.UTC(2027, 0, 1, 0, 0, 0, 0)
+    spend(home, "jan-1", 110)
+    r.end("rollover", "pass")
+    tier({ attempt: 1, step: { title: "jan-only" } })
+    spend(home, "jan-2", 30)
+    r.end("jan-only", "pass")
+    await out(r)
+    assert.deepEqual(readStats().build.worker.spent, { reported: { n: 3, pass: 2, microUsd: 480 } })
+  } finally {
+    Date.now = realNow
+  }
+})
 const out = async (r) => (await r.out.costs, new Promise((done) => setTimeout(done, 5)))
 
 test("PEAK-26: two steps of a session at once get no cost, and what follows a stopped one isn't its", async () => {
