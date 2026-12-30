@@ -46,8 +46,31 @@ export function readLine(line) {
 }
 
 const NEWLINE = 10
+const LEDGER_FILE = /^\d{4}-\d\d\.jsonl$/
+const positions = new WeakMap()
+const askPositions = new WeakMap()
 const fresh = () => ({ size: 0, mtime: 0, ino: 0, at: 0, mark: "", events: [], bad: 0, newer: 0, torn: false })
 const markOf = (buffer) => createHash("sha256").update(buffer).digest("hex")
+
+/** The byte end of each monthly ledger file right now; undefined if the folder can't be read */
+export function markLedger(home = kriyaHome()) {
+  const dir = activityDir(home)
+  let names
+  try {
+    names = readdirSync(dir).filter((f) => LEDGER_FILE.test(f))
+  } catch (error) {
+    return error?.code === "ENOENT" ? {} : undefined
+  }
+  const marks = {}
+  for (const f of names) {
+    try {
+      marks[f] = statSync(join(dir, f)).size
+    } catch (error) {
+      if (error?.code !== "ENOENT") return undefined
+    }
+  }
+  return marks
+}
 
 /** Reads what was added to a file since the last look; all of it when it isn't the file that was read */
 function readMore(file, seen = fresh()) {
@@ -69,13 +92,24 @@ function readMore(file, seen = fresh()) {
     const same = seen.ino === stat.ino && stat.size >= seen.at && seen.at > 0 && markOf(slice(Math.max(0, seen.at - MARK), seen.at)) === seen.mark
     const next = same ? { ...seen, events: seen.events } : fresh()
     const added = slice(next.at, stat.size)
+    const name = basename(file)
     const end = added.lastIndexOf(NEWLINE) + 1
-    for (const line of added.toString("utf8", 0, end).split("\n")) {
-      if (!line.trim()) continue
-      const e = readLine(line)
-      if (e === "bad") next.bad++
-      else if (e === "newer") next.newer++
-      else next.events.push(e)
+    let start = 0
+    while (start < end) {
+      const nl = added.indexOf(NEWLINE, start)
+      const sliceEnd = nl === -1 ? end : nl
+      const line = added.toString("utf8", start, sliceEnd)
+      const lineEnd = sliceEnd + 1
+      if (line.trim()) {
+        const e = readLine(line)
+        if (e === "bad") next.bad++
+        else if (e === "newer") next.newer++
+        else {
+          positions.set(e, { file: name, start: next.at + start, end: next.at + lineEnd })
+          next.events.push(e)
+        }
+      }
+      start = lineEnd
     }
     next.torn = added.length > end
     next.at += end
@@ -198,7 +232,11 @@ export function joinRequests(events) {
     const hit = nearest(around(r.t), r.t, PAIR_BY_COUNT_MS, (a) => a.input === prompt && a.output === r.output)
     if (hit) (hit.used = true), pairs.set(r, hit.e)
   }
-  for (const r of requests) asks.push(one(r, pairs.get(r)))
+  for (const r of requests) {
+    const ask = one(r, pairs.get(r))
+    if (positions.has(r)) askPositions.set(ask, positions.get(r))
+    asks.push(ask)
+  }
   for (const a of answers) if (!a.used) asks.push(one(undefined, a.e))
   return asks.sort((a, b) => a.t - b.t)
 }
@@ -258,7 +296,7 @@ export async function readLedger(home = kriyaHome(), now = Date.now()) {
   }
   let names
   try {
-    names = readdirSync(dir).filter((f) => f === HISTORY || /^\d{4}-\d\d\.jsonl$/.test(f)).sort()
+    names = readdirSync(dir).filter((f) => f === HISTORY || LEDGER_FILE.test(f)).sort()
   } catch (error) {
     if (error?.code !== "ENOENT") health.unreadable.push({ file: dir, why: error?.code ?? "error" })
     names = []
@@ -337,10 +375,20 @@ export function phaseUse(asks) {
 /**
  * What a session's step builders cost between two moments (H4-47): one kind of money for all of their requests, or
  * "unpriced" when any is of another kind or was never counted. undefined when there was no request.
+ * When `fromMark` and `toMark` (from `markLedger()`) are given, request lines are partitioned by their byte range in
+ * each monthly ledger file so same-millisecond attempts never double-count or drop a request, while answers that arrive
+ * later still join.
  * @returns {{ kind: "reported" | "estimated" | "local" | "unpriced", microUsd?: number } | undefined}
  */
-export function builderSpend(asks, { session, from, to }) {
-  const mine = asks.filter((a) => a.role === "builder" && a.session === session && a.t >= from && a.t <= to)
+export function builderSpend(asks, { session, from, to, fromMark, toMark }) {
+  const mine = asks.filter((a) => {
+    if (a.role !== "builder" || a.session !== session) return false
+    if (fromMark && toMark) {
+      const pos = askPositions.get(a)
+      return Boolean(pos && pos.start >= (fromMark[pos.file] ?? 0) && pos.end <= (toMark[pos.file] ?? 0))
+    }
+    return a.t >= from && a.t <= to
+  })
   if (!mine.length) return undefined
   const kind = mine.every((a) => a.kind === mine[0].kind) ? mine[0].kind : "unpriced"
   if (kind === "reported" || kind === "estimated") return { kind, microUsd: mine.reduce((n, a) => n + a.money, 0) }

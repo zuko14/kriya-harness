@@ -39,7 +39,7 @@ import { changeSizes } from "../../src/changes.js"
 import { diagnosticsHook } from "../../src/diagnostics.js"
 import { readDedup } from "../../src/read-cache.js"
 import { mapWanted, repoMaps } from "../../src/repo-map.js"
-import { builderSpend, readLedger } from "../../src/activity-stats.js"
+import { builderSpend, markLedger, readLedger } from "../../src/activity-stats.js"
 import { chooseLevel, costLine, readStats, recordCost, recordOutcome as recordRouteOutcome, staticLevel, statsKey, writeStats } from "../../src/route-policy.js"
 import { shapeShell } from "../../src/shell-output.js"
 import { firstFailure, shapeTestOutput } from "../../src/test-shape.js"
@@ -2168,8 +2168,9 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, r
         writeStats(stats)
         // What the attempt's builder cost (H4-47), from the activity ledger, once the verdict stands. Best effort: a
         // cost that can't be read is no cost, and the outcome above is kept either way
-        const window = { session: c.session, from: c.at, to: c.over ?? Date.now() }
-        if (c.session && !c.shared) out.costs = Promise.resolve(out.costs).then(() => readLedger()).then(({ asks }) => builderSpend(asks, window)).then((spent) => void writeStats(recordCost(readStats(), { cls, level: c.level, pass, spent }))).catch(() => {})
+        const toMark = c.toMark ?? markLedger()
+        const window = { session: c.session, from: c.at, to: c.over ?? Date.now(), fromMark: c.fromMark, toMark }
+        if (c.session && !c.shared && c.fromMark && toMark) out.costs = Promise.resolve(out.costs).then(() => readLedger()).then(({ asks }) => builderSpend(asks, window)).then((spent) => void writeStats(recordCost(readStats(), { cls, level: c.level, pass, spent }))).catch(() => {})
         return movedBack
       }
       // `scope`: the calling session, so two sessions' steps with the same title never share a decision
@@ -2187,7 +2188,7 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, r
           // Two steps of one session at once: whose requests are whose can't be told, so neither gets a cost
           const beside = [...chosen.values()].filter((c) => scope && c.session === scope && !c.over)
           for (const c of beside) c.shared = true
-          chosen.set(key, { level: tier === levels.head ? "head" : tier === levels.coder ? "coder" : "worker", adapted, reason, attempt, session: scope, at: Date.now(), ...(cost && { cost }), ...(beside.length && { shared: true }) })
+          chosen.set(key, { level: tier === levels.head ? "head" : tier === levels.coder ? "coder" : "worker", adapted, reason, attempt, session: scope, at: Date.now(), fromMark: markLedger(), ...(cost && { cost }), ...(beside.length && { shared: true }) })
           if (chosen.size > 500) chosen.delete(chosen.keys().next().value)
         }
         return tier
@@ -2199,7 +2200,9 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, r
         const session = String(exec.agent?.session?.id ?? exec.agent?.id ?? "")
         if (!v?.title || !["pass", "fail", "blocked"].includes(v.status)) {
           // Stopped or interrupted: what the session spends from here on isn't this attempt's
-          for (const c of chosen.values()) if (c.session === session) c.over ??= Date.now()
+          const at = Date.now()
+          const toMark = markLedger()
+          for (const c of chosen.values()) if (c.session === session) (c.over ??= at), (c.toMark ??= toMark)
           return
         }
         const key = `${session}\0${v.title}`

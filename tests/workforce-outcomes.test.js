@@ -11,6 +11,7 @@ import * as mirror from "../plugins/mirror/index.js"
 import { BASE_PATH } from "../src/api.js"
 import { savePlan } from "../src/loop.js"
 import { recordOutcome, returnOutcomes, setShare, shareStatus, takeOutcomes } from "../src/outcomes.js"
+import { kriyaHome } from "../src/paths.js"
 import { confirmCheck, verifyStep } from "../src/verify.js"
 import { startFakeKriya } from "./fake-kriya.js"
 import { freshHome } from "./helpers.js"
@@ -96,9 +97,16 @@ async function mirrorTurn(sessionId) {
   emit("turn/start", { turn: 1 })
   emit("assistant/message", { message: { content: [{ type: "text", text: "Done." }] } })
   emit("turn/end", { turn: 1 })
+  const queueFile = join(kriyaHome(), "mirror-queue.json")
   for (let i = 0; i < 100; i++) {
     const s = [...fake.state.sessions.values()].find((x) => x.body.deviceSessionId === sessionId)
-    if (s?.turns.size) {
+    let drained = false
+    try {
+      drained = JSON.parse(readFileSync(queueFile, "utf8")).length === 0
+    } catch {
+      // Wait for the queue file to be written and drained
+    }
+    if (s?.turns.size && drained) {
       fiber.dispose?.()
       return s.turns.get(1)
     }
