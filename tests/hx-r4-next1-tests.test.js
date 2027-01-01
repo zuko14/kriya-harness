@@ -304,8 +304,8 @@ test("H4-30i: a real `go test`: the changed test passes, and with the committed 
     "pkg/a_test.go": 'package pkg\n\nimport "testing"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal("wrong")\n\t}\n}\n',
   }
   const dir = repo(files)
-  const run = async () => {
-    const r = spawnSync(go, ["test", "./..."], { cwd: dir, encoding: "utf8", env: { ...process.env, PATH: `${dirname(go)}${delimiter}${process.env.PATH}`, GOFLAGS: "-count=1", GOTOOLCHAIN: "local" } })
+  const run = async (_command, limits) => {
+    const r = spawnSync(go, ["test", "./..."], { cwd: limits?.workdir ?? dir, encoding: "utf8", env: { ...process.env, PATH: `${dirname(go)}${delimiter}${process.env.PATH}`, GOFLAGS: "-count=1", GOTOOLCHAIN: "local" } })
     return { exitCode: r.status, timedOut: false, output: `${r.stdout}${r.stderr}` }
   }
   assert.equal((await run()).exitCode, 0)

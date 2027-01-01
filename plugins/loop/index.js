@@ -112,7 +112,7 @@ import { noteEditing, projectRoot } from "../../src/skill-switches.js"
 import { parseable, python, TASK_KINDS, windowsCommand } from "../../src/strict.js"
 import { compactions, lateText } from "../../src/late-text.js"
 import { findingsNow, describe as describeBehaviour, proposeStarter, readDraft, useStarter, writeDraft } from "../../src/starter.js"
-import { checkFiles, confirmedCheck, currentVerdict, discoverChecks, holdInvariants, normalStep, readProgress, trimOutput, VerifyError, verifyStep, workTree, writeProgress } from "../../src/verify.js"
+import { checkFiles, confirmedCheck, currentVerdict, discoverChecks, holdInvariants, normalStep, originalsRoot, readProgress, trimOutput, VerifyError, verifyStep, workTree, writeProgress } from "../../src/verify.js"
 
 // The Kriya loop, node half (H14a; KRIYA_LOOP.md in the Kriya repository):
 // `kriya_verify` runs the project's confirmed check and reports pass, fail
@@ -165,7 +165,11 @@ export const commandRunner = (ctx, sandboxPolicy, cap = TIMEOUT_MS) =>
     const vars = checkEnv()
     // DSH caps a command's own limit, so a longer one (a gate's --timeout-min) is ours: aborting stops the same process tree
     const own = timeoutMs > cap ? AbortSignal.timeout(timeoutMs) : undefined
-    const policy = sandboxPolicy?.resolve({ session: exec.agent.session })
+    const basePolicy = sandboxPolicy?.resolve({ session: exec.agent.session })
+    // Bind the active disposable originals copy as workspaceRoot so Linux bwrap
+    // exposes it instead of masking /tmp with a fresh tmpfs (and keeps the real root read-only).
+    const copyRoot = basePolicy?.mode === "workspace-write" ? originalsRoot(workdir) : undefined
+    const policy = copyRoot ? { ...basePolicy, workspaceRoot: copyRoot } : basePolicy
     const spec = ctx.shell.resolve({
       command: windowsCommand(command, { shell: ctx.shell.pwshPath, policy }),
       workdir,

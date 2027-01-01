@@ -29,10 +29,11 @@ function windowsVolume(dir) {
   if (lstatSync(root).dev !== dev) return "mounted"
   const key = root + dev
   if (!volumes.has(key)) {
-    const shell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-    const probe = `$d = [System.IO.DriveInfo]::new('${root}'); Write-Output ($d.DriveType.ToString() + ':' + $d.DriveFormat)`
+    const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT
+    const shell = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    const probe = `$d = [System.IO.DriveInfo]::new('${root}'); [Console]::Out.Write($d.DriveType.ToString() + ':' + $d.DriveFormat)`
     const type = execFileSync(shell, ["-NoProfile", "-NonInteractive", "-Command", probe], {
-      windowsHide: true, timeout: 10000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true, timeout: 30_000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
     }).trim()
     volumes.set(key, type)
   }

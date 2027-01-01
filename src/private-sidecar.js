@@ -8,27 +8,37 @@ const limit = 4 * 1024 * 1024
 // Node mode bits do not describe an NTFS DACL. Inspect it read-only with the
 // system utility. No user input is interpolated into the program.
 const windows = process.platform === "win32"
-function checkAcl(path) {
+function checkAcl(paths) {
+  const list = Array.isArray(paths) ? paths : [paths]
+  if (!list.length || list.some((p) => /[\r\n]/.test(p))) throw new Error("Unsafe private storage")
+  const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT
   const script = `
     $ErrorActionPreference = 'Stop'
-    $self = [Security.Principal.WindowsIdentity]::GetCurrent().User
-    $acl = Get-Acl -LiteralPath $env:KRIYA_ACL_PATH
-    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $self) {exit 1}
-    $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
-    if (!$rules.Count) {exit 1}
-    foreach ($rule in $rules) {
-      if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin @($self.Value,'S-1-5-18','S-1-5-32-544')) {exit 1}
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $self = $id.User.Value
+    $admin = [Security.Principal.WindowsPrincipal]::new($id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $owners = if ($admin) { @($self,'S-1-5-18','S-1-5-32-544') } else { @($self,'S-1-5-18') }
+    $allowed = @($self,'S-1-5-18','S-1-5-32-544')
+    foreach ($p in ($env:KRIYA_ACL_PATHS -split [char]10)) {
+      if (!$p) { continue }
+      $acl = if ([System.IO.Directory]::Exists($p)) { [System.IO.Directory]::GetAccessControl($p) } else { [System.IO.File]::GetAccessControl($p) }
+      if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $owners) { exit 1 }
+      $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+      if (!$rules.Count) { exit 1 }
+      foreach ($rule in $rules) {
+        if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $allowed) { exit 1 }
+      }
     }
   `
   execFileSync(
-    join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
     ["-NoProfile", "-NonInteractive", "-Command", script],
-    { windowsHide: true, timeout: 5000, stdio: "ignore", env: { SystemRoot: process.env.SystemRoot, KRIYA_ACL_PATH: path } }
+    { windowsHide: true, timeout: 30_000, stdio: "ignore", env: { SystemRoot: systemRoot, KRIYA_ACL_PATHS: list.join("\n") } }
   )
 }
-function check(path, directory) {
+function check(path, directory, verifyAcl = true) {
   const s = lstatSync(path)
-  if (windows) checkAcl(path)
+  if (windows && verifyAcl) checkAcl(path)
   if (
     (!windows && (s.uid !== process.getuid() || s.mode & (directory ? 0o022 : 0o077))) ||
     (directory ? !s.isDirectory() : !s.isFile() || s.nlink !== 1 || s.size > limit)
@@ -45,11 +55,14 @@ export function privateDir(home, kind, key) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   check(dir, true)
   dir = realpathSync.native(dir)
+  const created = []
   for (const name of [kind, key]) {
     dir = join(dir, name)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
-    if ((check(dir, true).mode & 0o077 && !windows) || realpathSync.native(dir) !== dir) throw new Error("Unsafe private directory")
+    if ((check(dir, true, false).mode & 0o077 && !windows) || realpathSync.native(dir) !== dir) throw new Error("Unsafe private directory")
+    created.push(dir)
   }
+  if (windows) checkAcl(created)
   return dir
 }
 

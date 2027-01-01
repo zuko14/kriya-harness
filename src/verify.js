@@ -353,6 +353,24 @@ const hashOf = (path) => {
   }
 }
 
+const liveCopies = new Set()
+const within = (base, target) => {
+  const rel = relative(base, target)
+  return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep))
+}
+
+/** The active disposable originals copy containing `dir`, if any. */
+export function originalsRoot(dir) {
+  if (!liveCopies.size || !dir) return undefined
+  try {
+    const target = canonicalPath(dir)
+    for (const copy of liveCopies) if (within(copy, target)) return copy
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
 // Restore originals only inside a disposable copy. Check each component,
 // including the parents of deleted files, before writing anything.
 export async function onOriginals(cwd, paths, run, base = "HEAD") {
@@ -360,7 +378,8 @@ export async function onOriginals(cwd, paths, run, base = "HEAD") {
   if (!root || !/^(HEAD|[\da-f]{40,64})$/.test(base)) return undefined
   const tree = (await git(root, ["rev-parse", "--verify", "-q", base + "^{tree}"]))?.trim()
   if (!tree) return undefined
-  const copy = mkdtempSync(join(tmpdir(), "kriya-originals-"))
+  const copy = canonicalPath(mkdtempSync(join(tmpdir(), "kriya-originals-")))
+  liveCopies.add(copy)
   try {
     try {
       cpSync(root, copy, { recursive: true, verbatimSymlinks: true, filter: path => path !== join(root, ".git") })
@@ -391,6 +410,7 @@ export async function onOriginals(cwd, paths, run, base = "HEAD") {
     }
     return await run(copy, root)
   } finally {
+    liveCopies.delete(copy)
     rmSync(copy, { recursive: true, force: true })
   }
 }

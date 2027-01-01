@@ -15,7 +15,7 @@ import { sastGate } from "../src/gates/sast.js"
 import { useStack } from "../src/stack.js"
 import { blindReviewer } from "../src/blind-review.js"
 import * as critic from "../src/critic.js"
-import { checkFiles, clearCheck, confirmCheck, currentVerdict, onOriginals, progressFiles, readProgress, verdict, verdictText, verifyStep, writeProgress } from "../src/verify.js"
+import { checkFiles, clearCheck, confirmCheck, currentVerdict, onOriginals, originalsRoot, progressFiles, readProgress, verdict, verdictText, verifyStep, writeProgress } from "../src/verify.js"
 
 function fixture(t, git = false) {
   const home = realpathSync.native(freshHome())
@@ -359,4 +359,40 @@ test("HXR-409 same-millisecond data snapshots preserve creation order", async t 
   const second = await save()
   assert.ok(second.at > first.at)
   assert.equal(listData(cwd)[0].id, second.id)
+})
+
+test("originalsRoot scopes workspace-write sandboxPolicy only for active originals copies", async t => {
+  const { commandRunner } = await import("../plugins/loop/index.js")
+  const { cwd, put } = fixture(t, true)
+  put("sub/file.js", "export const x = 1\n")
+  const seen = []
+  let mode = "workspace-write"
+  const run = commandRunner(
+    {
+      shellEnv: { collect: () => ({}) },
+      shell: {
+        resolve: (spec) => (seen.push(spec), spec),
+        execute: async () => ({ result: async () => ({ exitCode: 0, timedOut: false, aborted: false, stdout: { text: "" }, stderr: { text: "" } }) }),
+      },
+    },
+    { resolve: () => ({ mode, workspaceRoot: cwd }) },
+  )
+  const exec = { agent: { session: {} }, signal: new AbortController().signal }
+  let savedCopy
+  await onOriginals(cwd, ["tsconfig.json"], async (copy) => {
+    savedCopy = copy
+    assert.equal(originalsRoot(copy), copy)
+    assert.equal(originalsRoot(join(copy, "sub")), copy)
+    assert.equal(originalsRoot(`${copy}-other`), undefined)
+    assert.equal(originalsRoot(cwd), undefined)
+    await run("echo hi", exec, join(copy, "sub"))
+    assert.equal(seen.at(-1).sandboxPolicy.workspaceRoot, copy)
+    mode = "read-only"
+    await run("echo ro", exec, copy)
+    assert.equal(seen.at(-1).sandboxPolicy.workspaceRoot, cwd)
+    mode = "workspace-write"
+    await run("echo root", exec, cwd)
+    assert.equal(seen.at(-1).sandboxPolicy.workspaceRoot, cwd)
+  })
+  assert.equal(originalsRoot(savedCopy), undefined)
 })
