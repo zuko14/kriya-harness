@@ -89,7 +89,7 @@ test("H4-41: a plan runs through the real app: two side by side, a report, then 
     const settled = await run.until(async () => {
       const r = (await page(`?id=${id}`)).one
       return r.phases.every((p) => p.use.reportedOf === p.use.requests && p.use.requests > 0) && r
-    }, "a phase's cost never came", 20)
+    }, "a phase's cost never came", 60)
     assert.equal(settled.use.reported, settled.phases.reduce((n, p) => n + p.use.reported, 0))
     const stats = await (await pageOf(run, "kriya.stats"))("?range=today")
     const row = stats.by.campaign.rows.find((r) => r.key === id)

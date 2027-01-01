@@ -8,6 +8,16 @@ const limit = 4 * 1024 * 1024
 // Node mode bits do not describe an NTFS DACL. Inspect it read-only with the
 // system utility. No user input is interpolated into the program.
 const windows = process.platform === "win32"
+// NTFS updates ChangeTime (ctimeNs) on ACL/owner edits and ino/dev on replacement.
+// Cache verified entries by canonical path + (dev, ino, ctimeNs) to avoid spawning
+// PowerShell repeatedly when nothing changed; any metadata change re-runs checkAcl.
+const verifiedAcls = new Map()
+const aclStamp = (s) => `${s.dev}:${s.ino}:${s.ctimeNs}`
+const rememberAcl = (path, s) => {
+  if (verifiedAcls.size >= 4096 && !verifiedAcls.has(path)) verifiedAcls.delete(verifiedAcls.keys().next().value)
+  verifiedAcls.set(path, aclStamp(s))
+}
+const needsAcl = (path, s) => windows && verifiedAcls.get(path) !== aclStamp(s)
 function checkAcl(paths) {
   const list = Array.isArray(paths) ? paths : [paths]
   if (!list.length || list.some((p) => /[\r\n]/.test(p))) throw new Error("Unsafe private storage")
@@ -37,13 +47,16 @@ function checkAcl(paths) {
   )
 }
 function check(path, directory, verifyAcl = true) {
-  const s = lstatSync(path)
-  if (windows && verifyAcl) checkAcl(path)
+  const s = lstatSync(path, { bigint: true })
   if (
-    (!windows && (s.uid !== process.getuid() || s.mode & (directory ? 0o022 : 0o077))) ||
-    (directory ? !s.isDirectory() : !s.isFile() || s.nlink !== 1 || s.size > limit)
+    (!windows && (s.uid !== BigInt(process.getuid()) || s.mode & BigInt(directory ? 0o022 : 0o077))) ||
+    (directory ? !s.isDirectory() : !s.isFile() || s.nlink !== 1n || s.size > BigInt(limit))
   )
     throw new Error("Unsafe private storage")
+  if (verifyAcl && needsAcl(path, s)) {
+    checkAcl(path)
+    rememberAcl(path, s)
+  }
   return s
 }
 
@@ -55,14 +68,18 @@ export function privateDir(home, kind, key) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   check(dir, true)
   dir = realpathSync.native(dir)
-  const created = []
+  const pending = []
   for (const name of [kind, key]) {
     dir = join(dir, name)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
-    if ((check(dir, true, false).mode & 0o077 && !windows) || realpathSync.native(dir) !== dir) throw new Error("Unsafe private directory")
-    created.push(dir)
+    const s = check(dir, true, false)
+    if ((s.mode & 0o077n && !windows) || realpathSync.native(dir) !== dir) throw new Error("Unsafe private directory")
+    if (needsAcl(dir, s)) pending.push([dir, s])
   }
-  if (windows) checkAcl(created)
+  if (pending.length) {
+    checkAcl(pending.map(([p]) => p))
+    for (const [p, s] of pending) rememberAcl(p, s)
+  }
   return dir
 }
 

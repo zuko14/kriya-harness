@@ -408,7 +408,7 @@ export async function startGatewayProxy({ replayContext = { cwd: process.cwd(), 
             try {
               response = await dispatch(`${route.url}/chat/completions`, {
                 method: "POST",
-                headers: { "content-type": "application/json", accept: headers.accept ?? "*/*", ...(route.key && { authorization: `Bearer ${route.key}` }) },
+                headers: { "content-type": "application/json", accept: headers.accept ?? "*/*", ...(chat && { connection: "close" }), ...(route.key && { authorization: `Bearer ${route.key}` }) },
                 body: payload,
                 signal: upstream.signal,
                 redirect: "error",
@@ -511,7 +511,7 @@ export async function startGatewayProxy({ replayContext = { cwd: process.cwd(), 
       const encodable = Boolean(plain) && /^application\/json\b/i.test(headers["content-type"] ?? "")
       if (encodable && !support.on && now() - support.checked >= RECHECK_MS) await recheck()
       const once = (encoded) => {
-        const h = { ...headers }
+        const h = { ...headers, ...(chat && { connection: "close" }) }
         let sent = plain
         if (encoded) {
           sent = encodeBody(plain)

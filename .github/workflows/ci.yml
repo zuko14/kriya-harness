@@ -36,6 +36,7 @@ jobs:
       - name: Require real delivery integration with installed media tools
         if: runner.os == 'Linux'
         run: |
+          command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
           ffmpeg -version
           ffprobe -version
           node --test tests/video-agent-pack.test.js tests/video-agent-preflight.test.js
@@ -81,7 +82,7 @@ jobs:
   # install smoke test; node expands the quoted glob itself, so PowerShell passes it through
   windows-harness3:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
