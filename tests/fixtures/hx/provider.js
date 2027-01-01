@@ -33,6 +33,8 @@ export async function paidProvider(home, script, { pace = 0, cost = 1234, port =
     res.writeHead(200, { "content-type": "text/event-stream" })
     res.end(`${chunk({ choices: [{ index: 0, delta: { role: "assistant", ...delta }, finish_reason: null }] })}${chunk({ choices: [{ index: 0, delta: {}, finish_reason: text ? "stop" : "tool_calls" }] })}${chunk({ usage: { prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050, cost: cost / 1e6 } })}data: [DONE]\n\n`)
   })
+  server.keepAliveTimeout = 120_000
+  server.headersTimeout = 125_000
   await new Promise((done) => server.listen(port, "127.0.0.1", done))
   // As a data: URL, not a file: a sandboxed check on Linux has a /tmp of its own and inherits NODE_OPTIONS
   const stand = `const real = globalThis.fetch

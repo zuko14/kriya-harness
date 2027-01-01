@@ -488,6 +488,8 @@ export async function startFakeKriya(script = {}) {
     return fail(404, "not_found", "Not found.")
   })
 
+  server.keepAliveTimeout = 120_000
+  server.headersTimeout = 125_000
   await new Promise((done) => server.listen(0, "127.0.0.1", done))
   const url = `http://127.0.0.1:${server.address().port}`
   return {
@@ -514,6 +516,6 @@ export async function startFakeKriya(script = {}) {
       state.tokens.add(token)
       return token
     },
-    close: () => new Promise((done) => server.close(done)),
+    close: () => new Promise((done) => (server.closeAllConnections?.(), server.close(done))),
   }
 }

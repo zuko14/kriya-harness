@@ -31,6 +31,8 @@ export async function scriptedModel(reply, contextLength = 1_000_000) {
     res.writeHead(200, { "content-type": "text/event-stream" })
     res.end(`${chunk({ delta: { role: "assistant", ...delta }, finish_reason: null })}${chunk({ delta: {}, finish_reason: typeof said === "string" ? "stop" : "tool_calls" })}data: [DONE]\n\n`)
   })
+  server.keepAliveTimeout = 120_000
+  server.headersTimeout = 125_000
   await new Promise((done) => server.listen(0, "127.0.0.1", done))
   return { requests, url: `http://127.0.0.1:${server.address().port}/v1`, close: () => new Promise((done) => (server.closeAllConnections(), server.close(done))) }
 }
