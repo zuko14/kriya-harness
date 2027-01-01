@@ -1,3 +1,4 @@
+import { worktreeHome } from "../../src/worktree-home.js"
 import { randomUUID } from "node:crypto"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
@@ -188,7 +189,7 @@ export function agentsEngine(ctx, { env = process.env, home = kriyaHome(), runPr
     } catch (error) {
       throw new AgentError(error instanceof SwarmError ? error.message : String(error))
     }
-    const dir = join(home, "agents-runs", projectKey(root), record_.id)
+    const dir = join(worktreeHome(home), "agents-runs", projectKey(root), record_.id)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     claimRunDir(dir)
     const tree = join(dir, "tree")

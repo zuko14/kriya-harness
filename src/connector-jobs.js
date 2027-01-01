@@ -125,7 +125,6 @@ export async function waitForJob({ job, look, first, call, signal, limits = LIMI
   const started = now()
   let result = first
   let looks = 0
-  let errors = 0
   let error
   let ms = limits.firstMs
   let asked = job.waitMs
@@ -133,18 +132,17 @@ export async function waitForJob({ job, look, first, call, signal, limits = LIMI
   while (looks < limits.looks && now() - started < limits.totalMs) {
     await pause(Math.min(asked ?? ms, Math.max(0, limits.totalMs - (now() - started))), signal)
     ms = Math.min(limits.maxMs, ms * 1.5)
+    signal?.throwIfAborted()
     looks++
     let next
     try {
       next = await call(look.check.tool.name, look.check.args, signal)
       if (next?.isError) throw new Error((next.content ?? []).map((b) => b?.text ?? "").join(" ").slice(0, 200) || "an error")
-      errors = 0
       error = undefined
     } catch (failure) {
       if (signal?.aborted) throw failure
       error = String(failure?.message ?? failure).slice(0, 200)
-      if (++errors >= limits.errors) break
-      continue
+      return over("waiting")
     }
     const said = readJob(next)
     asked = said?.waitMs
@@ -153,20 +151,17 @@ export async function waitForJob({ job, look, first, call, signal, limits = LIMI
     if (said?.status === "failed") return over("failed")
     // Done, or an answer without a status: what a look at a finished job gives
     if (look.result) {
-      // Three tries: the job is paid for, and its result is there
-      for (let tries = 1; ; tries++) {
-        try {
-          const final = await call(look.result.tool.name, look.result.args, signal)
-          if (final?.isError) throw new Error((final.content ?? []).map((b) => b?.text ?? "").join(" ").slice(0, 200) || "an error")
-          result = final
-          error = undefined
-          break
-        } catch (failure) {
-          if (signal?.aborted) throw failure
-          error = String(failure?.message ?? failure).slice(0, 200)
-          if (tries === limits.errors) break
-          await pause(ms, signal)
-        }
+      // A failed fetch may itself have incurred a charge.
+      signal?.throwIfAborted()
+      try {
+        const final = await call(look.result.tool.name, look.result.args, signal)
+        if (final?.isError) throw new Error((final.content ?? []).map((b) => b?.text ?? "").join(" ").slice(0, 200) || "an error")
+        result = final
+        error = undefined
+      } catch (failure) {
+        if (signal?.aborted) throw failure
+        error = String(failure?.message ?? failure).slice(0, 200)
+        return over("waiting")
       }
     }
     return over("done")

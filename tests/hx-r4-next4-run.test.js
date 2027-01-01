@@ -102,6 +102,7 @@ test("M4-06r: Migrate asks for every package that moved, on the real tool", { ti
   const dir = repo({ "package.json": manifest("^1.0.0") })
   const path = join(dir, "package.json")
   const local = await session(dir, "migrate", [read(path), write(path, manifest("^2.0.0")), "Upgraded both."], { check: "node -e 0" })
+  assert.ok(!local.tools.includes("api_changes"))
   assert.deepEqual([local.end.exits, local.end.problems], [["cited: not checked"], 0])
   assert.match(local.exits.results[0].why, /api_changes isn't offered here/)
 })

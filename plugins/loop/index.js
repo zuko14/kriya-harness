@@ -1,3 +1,7 @@
+import { activeBuilders, runningBuilders, runningTurns, tighten } from "../../src/budget-settings.js"
+import { digest } from "../../src/local-transaction.js"
+import { boundary } from "../../src/decision-replay.js"
+import { overlapFor } from "../../src/result-overlap.js"
 import { createUserMessage } from "@deepseek-ai/dsh-llm"
 import { defineTool } from "@deepseek-ai/dsh-tools"
 
@@ -14,7 +18,7 @@ import { checkpoint, restoreTree, snapshot, trackedRoot, treeChanges, treeFileDi
 import { dataGuard, pruneData } from "../../src/data-undo.js"
 import { autoEffort, noteRequest } from "../../src/effort.js"
 import { MAX_PARTS, MIN_PARTS, runSwarm, swarmReport, SwarmError, trackSwarm } from "../../src/swarm.js"
-import { ALL_MODE_TOOLS, chosenWork, leanKeepsForModes, leanModeDeny, modeNeeds, modeOf, modes3On, pickWork, requestOf, workAllows, workDeny, workForMessage, workGuidance, workModesOn, workOf, workPolicy } from "../../src/work.js"
+import { ALL_MODE_TOOLS, chosenWork, leanKeepsForModes, leanModeDeny, modeNeeds, modeOf, modes3On, pickWork, planningCapacity, requestOf, workAllows, workDeny, workForMessage, workGuidance, workModesOn, workOf, workPolicy } from "../../src/work.js"
 import { reportOnly } from "../../src/report-only.js"
 import { exitNotice, exitSession } from "../../src/exit-checks.js"
 import { flakyText, offerAlone, RERUN_ALONE, rerunAlone } from "../../src/flaky.js"
@@ -25,7 +29,7 @@ import { architectStep,
   cascadeTierFor,
   criticTier,
   DESIGN_ROLES,
-  escalateAfterFromEnv, headCantHelp, limitedModels, orchestraFromEnv, sessionOrchestrated, tierFor, workerRateLimit } from "../../src/orchestra.js"
+  escalateAfterFromEnv, limitedModels, orchestraFromEnv, sessionOrchestrated, tierFor, workerRateLimit } from "../../src/orchestra.js"
 import { linkChild, noteCall, noteInlined } from "../../src/usage.js"
 import { record, recordedPath, redact } from "../../src/runrecord.js"
 import { cacheTracker, collectSections } from "../../src/cache-tracker.js"
@@ -39,13 +43,14 @@ import { changeSizes } from "../../src/changes.js"
 import { diagnosticsHook } from "../../src/diagnostics.js"
 import { readDedup } from "../../src/read-cache.js"
 import { mapWanted, repoMaps } from "../../src/repo-map.js"
-import { builderSpend, markLedger, readLedger } from "../../src/activity-stats.js"
-import { chooseLevel, costLine, readStats, recordCost, recordOutcome as recordRouteOutcome, staticLevel, statsKey, writeStats } from "../../src/route-policy.js"
+import { builderLineage, builderSpend, markLedger, readLedger } from "../../src/activity-stats.js"
+import { cohort, chooseLevel, costLine, readStats, recordCost, recordOutcome as recordRouteOutcome, staticLevel, statsKey, writeStats } from "../../src/route-policy.js"
 import { shapeShell } from "../../src/shell-output.js"
 import { firstFailure, shapeTestOutput } from "../../src/test-shape.js"
 import { unrunCommand } from "../../src/commands.js"
 import { repairHook, visionHook } from "../../src/tool-repair.js"
-import { waiting } from "../../src/tool-search.js"
+import { catalogSnapshot, compactSkillCatalog } from "../../src/local-skills.js"
+import { hiddenByLead, searchTool, waiting } from "../../src/tool-search.js"
 import { bestOfNReport, candidateCount, HAND_OFF_AT, runBestOfN } from "../../src/best-of-n.js"
 import {
   CASCADE_GUIDANCE,
@@ -62,9 +67,9 @@ import { namedCheck, namedNotice, noteNamed, readNamed } from "../../src/named.j
 import { contractSlices, CONTRACT_NAMES } from "../../src/contracts.js"
 import { recordOutcome } from "../../src/outcomes.js"
 import { bindPlan, checkPlanAllowed, currentMilestone, MAX_MILESTONES, milestonesText, readMilestones, saveMilestones, syncMilestones } from "../../src/milestones.js"
-import { runGates } from "../../src/gates/index.js"
+import { REQUIRED, runGates } from "../../src/gates/index.js"
 import { scopedResources } from "../../src/gates/tenant.js"
-import { CRITIC_MS, critiquePrompt, DIFF_CHARS, diffExcerpt, readDefects, reviewEntry, takesInOrder } from "../../src/critic.js"
+import { boundedReview, incompleteDiff, critiquePrompt, DIFF_CHARS, diffExcerpt, readDefects, reviewEntry, takesInOrder } from "../../src/critic.js"
 import { rankSkills } from "../../src/intent.js"
 import {
   budgetStops,
@@ -75,6 +80,7 @@ import {
 import {
   cascadeLeadDeny,
   heavyFamilies,
+  toolIntent,
   isLocalModel,
   LEAN_GUIDANCE,
   LEAN_READ_LINES,
@@ -82,6 +88,7 @@ import {
   leadBelt,
   leanDeny,
   smartLean,
+  searchableBuiltins,
 } from "../../src/lean.js"
 import { dailyCap, spendGuard } from "../../src/spend.js"
 import { git } from "../../src/git.js"
@@ -231,6 +238,13 @@ export const GUIDANCE_V2 =
 
 const MUTANTS = "mutants"
 
+function testSummary(tests) {
+  if (!tests) return ""
+  const counts = ["passed", "failed", "skipped"].filter(k => tests[k] != null).map(k => tests[k] + " " + k)
+  if (tests.packages) counts.push(tests.packages + " packages ok")
+  return " " + tests.runner + ": " + (counts.join(", ") || "counts unavailable") + "." + (tests.warning ? " Warning: " + tests.warning + "." : "")
+}
+
 function present(value) {
   switch (value.status) {
     case "not configured":
@@ -250,7 +264,8 @@ function present(value) {
     case "blocked":
       return `Step "${value.step}" is blocked: \`${value.command}\` failed ${value.attempts === undefined ? "" : `on all ${value.attempts} runs `}and isn't run again. Stop and tell the person what failed.${value.output ? `\n\n${value.output}` : ""}`
     case "pass":
-      return `Step "${value.step}" passes: \`${value.command}\` exited 0. Session verdict: ${value.verdict}.${value.approved ? ` It holds only with the changes the person approved in ${value.approved.join(", ")}; say so.` : ""}${
+      if (value.red) return "Spec tests failed as expected. Run the whole check successfully before claiming verification."
+      return `Step "${value.step}" passes: \`${value.command}\` exited 0.${testSummary(value.tests)} Session verdict: ${value.verdict}.${value.approved ? ` It holds only with the changes the person approved in ${value.approved.join(", ")}; say so.` : ""}${
         value.touched?.length
           ? ` This work changes test or check files (${value.touched.join(", ")}): tell the person, since a changed test can pass for the wrong reason.`
           : ""
@@ -306,6 +321,7 @@ export function verifyTool(host) {
         const findings = host.findings ? await host.findings(cwd).catch(() => []) : []
         return { ...result, ...(kept && { starter: kept }), ...(findings.length && { findings }) }
       }
+      if (host.milestones) await syncMilestones(cwd, String(exec.agent.id))
       const rules = host.v2 && result.status === "fail" ? confirmedRules(cwd) : []
       // H4-34, under gates: the step label asks for it, so the tool's own words are as they were (HXT-REG-02)
       const asked = host.mutants && normalStep(args.step) === MUTANTS
@@ -705,7 +721,7 @@ function definePlanTool(host) {
 
 export function presentStep(value) {
   const head = `Step ${value.step} (${value.title}): ${value.status}${value.attempts ? ` after ${value.attempts} run${value.attempts === 1 ? "" : "s"}` : ""}.`
-  const lines = [head]
+  const lines = [head + testSummary(value.tests)]
   if (value.explore?.kept) lines.push(`Explore: kept take ${value.explore.kept} (${value.explore.direction}), chosen by ${{ person: "the person", critic: "the critic", order: "take order (no pick, no critic)", only: "being the only passing take" }[value.explore.by] ?? value.explore.by}. Takes: ${value.explore.takes.map((t) => `${t.take} ${t.direction} ${t.status}`).join("; ")}. The others are in kriya undo --list.`)
   else if (value.explore) lines.push(`Explore: no take passed (${value.explore.takes.map((t) => `${t.take} ${t.direction} ${t.status}`).join("; ")}).`)
   if (value.status === "not checked" && !value.explore)
@@ -796,15 +812,12 @@ export function stepTool(host) {
       const id = String(exec.agent.id)
       const n = Math.trunc(Number(args.step))
       writeSnapshot(cwd, id, { current: n })
-      // A worker whose provider keeps refusing it gets no new builder: the head takes the step (R4-01)
-      let rested = false
+      // An outage never grants permission to change endpoint.
       const awake = (o) =>
         !host.limited || !o || o.localLead ? o : { ...o, tier: (input) => {
               const tier = o.tier(input)
-              // Nor is the head spent on a failure it can't help with (HXD-39): the step waits instead
-              if (tier === o.head || !host.limited.has(tier) || headCantHelp(input.previous, input.step?.role)) return tier
-              rested = true
-              return o.head
+              if (host.limited.has(tier)) throw new VerifyError("Provider paused. Review interrupted effects and choose whether to retry.")
+              return tier
             } }
       const result = await runStep({
         cwd,
@@ -812,7 +825,11 @@ export function stepTool(host) {
         n,
         hasCheck: Boolean((host.checked ?? confirmedCheck)(cwd)),
         ...(host.limits && { limits: host.limits }),
-        spawn: (prompt, label, live) => host.spawn(exec, prompt, label, live),
+        spawn: async (prompt, label, live) => {
+          const built = await host.spawn(exec, prompt, label, live)
+          if (built?.stopReason === "error" && host.limited) throw new VerifyError("Provider paused. Review spend and reconcile interrupted actions before choosing retry.")
+          return built
+        },
         verify: (label) => host.verify(exec, cwd, label),
         ...(host.steps && { v2: host.steps(exec, cwd) }),
         ...(host.guardSteps && { guard: host.guardSteps(exec, cwd) }),
@@ -830,6 +847,7 @@ export function stepTool(host) {
       })
       writeSnapshot(cwd, id)
       if (host.milestones) await syncMilestones(cwd, id)
+      if (result.status === "blocked" && !nextStep(planStatus(cwd, id))) host.reportOnly?.(exec.agent)
       // Harness 2.0 W11: the step's outcome for the cartridge version that built it, only with `kriya share on`
       if (host.cartridge && result.note !== "This step already passed.") {
         const plan = readPlan(cwd, id)
@@ -839,7 +857,7 @@ export function stepTool(host) {
       }
       // A failure's output says so itself (src/verify.js); a pass has none (H4-32)
       const last = result.status === "pass" && result.note !== "This step already passed." ? readProgress(projectRoot(cwd), id).runs.at(-1) : undefined
-      return plain({ ...result, ...(rested && { rested }), ...(last?.flaky && last.status === "pass" && { flaky: flakyText(last) }) })
+      return plain({ ...result, ...(last?.tests && { tests: last.tests }), ...(last?.flaky && last.status === "pass" && { flaky: flakyText(last) }) })
     },
     presentCall: (args) => ({ card: "generic", title: "Build and check a step", kind: "execute", rawInput: `step ${args.step}` }),
   })
@@ -852,16 +870,24 @@ export const builderWarning = (left) =>
   `Kriya: about ${left} step${left === 1 ? "" : "s"} or a few minutes left for this step's builder. Finish the core change now, ` +
   "stop anything you started in the background, and end with what you changed. You are stopped at the limit and the check runs on what you left."
 
+// Node clamps overflowing timers to one millisecond. Very long finite
+// budgets still have the ordinary elapsed-time check at every step.
+export function builderTimeout(minutes) {
+  if (minutes === null) return null
+  const ms = (minutes + 1) * 60_000
+  return ms > 2147483647 ? null : ms
+}
+
 /**
  * Bounds each step's builder by code (src/loop.js builderLimits): counts its
  * steps and time, warns once near the limit, refuses its next step at the
  * limit, and keeps its live record (steps, last tool) for the Progress tab.
  * Only agents registered with `start` are bounded; the parent and every
  * other agent pass through. Free of DSH so it can be tested alone.
- * @param {{ maxSteps: number, maxMinutes: number }} limits
+ * @param {{ maxSteps: number | null, maxMinutes: number | null } | undefined} initial
  * @param {{ now?: () => number, message?: (text: string) => any }} [host]
  */
-export function builderGuard(limits, host = {}) {
+export function builderGuard(initial, host = {}) {
   const now = host.now ?? Date.now
   const message =
     host.message ??
@@ -869,28 +895,65 @@ export function builderGuard(limits, host = {}) {
   /** @type {Map<string, { live: any, started: number, steps: number, warned: boolean }>} */
   const bounded = new Map()
   return {
-    start: (id, live) => bounded.set(String(id), { live, started: now(), steps: 0, warned: false }),
-    end: (id) => bounded.delete(String(id)),
+    start(id, live, limits = initial, cwd, session, stop) {
+      const s = { live, cwd, limits: { ...limits }, started: now(), steps: 0, warned: false, session }
+      const lead = runningTurns.get(session)
+      if (lead) tighten(s.limits, {maxSteps:lead.builderSteps,maxMinutes:lead.builderMinutes})
+      bounded.set(String(id),s)
+      if (session) runningBuilders.set(String(id),s)
+      if (!stop) return
+      let scheduled
+      // A long tool may never yield a pre-step. Recheck the saved clock
+      // here too, retaining the original start and one-minute grace.
+      const refresh = () => {
+        if (cwd) tighten(s.limits,builderLimits(process.env,cwd))
+        const minutes = s.limits.maxMinutes
+        if (minutes === scheduled) return
+        scheduled = minutes
+        clearTimeout(s.hard)
+        const delay = builderTimeout(minutes)
+        if (delay === null) return
+        s.hard = setTimeout(() => {
+          clearInterval(s.poll)
+          live.stopped ??= minutes+" minutes"
+          stop()
+        }, Math.max(0, delay - (now() - s.started)))
+        s.hard.unref?.()
+      }
+      refresh()
+      s.poll = setInterval(refresh, 1000)
+      s.poll.unref?.()
+    },
+    end(id) {
+      const s = bounded.get(String(id))
+      clearInterval(s?.poll)
+      clearTimeout(s?.hard)
+      runningBuilders.delete(String(id))
+      bounded.delete(String(id))
+    },
     /** agent/pre-step (waterfall) */
     async preStep({ agent }, next) {
       const s = bounded.get(String(agent?.id))
       if (!s) return next()
+      const limits = s.cwd ? tighten(s.limits, builderLimits(process.env, s.cwd)) : s.limits
+      s.live.entered ??= 0
       s.steps += 1
       s.live.steps = s.steps
       const tokens = host.tokens?.(agent)
       if (tokens > (s.live.tokens ?? 0)) s.live.tokens = tokens
       const elapsed = now() - s.started
-      const reason = s.steps > limits.maxSteps ? `${limits.maxSteps} steps` : elapsed > limits.maxMinutes * 60_000 ? `${limits.maxMinutes} minutes` : null
+      const reason = limits.maxSteps !== null && s.steps > limits.maxSteps ? `${limits.maxSteps} steps` : limits.maxMinutes !== null && elapsed > limits.maxMinutes * 60_000 ? `${limits.maxMinutes} minutes` : null
       if (reason) {
         s.live.stopped ??= reason
         return { kind: "reject" }
       }
       const decision = await next()
-      const left = limits.maxSteps - s.steps + 1
-      const late = left <= BUILDER_WARN_STEPS || elapsed > limits.maxMinutes * 48_000
+      if (decision.kind === "enter") s.live.entered++
+      const left = limits.maxSteps === null ? null : limits.maxSteps - s.steps + 1
+      const late = left !== null && left <= BUILDER_WARN_STEPS || limits.maxMinutes !== null && elapsed > limits.maxMinutes * 48_000
       if (s.warned || !late || decision.kind !== "enter") return decision
       s.warned = true
-      return { ...decision, messages: [...decision.messages, message(builderWarning(Math.max(1, left)))] }
+      return { ...decision, messages: [...decision.messages, message(left === null ? "Builder time is nearly up. Finish the core change." : builderWarning(Math.max(1, left)))] }
     },
     /** tools/pre-execute (waterfall): the builder's latest tool, for the Progress tab; and whether it asked for the person's own command */
     async preExecute(exec, next) {
@@ -919,7 +982,27 @@ export async function unrunCommands(_args, next) {
 }
 
 export const CUT_OFF = "Your last message was cut off at its length limit, so nothing of it was used. Go on with the task where it stands, in a smaller step: one tool call, with only what it needs."
-const cutTold = new WeakSet()
+const cutTold = new WeakMap()
+// A recovery followup starts another engine turn. Only a new user message
+// grants another recovery, including when a session contains several turns.
+export function cutRecovery(agent) {
+  const session=agent.session
+  if (!session?.eventAt || !cutOff(session)) return
+  let user=-1, tools=0
+  for (let seq=session.seq-1;seq>=0;seq--) {
+    const event=session.eventAt(seq)
+    if (event?.type==="tool/result") tools++
+    if (event?.type==="user/message" && event.data?.source?.kind==="user") {
+      user=seq
+      break
+    }
+  }
+  const prior=cutTold.get(agent)
+  if (prior?.end===session.seq && prior.session===session) return
+  const again=prior?.session!==session || prior.user!==user
+  cutTold.set(agent,{session,user,end:session.seq})
+  return {again,tools}
+}
 /** Whether the session's last turn ended because the model's answer hit its length limit (LIVE-32) */
 export function cutOff(session) {
   for (let seq = session.seq - 1; seq >= 0; seq--) {
@@ -1362,7 +1445,7 @@ export function syntaxHook(host) {
 
 /** The tools a builder doesn't need for this step: heavy families (src/lean.js) its words don't call for */
 export function toolsToHide(names, step, env = process.env) {
-  const text = `${step.title} ${step.doneWhen} ${step.files.join(" ")}`
+  const text = toolIntent(`${step.title} ${step.doneWhen} ${step.files.join(" ")}`, env)
   return names.filter((name) => heavyFamilies(env).some(([tool, words]) => tool.test(name) && !words.test(text)))
 }
 
@@ -1686,9 +1769,9 @@ function journalNotes(ctx, { isLead, cwdOf, learn, kept, home }) {
           if (!entries.length) return ""
           const root = projectRoot(cwd)
           const planned = readProgress(root, String(scope.id)).plan?.steps?.flatMap((s) => s.files ?? []) ?? []
-          const ids = chosen(entries, shown.get(scope) ?? [], { paths: [...(worked.get(scope) ?? []), ...planned], said: (kept.get(scope) ?? []).join("\n") })
+          const ids = chosen(entries, shown.get(scope) ?? [], { root, paths: [...(worked.get(scope) ?? []), ...planned], said: (kept.get(scope) ?? []).join("\n") })
           shown.set(scope, ids)
-          return journalText(root, entries, ids)
+          return journalText(root, entries, ids, home)
         } catch {
           // A damaged journal never stops a request; `kriya journal` and the Progress tab say what is wrong
           return ""
@@ -1712,7 +1795,7 @@ function leftNotes(ctx, { isLead, cwdOf }) {
     if (!(agent.session.snapshotEvents?.() ?? []).some((e) => e?.type === "user/message" && fromPerson(e.data))) first.add(agent)
   })
   const name = "kriya:left"
-  lateText(ctx, { name, order: 10264, text: ({ scope }) => cards.get(scope) ?? "" }, { KRIYA_CONTEXT_ENGINE: "on" })
+  lateText(ctx, { name, order: 10267, text: ({ scope }) => cards.get(scope) ?? "" }, { KRIYA_CONTEXT_ENGINE: "on" })
   ctx.on("system-prompt/assemble", async (assembly, context, next) => {
     const agent = context?.scope
     if (agent && first.delete(agent)) {
@@ -1816,7 +1899,10 @@ function decisionNotes(ctx, { host, folders, builders, kept, startOnce, note, ho
         // Until something is condensed, the conversation has it all; then one text until the next compaction
         if (!condensed) return ""
         const cwd = cwdOf(scope)
-        if (shown.get(scope)?.key !== key) shown.set(scope, { key, text: cwd ? notesText(readNotes(notesFile(cwd, scope.session.id, home)), { since }) : "" })
+        const notes = cwd && readNotes(notesFile(cwd, scope.session.id, home))
+        if (shown.get(scope)?.key !== key || notes?.entries?.some(e => e.bound || e.withdrawn)) {
+          shown.set(scope, { key, text: notes ? notesText(notes, { since }) : "" })
+        }
         return shown.get(scope).text
       },
     },
@@ -1852,7 +1938,26 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, r
   if (contextOn) need("context-engine", "on", "systemPrompt")
   if (env.KRIYA_TOOL_REPAIR === "on") need("tool-repair", "on", "tools")
   if (env.KRIYA_DIAGNOSTICS === "on") need("diagnostics", "on", "shell", "shellEnv")
+  if (recordOn) ctx.on("tools/pre-execute", async (exec, next) => {
+    const step = boundary({ cwd: exec.agent?.session?.header?.cwd, session: exec.agent?.session?.id, env, home }, "tool")
+    const cancel = () => step("cancel", "stopped")
+    exec.signal?.addEventListener("abort", cancel, { once: true })
+    try {
+      const result = await next()
+      if (exec.signal?.aborted) cancel()
+      if (result?.kind === "reject" || result?.kind === "block") step("deny")
+      else if (step("grant") !== "dispatch") return { kind: "reject", reason: "Cancelled" }
+      return result
+    } catch (error) {
+      step("deny", "error")
+      throw error
+    } finally {
+      exec.signal?.removeEventListener("abort", cancel)
+    }
+  })
   if (contextOn) {
+    const projects = new Map()
+    const textOf = content => typeof content === "string" ? content : Array.isArray(content) ? content.filter(x => x?.type === "text").map(x => x.text).join("\n") : undefined
     const kept = new WeakMap()
     const compacted = new Map()
     const touched = new Map()
@@ -1902,6 +2007,17 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, r
       const id = options?.sessionId
       if (id && !options.purpose) {
         try {
+          const project = projects.get(String(id))
+          if (project) {
+            const callers = new Map()
+            const items = []
+            for (const message of options.messages ?? []) {
+              for (const block of Array.isArray(message?.content) ? message.content : [])
+                if (block?.type === "tool-call") callers.set(block.id, block.name)
+              if (message?.role === "tool") items.push({ id: message.toolCallId, tool: callers.get(message.toolCallId), text: textOf(message.content) })
+            }
+            overlapFor(project, String(id)).request(items, false)
+          }
           cache?.request(id, options)
         } catch {
           // Measuring never stops a request
@@ -1976,6 +2092,7 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, r
             text: output.text,
             max: leanAgent(exec.agent, env) ? LEAN_READ_LINES : undefined,
             seen: (read) => dedup.check({ session, ...read }),
+            repeat: (read) => dedup.check({ session, ...read }),
           })
         : shapeTestOutput({ command, output: output.text, exitCode: v.exitCode, session })
       if (shaped?.first) failing.set(session, { command, at: new Date().toISOString(), test: shaped.first })
@@ -1983,7 +2100,7 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, r
       // A filter says once why something is missing; that note goes with the text it is about
       return shaped ? [{ type: "text", text: shaped.text }, ...notes] : notes.length ? content : undefined
     }
-    ctx.on("tools/post-execute", async (exec, result, next) => {
+    const shapeResult = async (exec, result, next) => {
       const decision = await next()
       if (!exec.agent) return decision
       const session = sessionOf(exec.agent)
@@ -2011,6 +2128,28 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, r
         } catch (error) {
           // A full disk or a home that can't be written: the output goes as it was printed
           startOnce(exec.agent, "shell-output", { reason: String(error?.code ?? error?.message ?? error).slice(0, 120) }, "skip")
+        }
+      }
+      return decision
+    }
+    ctx.on("tools/post-execute", async (exec, result, next) => {
+      const decision = await shapeResult(exec, result, next)
+      const cwd = exec.agent?.session?.header?.cwd
+      if (cwd && decision.kind === "accept" && !result?.isError && ["read", "grep", "glob", "search", "list"].includes(exec.name)) {
+        try {
+          const session = sessionOf(exec.agent)
+          const project = projectRoot(cwd)
+          projects.set(session, project)
+          if (projects.size > 200) projects.delete(projects.keys().next().value)
+          const raw = textOf(result.content)
+          overlapFor(project, session).shape({
+            id: exec.toolCallId ?? exec.callId ?? exec.call?.id, tool: exec.name,
+            text: textOf(decision.content ?? result.content), originalBytes: Buffer.byteLength((raw ?? "").replaceAll("\r\n", "\n")),
+            version: result.value?.version ?? result.value?.mtime, source: result.value?.path ?? exec.arguments?.file_path,
+            offset: result.value?.offset ?? result.value?.lines?.[0]?.number
+          })
+        } catch {
+          // Measurement must never change the shaped answer.
         }
       }
       return decision
@@ -2162,6 +2301,7 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, r
         note(agent, "route", { cls, attempt, level: tier === original ? "default" : level, reason, ...(cost && { cost: costLine(cost) }) })
         return { tier, reason, cost, adapted: reason === "adapted" && tier !== original }
       }
+      const shadow = []
       const outcome = (c, pass) => {
         const cls = statsKey("build", c.attempt)
         const { stats, movedBack } = recordRouteOutcome(readStats(), { cls, level: c.level, pass, adapted: c.adapted })
@@ -2170,7 +2310,13 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, r
         // cost that can't be read is no cost, and the outcome above is kept either way
         const toMark = c.toMark ?? markLedger()
         const window = { session: c.session, from: c.at, to: c.over ?? Date.now(), fromMark: c.fromMark, toMark }
-        if (c.session && !c.shared && c.fromMark && toMark) out.costs = Promise.resolve(out.costs).then(() => readLedger()).then(({ asks }) => builderSpend(asks, window)).then((spent) => void writeStats(recordCost(readStats(), { cls, level: c.level, pass, spent }))).catch(() => {})
+        if (c.session && !c.shared && c.fromMark && toMark) out.costs = Promise.resolve(out.costs).then(() => readLedger()).then(({ asks }) => {
+          const context = { task:c.task, attempt:String(c.attempt), parent:c.attempt > 1 ? String(c.attempt-1) : null, verdictHash:pass ? digest([c.task,c.attempt,pass]) : null }
+          const rows = builderLineage(asks,window,context)
+          shadow.push(...(rows.length ? rows : [{ ...context, kind:"unknown" }]))
+          out.shadow = cohort(shadow)
+          return builderSpend(asks,window)
+        }).then((spent) => void writeStats(recordCost(readStats(), { cls, level: c.level, pass, spent }))).catch(() => {})
         return movedBack
       }
       // `scope`: the calling session, so two sessions' steps with the same title never share a decision
@@ -2188,7 +2334,7 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, r
           // Two steps of one session at once: whose requests are whose can't be told, so neither gets a cost
           const beside = [...chosen.values()].filter((c) => scope && c.session === scope && !c.over)
           for (const c of beside) c.shared = true
-          chosen.set(key, { level: tier === levels.head ? "head" : tier === levels.coder ? "coder" : "worker", adapted, reason, attempt, session: scope, at: Date.now(), fromMark: markLedger(), ...(cost && { cost }), ...(beside.length && { shared: true }) })
+          chosen.set(key, { task: digest(key), level: tier === levels.head ? "head" : tier === levels.coder ? "coder" : "worker", adapted, reason, attempt, session: scope, at: Date.now(), fromMark: markLedger(), ...(cost && { cost }), ...(beside.length && { shared: true }) })
           if (chosen.size > 500) chosen.delete(chosen.keys().next().value)
         }
         return tier
@@ -2329,6 +2475,7 @@ export function apply(ctx) {
       return mutantsText(await mutants({ cwd, signal: exec.signal, run: (command, { workdir, tree, env, timeoutMs }) => shell(command, { tree: workdir, writable: tree, env, timeoutMs, signal: exec.signal }) }))
     }
   }
+  host.milestones = process.env.KRIYA_MILESTONES === "on"
   ctx.tools.register(verifyTool(host))
   if (v2) {
     // What each lead's shell ran (a denied call isn't here): the only commands kriya_bisect starts, besides the check
@@ -2353,8 +2500,7 @@ export function apply(ctx) {
   const builders = new Set()
   // The critic's and advisor's children: read-only helpers, never given the lead's guidance
   const helpers = new Set()
-  const limits = builderLimits()
-  const guard = builderGuard(limits, { personsOnly: (exec) => ctx.get("kriyaPersonsOnly")?.is(exec), tokens: (agent) => { try { return ctx.get("tokenMeter")?.measure(agent.session).totalTokens } catch { return undefined } } })
+  const guard = builderGuard(undefined, { personsOnly: (exec) => ctx.get("kriyaPersonsOnly")?.is(exec), tokens: (agent) => { try { return ctx.get("tokenMeter")?.measure(agent.session).totalTokens } catch { return undefined } } })
   // A builder's mask, waiting for that builder (agent/created runs before its first step)
   const masks = maskQueue()
   const pushMask = masks.push
@@ -2392,7 +2538,9 @@ export function apply(ctx) {
     host.gates = (exec, cwd) => async (input) => {
       const step = stepOf(cwd, String(exec.agent.id), input.label)
       const chosen = cartridges && step ? selectCartridge(step, await cartridges.list(), lead(cwd)) : undefined
-      return runGates({ ...input, step, cartridge: chosen?.cartridge })
+      const roles = readPlan(cwd, String(exec.agent.id))?.steps ?? []
+      const required = step ? REQUIRED[step.role] ?? [] : roles.flatMap(s => REQUIRED[s.role] ?? [])
+      return runGates({ ...input, step, cartridge: chosen?.cartridge, required: [...input.required, ...required] })
     }
   // Without a check no gate runs; what the detectors see may still be told, as no pass and no fail
   if (gatesOn)
@@ -2462,12 +2610,14 @@ export function apply(ctx) {
     if (!root) return []
     const files = []
     let size = 0
-    for (const f of (await treeChanges(root, from, to).catch(() => [])).filter((x) => !x.binary).slice(0, 40)) {
+    const changed = (await treeChanges(root, from, to)).filter(x => !x.binary)
+    for (const f of changed.slice(0, 40)) {
       if (size > DIFF_CHARS * 2) break
       const diff = await treeFileDiff(root, from, to, f.path, f.from).catch(() => "")
       size += diff.length
-      files.push({ path: f.path, diff })
+      files.push({ path: f.path, diff: diff || "diff unavailable or truncated" })
     }
+    if (changed.length > files.length) files[0].diff = "diff unavailable or truncated\n" + files[0].diff
     return files
   }
   // The step's change from the tree it started from to the passing one, redacted and bounded (src/critic.js)
@@ -2477,34 +2627,26 @@ export function apply(ctx) {
     const subagents = ctx.get("subagents")
     if (!subagents) return undefined
     const mask = pushMask(exec.agent, ctx.tools.schemas().map((s) => s.name).filter((name) => !ADVISOR_TOOLS.has(name)))
-    let activation
     try {
-      activation = await subagents.startActivation({
-        provider: "spawn",
-        label,
-        request: { prompt: [{ type: "text", text: prompt }], parent: exec.agent, signal: exec.signal, maxDepth: 1, ...(agentOptions && { agentOptions }) },
-        signal: exec.signal,
-        delivery: "caller",
+      const result = await boundedReview(async () => {
+        const activation = await subagents.startActivation({
+          provider: "spawn",
+          label,
+          request: { prompt: [{ type: "text", text: prompt }], parent: exec.agent, signal: exec.signal, maxDepth: 1, ...(agentOptions && { agentOptions }) },
+          signal: exec.signal,
+          delivery: "caller",
+        })
+        helpers.add(String(activation.childId))
+        return activation
       })
-    } catch {
-      return undefined
+      if (!result || ["error", "limit", "length", "max-tokens", "aborted", "cancelled"].includes(result.stopReason?.kind ?? result.stopReason)) return undefined
+      return readDefects(blocksText(result.output))
     } finally {
       dropMask(exec.agent, mask)
-    }
-    helpers.add(String(activation.childId))
-    const timer = setTimeout(() => activation.dispose().catch(() => {}), CRITIC_MS)
-    timer.unref?.()
-    try {
-      return readDefects(blocksText((await activation.result)?.output))
-    } catch {
-      return undefined
-    } finally {
-      clearTimeout(timer)
     }
   }
   /** The step's defects; undefined when the reviewer gave no usable answer (kept as such, never as a clean review) */
   const critique = async (exec, cwd, step, n, { from, to, advisory = false } = {}) => {
-    if (!ctx.get("subagents")) return []
     const id = String(exec.agent.id)
     const plan = readPlan(cwd, id)
     const label = stepLabel(plan, n)
@@ -2522,7 +2664,7 @@ export function apply(ctx) {
       return []
     const keep = (defects) => {
       const progress = readProgress(projectRoot(cwd), id)
-      writeProgress(projectRoot(cwd), id, { ...progress, critiques: [...(progress.critiques ?? []), reviewEntry(label, defects, { ...(advisory && { advisory: true }), ...(diff && { diffChars: diff.length }) })] })
+      writeProgress(projectRoot(cwd), id, { ...progress, critiques: [...(progress.critiques ?? []), reviewEntry(label, defects, { ...(advisory && { advisory: true }), ...(diff && { diffChars: diff.length }), ...((!diff || incompleteDiff(diff)) && { incomplete: true }) })] })
       return defects
     }
     return keep(
@@ -2616,7 +2758,32 @@ export function apply(ctx) {
       warn,
     }
   }
+  // Let the lead report the terminal block, without starting a second,
+  // untracked implementation in the remainder of this turn.
+  const reporting = new WeakMap()
+  ctx.on("agent/status", ({ agent, status }) => {
+    if (status !== "idle" || !reporting.has(agent)) return
+    reporting.get(agent).dispose()
+    reporting.delete(agent)
+  })
+  ctx.on("tools/result", ({ agent, name }) => {
+    const report = reporting.get(agent)
+    if (name !== "read" || !report?.inspect) return
+    const dispose = agent.ctx.tools.restrict({ allow: [] })
+    report.dispose()
+    reporting.set(agent, { dispose })
+  })
   const loopHost = {
+    reportOnly(agent) {
+      hiddenByLead.delete(agent)
+      searches.get(agent)?.()
+      searches.delete(agent)
+      if (reporting.has(agent)) return
+      // Tool-less requests can be interpreted as title generation on the
+      // signed-in path. Permit one read-only inspection round for the handoff.
+      const inspect = process.env.KRIYA_STANDALONE !== "on" && ctx.tools.schemas(agent).some(t => t.name === "read")
+      reporting.set(agent, { inspect, dispose: agent.ctx.tools.restrict({ allow: inspect ? ["read"] : [] }) })
+    },
     ...(criticOn && {
       // Never in Read only: a polish changes files and a restore puts them back
       polish: (exec, cwd) =>
@@ -2717,6 +2884,7 @@ export function apply(ctx) {
       async cartridge(step, cwd) {
         const chosen = selectCartridge(step, await cartridges.list(), lead(cwd))
         const body = chosen && (await cartridges.body(chosen))
+        if (chosen && !body) ctx.logger("kriya-loop").warn("Role guidance unavailable for the selected cartridge version")
         return body ? { id: chosen.id, version: chosen.version, name: chosen.name, body, ...(Number.isInteger(chosen.cartridge?.escalateAfter) && { escalateAfter: chosen.cartridge.escalateAfter }) } : undefined
       },
     }),
@@ -2724,7 +2892,6 @@ export function apply(ctx) {
     v2,
     strict,
     defensive: defensiveOn,
-    limits,
     cwd: host.cwd,
     isBuilder: (exec) => builders.has(String(exec.agent?.id)),
     async advise(exec, question) {
@@ -2907,16 +3074,12 @@ export function apply(ctx) {
       waveD.builder?.(id, exec.agent, live)
       linkChild(id, exec.agent.id)
       if (levels && live?.tier) advising.set(id, { head: exec.agent, live, cwd: await host.cwd(exec), n: live.n })
-      if (live) guard.start(id, live)
+      const cwd = exec.agent.session?.header?.cwd ?? await host.cwd(exec)
+      const limits = builderLimits(process.env, cwd)
       const stop = () => activation.dispose().catch(() => {})
       exec.signal.addEventListener("abort", stop, { once: true })
-      // The step limit is checked between steps; a tool call that never
-      // returns is cut off a minute after the time limit
-      const hard = setTimeout(() => {
-        if (live) live.stopped ??= `${limits.maxMinutes} minutes`
-        stop()
-      }, (limits.maxMinutes + 1) * 60_000)
-      hard.unref?.()
+      if (live) activeBuilders.add(id)
+      guard.start(id, live ?? {}, limits, cwd, String(exec.agent.session?.id ?? exec.agent.id), stop)
       try {
         return await activation.result
       } catch (error) {
@@ -2924,7 +3087,7 @@ export function apply(ctx) {
         if (live?.stopped && !exec.signal.aborted) return { output: [], stopReason: "limit" }
         throw error
       } finally {
-        clearTimeout(hard)
+        activeBuilders.delete(id)
         guard.end(id)
         advising.delete(id)
         exec.signal.removeEventListener("abort", stop)
@@ -3036,7 +3199,9 @@ export function apply(ctx) {
     if (!leanAgent(agent)) return
     try {
       // With work modes, /swarm and /marathon keep their tool: the per-message mask hides it in other modes
-      const deny = leanKeepsForModes(leanDeny(ctx.tools.schemas(agent).map((s) => s.name)))
+      // restrict validates every name against the global registry. A session-only
+      // schema (e.g. subagent) would invalidate the entire restriction.
+      const deny = leanKeepsForModes(leanDeny(ctx.tools.schemas().map((s) => s.name)))
       if (deny.length) agent.ctx.tools.restrict({ deny })
     } catch {
       // Every tool stays: a full belt beats a broken one
@@ -3136,18 +3301,14 @@ export function apply(ctx) {
       dropMask(exec.agent, mask)
     }
     helpers.add(String(activation.childId))
-    const timer = setTimeout(() => activation.dispose().catch(() => {}), CRITIC_MS)
-    timer.unref?.()
     try {
-      const text = blocksText((await activation.result)?.output)
+      const text = blocksText((await boundedReview(() => activation))?.output)
       const m = /\{[^{}]*"winner"\s*:\s*(\d+)[^{}]*\}/.exec(text)
       if (!m) return { reason: "critic answer had no valid winner JSON" }
       const k = Number(m[1])
       return tied.some((c) => c.k === k) ? { winner: k } : { reason: `critic chose unknown candidate ${k}` }
     } catch {
       return { reason: "critic didn't answer in time" }
-    } finally {
-      clearTimeout(timer)
     }
   }
   ctx.tools.register(stepTool(process.env.KRIYA_BEST_OF_N === "on" && process.env.KRIYA_SWARM_CHILD !== "1" ? withBestOfN(loopHost, { cwd: host.cwd, readOnly, critic: tieBreak, words: wordsOf }) : loopHost))
@@ -3166,7 +3327,7 @@ export function apply(ctx) {
         const cwd = scope && (folders.get(scope) ?? scope.session?.header?.cwd)
         if (!cwd) return ""
         try {
-          return milestonesText(projectRoot(cwd))
+          return milestonesText(projectRoot(cwd), workOf(scope) === "marathon" ? latest.get(scope)?.text : undefined)
         } catch {
           return ""
         }
@@ -3380,6 +3541,31 @@ export function apply(ctx) {
   }
   // Cascade: the scout dossier for the lead's latest request, built by code once per request (src/scout.js)
   const latest = new WeakMap()
+  if (workModesOn() && process.env.KRIYA_CONTEXT_ENGINE === "on") {
+    ctx.on("agent/pre-step", async ({ agent }, next) => {
+      const result = await next()
+      const state = latest.get(agent)
+      if (result.kind === "enter" && state && workOf(agent) === "marathon") state.steps = (state.steps ?? 0) + 1
+      return result
+    })
+    lateText(ctx, {
+      name: "kriya:capacity",
+      order: 10254,
+      text: ({ scope }) => {
+        const state = latest.get(scope)
+        if (!state?.steps || workOf(scope) !== "marathon") return ""
+        const cwd = folders.get(scope) ?? scope.session?.header?.cwd
+        const maxSteps = runningTurns.get(String(scope.session?.id ?? scope.id))?.maxSteps
+        if (!cwd || !maxSteps) return ""
+        try {
+          const notice = planningCapacity({ mode: workOf(scope), request: state.text, steps: state.steps, maxSteps, planned: readPlan(cwd, String(scope.id)) })
+          return notice ? "Marathon planning capacity " + JSON.stringify(notice) + ". Plan the next bounded deliverable now and leave room to execute and verify it." : ""
+        } catch {
+          return ""
+        }
+      },
+    })
+  }
   const isLead = (agent) =>
     agent && !builders.has(String(agent.id)) && !helpers.has(String(agent.id))
   if (cascadePick)
@@ -3403,6 +3589,15 @@ export function apply(ctx) {
   // Smart lean (src/lean.js): a lead sees a heavy tool family once one of its messages calls for it, until a compaction
   // (H4-25); Cascade's lead sees only its planning tools. Recomputed per message, lifted before each recompute
   const leadMasks = new WeakMap()
+  const searches = new WeakMap()
+  if (process.env.KRIYA_CONTEXT_ENGINE === "on" && smartLean()) {
+    const snapshot = catalogSnapshot()
+    ctx.on("agent/pre-step", async ({ agent }, next) => {
+      const decision = await next()
+      if (decision.kind !== "enter" || !decision.messages?.some(m => m.source?.kind === "skill-catalog")) return decision
+      return { ...decision, messages: snapshot(agent.session, decision.messages).map(m => compactSkillCatalog(m, latest.get(agent)?.text)) }
+    })
+  }
   const belts = new WeakMap()
   const beltHad = new WeakMap()
   const beltLeads = new WeakMap()
@@ -3427,6 +3622,7 @@ export function apply(ctx) {
     return Boolean(ledger?.milestones?.length) && currentMilestone(ledger) !== -1
   }
   function maskLead(agent, text) {
+    if (reporting.has(agent)) return
     try {
       leadMasks.get(agent)?.dispose?.()
       leadMasks.get(agent)?.()
@@ -3435,7 +3631,11 @@ export function apply(ctx) {
     }
     leadMasks.delete(agent)
     try {
-      const names = ctx.tools.schemas(agent).map((t) => t.name)
+      hiddenByLead.delete(agent)
+      searches.get(agent)?.()
+      searches.delete(agent)
+      const schemas = ctx.tools.schemas(agent)
+      const names = schemas.map((t) => t.name)
       const key = agent.session ? stretches(agent.session).key : ""
       const heavy = smartLean() ? beltOf(agent).deny(names, text, { key }) : []
       const mode = workOf(agent) ?? pickWork(text)
@@ -3447,11 +3647,28 @@ export function apply(ctx) {
       const kept = engine && had?.key === key && mode === "quick" && !chosenWork(agent) ? had.shown : []
       // Swarm's lead splits first; once kriya_swarm has answered (or where no swarm can run) it may fix what's left
       const swarmable = !swarmed.has(agent) && inGitRepo(folders.get(agent) ?? agent.session?.header?.cwd)
-      const deny = [...new Set([...lean, ...workDeny(agent, names, process.env, { swarmable }).filter((n) => !kept.includes(n)), ...(workModesOn() && leanAgent(agent) ? leanModeDeny(agent, names) : [])])]
+      const policy = [...workDeny(agent, names, process.env, { swarmable }).filter((n) => !kept.includes(n)), ...(workModesOn() && leanAgent(agent) ? leanModeDeny(agent, names) : [])]
+      const deny = [...new Set([...lean, ...policy])]
       beltHad.set(agent, { key, shown: ALL_MODE_TOOLS.filter((n) => names.includes(n) && !deny.includes(n)) })
+      // Session tools such as workflow and schedule_create are visible here
+      // even when absent from the plugin's global schema snapshot.
       if (deny.length) leadMasks.set(agent, agent.ctx.tools.restrict({ deny }))
-    } catch {
-      // Every tool stays: a full belt beats a broken one
+      if (engine && process.env.KRIYA_TOOL_SEARCH === "on" && !cascaded(agent) && !deny.includes("tool_search")) {
+        const tools = searchableBuiltins(schemas, lean, policy)
+          .map(t => ({ name: t.name, description: t.description, inputSchema: t.parameters ?? t.inputSchema }))
+        if (!tools.length) return
+        hiddenByLead.set(agent, { tools, reveal(list) {
+          for (const name of list) beltOf(agent).reveal(name)
+          maskLead(agent, text)
+          return ctx.tools.schemas(agent).map(t => t.name)
+        } })
+        if (!names.includes("tool_search")) searches.set(agent, agent.ctx.tools.register(searchTool({
+          description: "Find hidden tools by name or purpose. Available next step under existing permissions: " + tools.map(t => t.name).join(", "),
+          catalog: () => [],
+        })))
+      }
+    } catch (error) {
+      ctx.logger("kriya-loop").warn("Could not update tool visibility (" + error.name + ")")
     }
   }
   ctx.on("agent/inbox/inserted", ({ agent, message }) => {
@@ -3478,20 +3695,19 @@ export function apply(ctx) {
     if (agent && smartLean()) maskLead(agent, latest.get(agent)?.text ?? "")
   })
   // The agent is asked to give its whole answer again after a note (WHOLE_ANSWER), and doesn't always: nothing of it is lost here
-  if (process.argv.includes("kriya-run"))
-    ctx.on("agent/status", ({ agent, status }) => {
-      if (status !== "idle" || !isLead(agent)) return
-      if (cutOff(agent.session)) {
-        const again = !cutTold.has(agent)
-        process.stderr.write(`kriya: the model's answer was cut off at its length limit${again ? ", so nothing of it was used. Asking it once to go on in smaller steps." : " again, so the work stopped here. Ask for less at a time, or use another model."}\n`)
-        if (again) {
-          cutTold.add(agent)
-          agent.followup(createUserMessage({ content: [{ type: "text", text: CUT_OFF }], source: { kind: "kriya-loop", form: "notice", summary: "go on after an answer that was cut off" } }))
-        }
-        return
-      }
-      for (const text of replacedAnswers(agent.session)) process.stderr.write(`kriya: before Kriya's own check, the agent had answered:\n${text}\n`)
-    })
+  const cli = process.argv.includes("kriya-run")
+  ctx.on("agent/status", ({ agent, status }) => {
+    if (status !== "idle" || !isLead(agent)) return
+    const recovery=cutRecovery(agent)
+    if (recovery) {
+      const {again,tools}=recovery
+      const detail=tools ? " Check partial changes from earlier tools before continuing." : ""
+      if (cli) process.stderr.write(`kriya: the model's answer was cut off at its length limit${again ? ", so nothing of it was used. Asking it once to go on in smaller steps." : " again, so the work stopped here. Ask for less at a time, or use another model."}${detail}\n`)
+      if (again) agent.followup(createUserMessage({content:[{type:"text",text:CUT_OFF+detail}],source:{kind:"kriya-loop",form:"notice",summary:"go on after an answer that was cut off"}}))
+      return
+    }
+    if (cli) for (const text of replacedAnswers(agent.session)) process.stderr.write(`kriya: before Kriya's own check, the agent had answered:\n${text}\n`)
+  })
   // Swarm: a lead that ends its turn without splitting is told once, by code, to split or say why it can't
   // (2026-12-16: a 9B lead, given no write tool, answered "I can't write" and stopped)
   const swarmNudged = new WeakSet()

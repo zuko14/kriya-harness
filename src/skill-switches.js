@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, unwatchFile, watchFile } from "node:fs"
+import { lstatSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, unwatchFile, watchFile } from "node:fs"
 import { dirname, extname, join, resolve, sep } from "node:path"
 
 import { kriyaHome, PACKAGE_ROOT, writeAtomic } from "./paths.js"
@@ -23,6 +23,25 @@ export function projectRoot(cwd) {
     if (existsSync(join(dir, ".git"))) return safeRealpath(dir)
     if (dirname(dir) === dir) return safeRealpath(start)
   }
+}
+
+// Budget identity follows the repository only for a reciprocal Git worktree
+// registration. A project-supplied gitdir string alone cannot select a budget.
+export function budgetRoot(cwd) {
+  const root = projectRoot(cwd)
+  const file = join(root, ".git")
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  if (!stat || stat.isDirectory()) return root
+  if (!stat.isFile() || stat.size > 16384) throw Error("Cannot establish budget ownership")
+  const line = /^gitdir: (.+)$/.exec(readFileSync(file, "utf8").trimEnd())
+  if (!line) throw Error("Invalid Git project identity")
+  const dir = realpathSync.native(resolve(root, line[1]))
+  const main = dirname(dirname(dirname(dir)))
+  if (dirname(dir) !== join(main, ".git", "worktrees")) return root
+  const back = readFileSync(join(dir, "gitdir"), "utf8").trimEnd()
+  if (realpathSync.native(resolve(dir, back)) !== realpathSync.native(file))
+    throw Error("Cannot establish worktree budget ownership")
+  return safeRealpath(main)
 }
 
 // Windows: one folder has several spellings (8.3 short names such as RUNNER~1,
@@ -59,24 +78,36 @@ const keyFor = (projects, root) => (process.platform === "win32" ? (Object.keys(
 
 const names = (value) => (Array.isArray(value) ? value.filter((n) => typeof n === "string" && SKILL_NAME.test(n)) : [])
 
-/** The saved switches; a missing or unreadable file means every skill is on. */
+const lastGood = new Map()
 export function readSwitches() {
+  const file = switchesFile()
   try {
     const raw = JSON.parse(readFileSync(switchesFile(), "utf8"))
     const projects = {}
     for (const [root, list] of Object.entries(raw?.projects ?? {})) if (names(list).length) projects[root] = names(list)
     const on = {}
     for (const [root, list] of Object.entries(raw?.on ?? {})) if (names(list).length) on[root] = names(list)
-    return { everywhere: names(raw?.everywhere), projects, ...(Object.keys(on).length && { on }) }
-  } catch {
-    return { everywhere: [], projects: {} }
+    const value = { everywhere: names(raw?.everywhere), projects, ...(Object.keys(on).length && { on }) }
+    const valid = list => Array.isArray(list) && names(list).length === list.length
+    const group = obj => obj && typeof obj === "object" && !Array.isArray(obj) && Object.values(obj).every(valid)
+    if (!valid(raw?.everywhere) || !group(raw.projects === undefined ? {} : raw.projects) || !group(raw.on === undefined ? {} : raw.on)) {
+      if (lastGood.has(file)) throw new Error("Invalid switches")
+      return value
+    }
+    lastGood.set(file, structuredClone(value))
+    return value
+  } catch (error) {
+    if (error.code === "ENOENT") lastGood.delete(file)
+    else process.emitWarning("Skill switches unreadable. Using last known settings where available.")
+    return structuredClone(lastGood.get(file) ?? { everywhere: [], projects: {} })
   }
 }
 
 function writeSwitches(switches) {
   const file = switchesFile()
   mkdirSync(dirname(file), { recursive: true })
-  writeAtomic(file, `${JSON.stringify({ version: 1, ...switches }, null, 2)}\n`)
+  writeAtomic(file, JSON.stringify({ version: 1, ...switches }, null, 2) + "\n")
+  lastGood.set(file, structuredClone(switches))
 }
 
 /* H4-25: Kriya's editing skills, about a third of its list, stay out of a project with nothing to edit */
@@ -164,7 +195,7 @@ export function offFor(cwd, env = process.env) {
   const switches = readSwitches()
   const root = projectRoot(cwd)
   const off = new Map()
-  if (env.KRIYA_CONTEXT_ENGINE === "on" && env.KRIYA_EDIT === "on" && !isEditing(root)) for (const name of autoOff(root, switches)) off.set(name, "auto")
+  if (env.KRIYA_CONTEXT_ENGINE === "on" && (env.KRIYA_EDIT === "on" || env.KRIYA_LEAN === "on") && !isEditing(root)) for (const name of autoOff(root, switches)) off.set(name, "auto")
   for (const name of switches.projects[keyFor(switches.projects, root)] ?? []) off.set(name, "here")
   for (const name of switches.everywhere) off.set(name, "everywhere")
   return off

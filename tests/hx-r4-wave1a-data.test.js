@@ -275,7 +275,7 @@ test("H4-06g: snapshots are deleted on a schedule, in every project, and never m
 
 /* ───────────── the guard in front of the shell ───────────── */
 
-test("H4-06f: no snapshot is said before the command runs; in Ask the person decides, elsewhere the agent hears it once", async () => {
+test("H4-06f: no snapshot is said before the command runs; in Ask the person decides, elsewhere every attempt is denied", async () => {
   const dir = project()
   rows(join(dir, "dev.db")).close()
   const session = {}
@@ -292,12 +292,12 @@ test("H4-06f: no snapshot is said before the command runs; in Ask the person dec
   const auto = guard("never")
   assert.equal(await auto.go(call("rm dev.db")), "ran")
   assert.equal(listData(dir).length, 1)
-  // Not saved, in Auto: refused once with the reason, then it may run
+  // Not saved, in Auto: every attempt is refused
   const first = await auto.go(call("supabase db reset"))
   assert.equal(first.kind, "deny")
   assert.match(first.reason, /^No snapshot.*Nothing ran/s)
   assert.deepEqual(ran, ["rm dev.db"])
-  assert.equal(await auto.go(call("supabase db reset")), "ran")
+  assert.equal((await auto.go(call("supabase db reset"))).kind, "deny")
   // Not saved, in Ask: the person's decision, every time
   const ask = guard("ask", "allowed-once")
   assert.equal(await ask.go(call("supabase db reset")), "ran")
@@ -309,10 +309,10 @@ test("H4-06f: no snapshot is said before the command runs; in Ask the person dec
   // Ordinary commands and other tools pass untouched
   assert.equal(await no.go(call("npm test")), "ran")
   assert.equal(await no.go({ name: "read", agent, arguments: { file_path: "dev.db" } }), "ran")
-  // A folder that can't be found is the command's own problem
+  // A folder that can't be found cannot be checked
   const notes = []
   const broken = dataGuard({ cwd: async () => { throw new Error("no folder") }, taken: () => undefined, approval: () => undefined, agents: () => undefined, warn: (t) => notes.push(t) })
-  assert.equal(await broken(call("supabase db reset"), async () => "ran"), "ran")
+  assert.equal((await broken(call("supabase db reset"), assert.fail)).kind, "deny")
   assert.match(notes[0], /no folder/)
   // Saving that fails for a reason nobody thought of is no snapshot, said before the command runs
   const failing = dataGuard({ cwd: async () => dir, taken: () => undefined, approval: () => undefined, agents: () => undefined, warn: assert.fail, save: async () => { throw new Error("disk full") } })

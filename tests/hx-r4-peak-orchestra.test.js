@@ -139,7 +139,7 @@ test("PEAK-16: a worker whose provider fails after a flaky failure isn't replace
   assert.deepEqual(real.tiers.slice(0, 3), ["worker", "worker", "head"])
 })
 
-test("PEAK-17: a rate-limited worker hands its steps to the head, but not a flaky or environment failure; one model's rest is its own, and a phase is a process of its own", async () => {
+test("PEAK-17: a rate-limited worker pauses before transfer, including a flaky or environment failure; one model's rest is its own, and a phase is a process of its own", async () => {
   const limited = limitedModels()
   limited.note("worker")
   /** The step's first run failed like this; then the tool is called again, with the worker's model at rest */
@@ -155,13 +155,13 @@ test("PEAK-17: a rate-limited worker hands its steps to the head, but not a flak
     const seen = []
     const orchestra = { ...TWO, tier: (input) => tierFor({ orchestra: TWO, ...input }) }
     const tool = stepTool({ isBuilder: () => false, cwd: async () => dir, limited, orchestra, guardSteps: () => ({ snapshot: async () => "t0" }), spawn: async (_e, _p, _l, live) => (seen.push(live.tier), { output: [] }), verify: (_e, _c, label) => verify(label, PASS) })
-    await tool.execute({ step: 1 }, { agent: { id: "s", session: { id: "s" } }, signal: new AbortController().signal })
+    await assert.rejects(tool.execute({ step: 1 }, { agent: { id: "s", session: { id: "s" } }, signal: new AbortController().signal }), /Provider paused/)
     return seen
   }
-  assert.deepEqual(await tiersAfter([]), ["head"])
-  assert.deepEqual(await tiersAfter([], FAIL), ["head"])
-  assert.deepEqual(await tiersAfter([PASS], FAIL), ["worker"], "flaky")
-  assert.deepEqual(await tiersAfter([], { exitCode: 127, timedOut: false, output: "sh: pytest: command not found" }), ["worker"], "the machine")
+  assert.deepEqual(await tiersAfter([]), [])
+  assert.deepEqual(await tiersAfter([], FAIL), [])
+  assert.deepEqual(await tiersAfter([PASS], FAIL), [], "flaky")
+  assert.deepEqual(await tiersAfter([], { exitCode: 127, timedOut: false, output: "sh: pytest: command not found" }), [], "the machine")
   assert.deepEqual([limited.has("coder"), limited.has("head")], [false, false], "other models go on")
   assert.equal(limitedModels().has("worker"), false, "another process, a campaign's phase among them, starts with none")
   // A session on one model the person chose, Video's among them, isn't split at all: no limit moves its steps to another

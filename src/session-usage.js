@@ -4,7 +4,7 @@ import { CATEGORIES, CHARS_PER_TOKEN } from "./context-meter.js"
 import { kriyaHome } from "./paths.js"
 import { projectRecords, readRecord } from "./runrecord.js"
 import { projectRoot } from "./skill-switches.js"
-import { readProgress } from "./verify.js"
+import { progressFiles, readProgress } from "./verify.js"
 
 // Where did my tokens go (H4-26, switch context-engine): one session's run record added up. The totals are the
 // provider's own. The split is by characters, so it says "about", and it always adds up to the reported total: what
@@ -189,9 +189,15 @@ export function readSession(cwd, session, { home = kriyaHome(), servers = [] } =
   if (!own) return null
   const family = [own]
   for (const one of family) family.push(...records.filter((r) => parentOf(r.file) === one.session && !family.includes(r)))
-  const key = JSON.stringify([servers, family.map((r) => [r.file, r.mtime, statSync(r.file, { throwIfNoEntry: false })?.size])])
+  let runs, revision
+  try {
+    const stat = statSync(progressFiles(projectRoot(cwd),session).json, {bigint:true,throwIfNoEntry:false})
+    if (stat) revision = [stat.ino,stat.mtimeNs,stat.ctimeNs].join("-")
+  } catch {
+    revision = "unavailable"
+  }
+  const key = JSON.stringify([servers, revision, family.map((r) => [r.file, r.mtime, statSync(r.file, { throwIfNoEntry: false })?.size])])
   if (last.key === key) return last.usage
-  let runs
   try {
     runs = readProgress(projectRoot(cwd), session).runs.map((r) => ({ t: Date.parse(r.at), step: r.step, status: r.status }))
   } catch {
@@ -203,7 +209,7 @@ export function readSession(cwd, session, { home = kriyaHome(), servers = [] } =
   return usage
 }
 
-const CAUSES = { model: "The model changed", compaction: "The conversation was condensed", tools: "The tools changed", history: "Earlier messages changed", pause: "A pause of over 5 minutes", unknown: "No cause found" }
+const CAUSES = { model: "The model changed", compaction: "The conversation was condensed", tools: "The tools changed", history: "Earlier messages changed", pause: "A pause of over 5 minutes", provider: "Observed prefix unchanged, provider cache miss (expiry or routing possible)", unknown: "No cause found" }
 /** A lost cache's cause, in words */
 export const causeText = (cause) => (cause.startsWith("section:") ? `The instructions changed (${cause.slice(8)})` : (CAUSES[cause] ?? cause))
 export const timesText = (times) => (times === 1 ? "once" : `${times} times`)
@@ -221,7 +227,7 @@ export function usageText(u) {
   }
   const tools = u.tools.filter((t) => t.schema + t.results)
   return [
-    `Session ${u.session}: ${n(u.prompt)} tokens sent in ${n(u.requests)} request${u.requests === 1 ? "" : "s"} (${n(u.cached)} from the cache), ${n(u.output)} written, as the provider counted them.`,
+    `Session ${u.session}: ${n(u.prompt)} tokens sent in ${n(u.requests)} request${u.requests === 1 ? "" : "s"} (${n(u.cached)} from the cache), ${n(u.output)} written, as the provider counted them for the lead.`,
     ...(u.uncounted ? [`${u.uncounted} request${u.uncounted === 1 ? " has" : "s have"} no count from the provider and ${u.uncounted === 1 ? "isn't" : "aren't"} in these numbers.`] : []),
     ...(rows.length ? ["", "About (split by characters):", ...table(rows.map(([a, b]) => [a, b, percent(b)]))] : []),
     ...(tools.length ? ["", "By tool, about: its description, and what it answered", ...table(tools.slice(0, MAX_TOOLS).map((t) => [t.name, t.schema + t.results, `${n(t.schema)} + ${n(t.results)}${t.name === "other" ? "" : `, called ${timesText(t.calls)}`}`])), ...(tools.length > MAX_TOOLS ? [`  … ${tools.length - MAX_TOOLS} more with --json`] : [])] : []),
@@ -230,7 +236,7 @@ export function usageText(u) {
     ...(u.repeated.steps ? [`Repeated attempts: ${n(u.repeated.tokens)} tokens in ${u.repeated.requests} requests after ${u.repeated.steps} step${u.repeated.steps === 1 ? "" : "s"} failed its check.`] : []),
     ...(u.helpers.sessions ? [`Helpers and builders: ${n(u.helpers.tokens)} more tokens in ${u.helpers.requests} requests (${u.helpers.sessions} session${u.helpers.sessions === 1 ? "" : "s"}), not in the numbers above.`] : []),
     ...u.aside.map((a) => `Beside the work, ${a.purpose}: ${n(a.tokens)} more tokens, ${timesText(a.times)}.`),
-    u.costMicroUsd === null ? "Money: no cost reported with these answers, so none is shown." : `Money: $${(u.costMicroUsd / 1e6).toFixed(4)}, as the provider reported it.`,
+    u.costMicroUsd === null ? "Money: unpriced, no cost reported with these answers, so none is shown." : `Money: $${(u.costMicroUsd / 1e6).toFixed(4)}, as the provider reported it.`,
     ...(u.tips.length ? ["", "Worth a try:", ...u.tips.map((t) => `- ${t}`)] : []),
   ].join("\n")
 }

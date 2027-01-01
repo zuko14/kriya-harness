@@ -167,7 +167,7 @@ test("LIVE-27: a protected file with uncommitted changes must stay as it was whe
 test("ST-CK-03: a changed expectation keeps its assertion count, but fails on the committed test", async () => {
   const dir = repo({ "a.test.js": "assert.equal(f(), 1)\n", "src.md": "x\n" })
   writeFileSync(join(dir, "a.test.js"), "assert.equal(f(), 2)\n")
-  const onTheOriginal = async (c) => (c === "npm test" && execFileSync("cat", ["a.test.js"], { cwd: dir, encoding: "utf8" }).includes("1)") ? { exitCode: 1, timedOut: false, output: "AssertionError: no" } : PASS)
+  const onTheOriginal = async (c, { workdir = dir } = {}) => (c === "npm test" && execFileSync("cat", ["a.test.js"], { cwd: workdir, encoding: "utf8" }).includes("1)") ? { exitCode: 1, timedOut: false, output: "AssertionError: no" } : PASS)
   const result = await verifyStep({ cwd: dir, sessionId: "s", step: "all", run: onTheOriginal, guard: true, strict: {} })
   assert.equal(result.status, "fail")
   assert.equal(result.failure, "tests changed")
@@ -219,7 +219,7 @@ test("LIVE-18: where the plan has a test role repair a committed test, a pass th
   // "split": the code is one step and the test role's repair the next, as a live lead planned it
   for (const [role, spent] of [["sdet", 1], ["split", 1], ["backend", 4]]) {
     const dir = repo({ "a.test.js": "assert.equal(f(), 1)\n" })
-    const onTheOriginal = async () => (readFileSync(join(dir, "a.test.js"), "utf8").includes("1)") ? { exitCode: 1, timedOut: false, output: "AssertionError: flaky" } : PASS)
+    const onTheOriginal = async (_, { workdir = dir } = {}) => (readFileSync(join(workdir, "a.test.js"), "utf8").includes("1)") ? { exitCode: 1, timedOut: false, output: "AssertionError: flaky" } : PASS)
     const repair = { title: "one", role: role === "backend" ? role : "sdet", done_when: "x", files: ["a.test.js"] }
     savePlan(dir, "s", { ...ONE, steps: role === "split" ? [{ title: "code", role: "backend", done_when: "y", files: ["a.js"] }, { ...repair, title: "test" }] : [repair] }, undefined, { strict: true, roles: ["sdet", "backend"] })
     let built = 0

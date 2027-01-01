@@ -1,3 +1,4 @@
+import { exclusive } from "./local-transaction.js"
 import { mkdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
@@ -40,7 +41,7 @@ function readAll(home) {
   } catch (error) {
     // None yet. A file that can't be read must not read as "nothing spent"
     if (error.code === "ENOENT") return {}
-    throw new Error("Kriya can't read its count of paid calls (~/.kriya/connectors/spend.json), so none is made. Move the file away to start again at zero.", { cause: error })
+    throw new Error("Kriya can't read its count of paid calls (~/.kriya/connectors/spend.json), so none is made. Reconcile the original records before continuing.", { cause: error })
   }
 }
 function writeAll(all, home) {
@@ -55,11 +56,14 @@ export const spentOn = (session, server, home = kriyaHome()) => ({ calls: 0, mic
 export const spentPer = (server, home = kriyaHome()) => Object.entries(readAll(home)).filter(([, by]) => by?.[server]).map(([session, by]) => ({ session, calls: 0, micros: 0, ...by[server] }))
 
 function change(session, server, home, by) {
-  if (!ID.test(String(session))) return
+  if (!ID.test(String(session))) throw new SpendError("Invalid session")
   const { [session]: mine = {}, ...rest } = readAll(home)
   const was = { calls: 0, micros: 0, ...mine[server] }
   // The session used last stays longest
-  writeAll({ ...rest, [session]: { ...mine, [server]: { calls: was.calls + (by.calls ?? 0), micros: was.micros + (by.micros ?? 0) } } }, home)
+  const calls = was.calls + (by.calls ?? 0)
+  const micros = was.micros + (by.micros ?? 0)
+  if (![calls,micros].every(n => Number.isSafeInteger(n) && n >= 0)) throw new SpendError("Invalid connector total")
+  writeAll({ ...rest, [session]: { ...mine, [server]: { calls, micros } } }, home)
 }
 
 export const amountText = (micros) => String(micros / MICRO)
@@ -83,9 +87,11 @@ export function overLimit(server, { calls, micros }) {
 
 /** Counts one call as made, or says why it may not be */
 export function takeCall(session, server, home = kriyaHome()) {
-  const why = overLimit(server, spentOn(session, server.id, home))
-  if (!why) change(session, server.id, home, { calls: 1 })
-  return why
+  return exclusive(fileOf(home) + ".lock", () => {
+    const why = overLimit(server, spentOn(session, server.id, home))
+    if (!why) change(session, server.id, home, { calls: 1 })
+    return why
+  })
 }
 
 /** What the person reads in the question: "paid call 3 of at most 5 this session" */
@@ -95,24 +101,29 @@ export function spendNote(server, { calls, micros }) {
 }
 
 const COST = /^(?:cost|total_?cost|cost_?usd|credit_?cost|credits?_?(?:used|spent|charged|consumed)|amount_?charged)$/i
-/** What an answer says the call cost, in millionths; 0 when it says nothing. The largest one: a total beside its parts is one cost */
+/** What an answer says the call cost, in millionths; undefined when it says nothing. The largest one: a total beside its parts is one cost */
 export function reportedMicros(objects) {
-  let most = 0
+  let most
   const walk = (value, depth) => {
     if (!value || typeof value !== "object" || depth > 5) return
     for (const [key, v] of Object.entries(value).slice(0, 100)) {
-      const n = COST.test(key) && (typeof v === "number" || (typeof v === "string" && /^\d{1,9}(?:\.\d{1,9})?$/.test(v))) ? Number(v) : 0
-      if (n > most && n < 1e9) most = n
+      if (COST.test(key) && ["number","string"].includes(typeof v) && /^(?:\d{1,9})(?:\.\d{1,6})?$/.test(String(v))) {
+        const { micros } = parseLimit(null,String(v))
+        if (most === undefined || micros > most) most = micros
+      }
       walk(v, depth + 1)
     }
   }
   for (const o of objects) walk(o, 0)
-  return Math.round(most * MICRO)
+  return most
 }
-export const addSpent = (session, server, micros, home = kriyaHome()) => void (micros > 0 && change(session, server.id, home, { micros }))
+export const addSpent = (session, server, micros, home = kriyaHome()) => void (micros > 0 && exclusive(fileOf(home) + ".lock", () => change(session, server.id, home, { micros })))
 
 /** A deleted session leaves no count behind */
 export function dropSpend(session, home = kriyaHome()) {
+  return exclusive(fileOf(home) + ".lock", () => drop(session, home))
+}
+function drop(session, home) {
   let all
   try {
     all = readAll(home)
@@ -124,21 +135,9 @@ export function dropSpend(session, home = kriyaHome()) {
   writeAll(all, home)
 }
 
-const PRICE_MS = 5000
-/**
- * The service's own price for a call, asked with a read-only pricing tool of the same server; undefined when there is
- * none. It gets only the short names it requires (a model's id), never a prompt. Its words are shown as its words.
- */
-export async function priceOf({ tools, tool, args, call, signal }) {
-  const pricing = tools.find((t) => t.name !== tool.name && t.annotations?.readOnlyHint === true && /pric|cost|estimate|quote/i.test(t.name))
-  const required = pricing?.inputSchema?.required ?? []
-  if (!pricing || !required.length || !required.every((k) => typeof args?.[k] === "string" && /^[\w./:@-]{1,120}$/.test(args[k]))) return undefined
-  try {
-    const limit = AbortSignal.timeout(PRICE_MS)
-    const result = await call(pricing.name, Object.fromEntries(required.map((k) => [k, args[k]])), signal ? AbortSignal.any([signal, limit]) : limit)
-    const text = (result?.content ?? []).map((b) => (typeof b?.text === "string" ? b.text : "")).join(" ").replace(/\s+/g, " ").trim()
-    return text && !result.isError ? visible(text).slice(0, 160) : undefined
-  } catch {
-    return undefined
-  }
+// Advisory prose from an already authorized response. Never fetch a quote
+// to learn whether fetching quotes is billable.
+export function priceOf({ result }) {
+  const text = (result?.content ?? []).map(b => typeof b?.text === "string" ? b.text : "").join(" ").replace(/\s+/g, " ").trim()
+  return text && !result.isError ? visible(text).slice(0, 160) : undefined
 }

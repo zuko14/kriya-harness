@@ -89,7 +89,7 @@ test("HXC-03: a server that can spend money always asks: by preset or by its pas
   const why = await mayRun({ server: { ...server, trust: "allow" }, tool: { name: "generate" }, readOnlyMode: false, fullAccess: true, ask })
   assert.match(why, /spend Higgsfield credits/)
   assert.equal(asked, 1)
-  assert.equal(await mayRun({ server, tool: { name: "balance", annotations: { readOnlyHint: true } }, readOnlyMode: true, ask }), true)
+  assert.match(await mayRun({ server, tool: { name: "balance", annotations: { readOnlyHint: true } }, readOnlyMode: true, ask }), /can spend/)
   assert.equal(spends({ transport: "http", url: "https://mcp.linear.app/mcp" }), undefined)
 })
 

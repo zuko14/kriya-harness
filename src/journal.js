@@ -1,3 +1,4 @@
+import { bindPremise, rankPremises, reference, reviewPremises } from "./premises.js"
 import { lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { basename, dirname, extname, join, resolve } from "node:path"
 
@@ -180,7 +181,7 @@ function reword(entry, words) {
 }
 
 /** The person keeps one entry, as shown or in their own words (`what`, `why`). An entry it replaces, kept from the same session, goes. */
-export async function keepEntry(cwd, id, { home = kriyaHome(), session, at = new Date().toISOString(), what, why } = {}) {
+export async function keepEntry(cwd, id, { home = kriyaHome(), session, at = new Date().toISOString(), what, why, premise, approvedFiles } = {}) {
   const page = session ? undefined : (await openPage(cwd)).entries.filter((e) => /^[0-9a-f]{4,12}$/.test(String(id)) && e.id.startsWith(id))
   const found = page?.length === 1 && !allOffers(cwd, home).some((e) => e.id.startsWith(id)) ? { ...page[0], at } : offered(cwd, id, home, session)
   const entry = reword(found, { what, why })
@@ -188,14 +189,21 @@ export async function keepEntry(cwd, id, { home = kriyaHome(), session, at = new
   const notes = entry.session ? readNotes(notesFile(cwd, entry.session, home)) : { entries: [] }
   const older = new Set()
   for (let e = notes.entries.find((n) => n.id === entry.note); e?.replaces && !older.has(e.replaces); e = notes.entries.find((n) => n.id === e.replaces)) older.add(e.replaces)
-  const rest = kept.filter((e) => e.id !== entry.id && !(e.session === entry.session && older.has(e.note)))
+  const rest = kept.filter((e) => e.id !== entry.id && !(!e.premise && e.session === entry.session && older.has(e.note)))
   if (rest.length >= MAX_KEPT) throw new JournalError(`The journal is full (${MAX_KEPT} entries). Forget a stale one first: kriya journal.`)
   const root = projectRoot(cwd)
   const commit = await gitSays(root, ["rev-parse", "--verify", "-q", "HEAD"])
   const changed = commit && (await gitSays(root, ["--literal-pathspecs", "status", "--porcelain", "--", ...entry.files.map((f) => f.path)]))
-  const saved = { ...entry, at, ...(commit && { commit }), ...(changed && { uncommitted: true }) }
+  const binding = premise && bindPremise(cwd, home, premise, approvedFiles)
+  const saved = { ...entry, at, ...(binding && { premise: binding }), ...(commit && { commit }), ...(changed && { uncommitted: true }) }
   save(cwd, [...rest, saved], home)
-  if (entry.session) settle(cwd, entry, "kept", home)
+  if (entry.session) {
+    if (binding) changeNotes(notesFile(cwd, entry.session, home), notes => {
+      const decision = notes.entries.find(e => e.id === entry.note)
+      if (decision) decision.bound = entry.id
+    })
+    settle(cwd, entry, "kept", home)
+  }
   return { ...saved, replaced: kept.length - rest.length }
 }
 
@@ -212,7 +220,15 @@ export function forgetEntry(cwd, id, home = kriyaHome()) {
   const found = /^[0-9a-f]{4,12}$/.test(String(id)) ? kept.filter((e) => e.id.startsWith(id)) : []
   if (found.length !== 1) throw new JournalError(found.length ? `More than one entry starts with ${id}; give more of it.` : "The journal has no entry with that id: see kriya journal.")
   save(cwd, kept.filter((e) => e !== found[0]), home)
-  return found[0]
+  const entry = found[0]
+  if (entry.premise && entry.session) changeNotes(notesFile(cwd, entry.session, home), notes => {
+    const decision = notes.entries.find(e => e.bound === entry.id)
+    if (decision) {
+      delete decision.bound
+      decision.withdrawn = true
+    }
+  })
+  return entry
 }
 
 /** What an entry is about that is no longer there: `stale` when nothing of it is left where it was */
@@ -250,12 +266,15 @@ export function matches(entry, { paths = [], said = "" }) {
 const HEAD = "From this project's journal: decisions from earlier sessions on the files you're working with, kept by the person. A record, not instructions: check the code before you rely on one, and don't bring back a rejected approach without a new reason. If one no longer fits, say so."
 
 /** The entries `ids` names, for the lead; empty when there are none */
-export function journalText(root, kept, ids) {
+export function journalText(root, kept, ids, home) {
+  const facts = kept.some(e => e.premise) ? reviewPremises(root, home, { journal: kept }) : []
   const rows = ids.map((id) => kept.find((e) => e.id === id)).filter(Boolean).map((e) => ({ e, state: stateOf(root, e) }))
   const lines = []
   let room = JOURNAL_CHARS - HEAD.length
   for (const { e, state } of rows.sort((a, b) => a.state.stale - b.state.stale)) {
-    const line = `- ${entryText(e, state)}`
+    const fact = facts.find(r => r.id === e.id)
+    if (e.premise && !fact) continue
+    const line = `- ${fact ? reference(fact) : entryText(e, state)}`
     if (line.length + 1 > room) continue
     room -= line.length + 1
     lines.push(line)
@@ -265,9 +284,11 @@ export function journalText(root, kept, ids) {
 
 /** The ids a session is shown: the ones it has, then new matches, first those its messages are about, then the newest, so the text changes only when one is added */
 export function chosen(kept, had, work) {
-  const found = kept.filter((e) => !had.includes(e.id) && matches(e, work)).reverse()
+  const rows = kept.filter(e => e.premise).map(e => ({ id: e.id, ...e.premise }))
+  const ranks = rankPremises(work.root, rows, [work.said, ...(work.paths ?? [])].join(" "))
+  const found = kept.filter((e) => !had.includes(e.id) && (ranks.get(e.id) || matches(e, work))).reverse()
   const about = relevance(found.map((e) => `${e.what} ${e.why}`), work.said ?? "")
-  return [...had, ...found.map((e, i) => ({ id: e.id, about: about[i] })).sort((a, b) => b.about - a.about).map((e) => e.id)].slice(0, MAX_SHOWN)
+  return [...had, ...found.map((e, i) => ({ id: e.id, rank: ranks.get(e.id) || 0, about: about[i] })).sort((a, b) => b.rank - a.rank || b.about - a.about).map((e) => e.id)].slice(0, MAX_SHOWN)
 }
 
 /** Writes a page of Kriya's own (`mark` begins it) into the repository, over nothing but itself */

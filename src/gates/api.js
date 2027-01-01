@@ -22,6 +22,11 @@ export const MAX_OPERATIONS = 10
 const METHODS = ["get", "post", "put", "patch", "delete"]
 const esc = (s) => String(s).replace(/~/g, "~0").replace(/\//g, "~1")
 
+const WRONG = { string: 12345, integer: "not a number", number: "not a number", boolean: "not a boolean", array: { not: "an array" }, object: "not an object" }
+const lengthCase = p => p?.type === "string" && Number.isSafeInteger(p.maxLength) && p.maxLength >= 0
+const typeCase = p => Object.hasOwn(WRONG, p?.type)
+const MAX_EXAMPLE_CHARS = 64 * 1024
+
 /** Bad request bodies made from the request schema, deterministic: [why, body] */
 export function badBodies(schema, example) {
   const out = []
@@ -32,10 +37,9 @@ export function badBodies(schema, example) {
     void _gone
     out.push([`without required "${field}"`, rest])
   }
-  const WRONG = { string: 12345, integer: "not a number", number: "not a number", boolean: "not a boolean", array: { not: "an array" }, object: "not an object" }
-  for (const [field, p] of Object.entries(props).slice(0, 3)) if (WRONG[p?.type] !== undefined) out.push([`"${field}" of the wrong type`, { ...base, [field]: WRONG[p.type] }])
+  for (const [field, p] of Object.entries(props).filter(([, p]) => typeCase(p)).slice(0, 3)) out.push([`"${field}" of the wrong type`, { ...base, [field]: WRONG[p.type] }])
   for (const [field, p] of Object.entries(props)) {
-    if (p?.type === "string" && Number.isInteger(p.maxLength)) {
+    if (lengthCase(p) && p.maxLength < MAX_EXAMPLE_CHARS) {
       out.push([`"${field}" longer than its maxLength ${p.maxLength}`, { ...base, [field]: "x".repeat(p.maxLength + 1) }])
       break
     }
@@ -62,15 +66,19 @@ export async function apiGate({ root, request }) {
   } catch {
     return { id, status: "not_checked", reason: "api.openapi.json isn't valid JSON (G-CONTRACT reports it)" }
   }
-  const ops = Object.entries(doc.paths ?? {})
+  const eligible = Object.entries(doc.paths ?? {})
     .flatMap(([path, item]) => METHODS.filter((m) => item?.[m]?.["x-kriya-example"]).map((method) => ({ path, method, op: item[method] })))
-    .slice(0, MAX_OPERATIONS)
+  const ops = eligible.slice(0, MAX_OPERATIONS)
   if (!ops.length) return { id, status: "not_checked", reason: 'no operation in api.openapi.json has an "x-kriya-example" to call' }
   const ajv = new Ajv2020({ strict: false, allErrors: true, validateFormats: false })
   ajv.addSchema(doc, "kriya-api")
   const budget = new Budget()
   const problems = []
   const times = []
+  let tested = 0
+  let cases = 0
+  const coverage = () => "Tested / eligible: " + times.length + " / " + eligible.length + " operations, " +
+    tested + " / " + cases + " bad inputs for sampled schemas"
   const tenants = tenantConfig(root)
   const auth = {}
   const headersFor = async (who) => {
@@ -101,11 +109,17 @@ export async function apiGate({ root, request }) {
       const reqPointer = `/paths/${esc(path)}/${method}/requestBody/content/application~1json/schema`
       let schema = resolvePointer(doc, reqPointer)
       if (schema?.$ref?.startsWith("#/")) schema = resolvePointer(doc, schema.$ref.slice(1))
-      if (schema && ["post", "put", "patch"].includes(method))
+      if (schema && ["post", "put", "patch"].includes(method)) {
+        const fields = Object.values(schema.properties ?? {})
+        cases += 1 + (schema.required?.length ?? 0) +
+          fields.filter(typeCase).length +
+          fields.filter(lengthCase).length
         for (const [why, body] of badBodies(schema, ex.body)) {
           const bad = await local(app, url, { method: method.toUpperCase(), body, headers, budget, request })
+          tested++
           if (bad.status < 400 || bad.status >= 500) problems.push(`${label} ${why}: answered ${bad.status || bad.error}, expected a 4xx`)
         }
+      }
       const idem = op["x-kriya-idempotent"]
       if (idem?.count) {
         const before = countOf(await local(app, idem.count, { headers, budget, request }))
@@ -119,9 +133,9 @@ export async function apiGate({ root, request }) {
       }
     }
   } catch (error) {
-    return { id, status: "fail", kind: "gate", excerpt: `G-API: ${String(error?.message ?? error).slice(0, 300)}` }
+    return { id, status: "fail", kind: "gate", note: coverage(), excerpt: `G-API: ${String(error?.message ?? error).slice(0, 300)}` }
   }
-  const note = `${ops.length} operation(s); latency p50 ${Math.round(median(times) ?? 0)} ms, p95 ${Math.round(p95(times) ?? 0)} ms (reported, not gated)`
+  const note = `${coverage()}; latency p50 ${Math.round(median(times) ?? 0)} ms, p95 ${Math.round(p95(times) ?? 0)} ms (reported, not gated)`
   if (problems.length) return { id, status: "fail", kind: "gate", excerpt: `G-API (against ${app}):\n${problems.slice(0, 15).map((p) => `- ${p}`).join("\n")}`, note }
   return { id, status: "pass", note }
 }

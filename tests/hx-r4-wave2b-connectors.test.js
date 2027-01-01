@@ -64,7 +64,7 @@ test("H4-20a: a limit is whole numbers; amounts are exact millionths; what a ser
   assert.deepEqual(parseLimit("3", "2.000001"), { calls: 3, micros: 2_000_001 })
   for (const bad of [["-1"], ["1.5"], ["x"], [undefined, "1e9"], [undefined, "0.0000001"], [undefined, "-2"], ["", ""]]) assert.throws(() => parseLimit(...bad), { name: "Error" }, String(bad))
   assert.equal(reportedMicros([{ total_cost: 0.3, items: [{ cost: 0.1 }, { cost: "0.2" }] }]), 300_000)
-  assert.equal(reportedMicros([{ costume: 9, price: 4, cost: -1 }, { cost: NaN }, null]), 0)
+  assert.equal(reportedMicros([{ costume: 9, price: 4, cost: -1 }, { cost: NaN }, null]), undefined)
   assert.throws(() => checkServer({ id: "a", transport: "http", url: "https://a.example/mcp", limit: { calls: 1.5 } }), /limit/i)
   assert.throws(() => checkServer({ id: "a", transport: "http", url: "https://a.example/mcp", limit: {} }), /limit/i)
 })
@@ -89,53 +89,36 @@ test("H4-20b: the count is per session and server, survives a restart, refuses a
   assert.throws(() => takeCall("s2", server, home), /so none is made/)
 })
 
-test("H4-20c: a paid call over the limit is refused before anything is asked or sent; each one within it still asks, with the count and the service's price", async () => {
+test("H4-20c: an unqualified call ceiling never authorizes a metered operation or pricing probe", async () => {
   const media = await startMedia({ slow: 0 })
   const it = await connected(media, { limit: { calls: 2 } })
   try {
-    assert.equal(spends(readServers(it.home)[0]), "your credits", "a limit marks the person's own server as one that spends")
+    assert.equal(spends(readServers(it.home)[0]), "your credits")
     assert.throws(() => updateServer("studio", { trust: "allow" }, it.home), /always ask/)
-    // Full access asks too: money on the person's account is theirs
-    it.mode = "danger-full-access"
-    await it.call("make", { model: "a/b", prompt: "my secret plan" })
-    assert.equal(it.asked.length, 1)
-    assert.match(it.asked[0], /can spend your credits; paid call 1 of at most 2 this session/)
-    assert.match(it.asked[0], /The service says of its price: ".*\$0\.25 per image/)
-    assert.deepEqual(media.state.calls.find((c) => c.name === "get_pricing").args, { model: "a/b" }, "the price is asked without the prompt")
-    // Declined: not sent, not counted
-    it.approve = false
-    await assert.rejects(it.call("make", { model: "a/b" }), /didn't approve/)
-    assert.equal(spentOn("s1", "studio", it.home).calls, 1)
-    it.approve = true
-    await it.call("make", { model: "a/b" })
-    const [sent, asked] = [media.state.calls.length, it.asked.length]
-    await assert.rejects(it.call("make", { model: "a/b" }), /2 of at most 2 paid calls.*kriya mcp limit studio/)
-    assert.deepEqual([media.state.calls.length, it.asked.length], [sent, asked], "nothing sent, nothing asked")
-    assert.equal(spentOn("s1", "studio", it.home).micros, 0.5 * MICRO, "what the service reported")
-    // Looking is free, a helper counts with its lead, and a raised limit holds from the next call without a restart
-    await it.call("check_job", { model: "a/b", request_id: "req-123456" })
-    await assert.rejects(it.call("make", { model: "a/b" }, it.exec("child", "s1")), /2 of at most 2/)
-    const session = _hub.entries.get("studio").session
-    updateServer("studio", { limit: { calls: 3 } }, it.home)
+    for (const mode of ["danger-full-access","workspace-write","read-only"]) {
+      it.mode = mode
+      for (const name of ["make","get_pricing","check_job","get_job_result"]) {
+        await assert.rejects(it.call(name,{model:"a/b"}),/offline/)
+      }
+    }
+    assert.deepEqual([media.state.calls.length,it.asked.length], [0,0])
+    assert.equal(spentOn("s1", "studio", it.home).calls, 0)
+    updateServer("studio", { limit: { calls: 3, micros: 100 } }, it.home)
     await syncServers()
-    assert.equal(_hub.entries.get("studio").session, session)
-    await it.call("make", { model: "a/b" })
+    await assert.rejects(it.call("make", {model:"a/b"},it.exec("child","s1")), /offline/)
+    assert.equal(media.state.calls.length,0)
   } finally {
     await it.close()
   }
 })
 
-test("H4-20d: two calls approved side by side can't both be the last one", async () => {
+test("H4-20d: concurrent unqualified calls cannot consume even one slot", async () => {
   const media = await startMedia({ slow: 0 })
   const it = await connected(media, { limit: { calls: 1 } })
   try {
-    let waiting = 0
-    let open
-    const both = new Promise((r) => (open = r))
-    it.approve = async () => (++waiting === 2 && open(), await both, true)
     const done = await Promise.allSettled([it.call("make", { model: "a" }), it.call("make", { model: "b" })])
-    assert.deepEqual(done.map((d) => d.status).sort(), ["fulfilled", "rejected"])
-    assert.equal(media.state.calls.filter((c) => c.name === "make").length, 1)
+    assert.deepEqual(done.map(d => d.status), ["rejected","rejected"])
+    assert.equal(media.state.calls.length, 0)
   } finally {
     await it.close()
   }
@@ -187,14 +170,14 @@ test("H4-20f: a job is read from what services say, and only a tool that looks i
   assert.equal(isLook({ name: "run_model" }, { id: "x" }), false)
 })
 
-test("H4-20g: one paid call, many looks in code, one result: the model is told once; off, nothing changes", async () => {
+test("H4-20g: one unmetered coding call, many looks in code, one result: the model is told once; off, nothing changes", async () => {
   const media = await startMedia({ slow: 3 })
-  const it = await connected(media, { limit: { calls: 5 } })
+  const it = await connected(media)
   try {
     const result = await it.call("make", { model: "a/b", prompt: "a cat" })
-    assert.deepEqual(media.state.calls.map((c) => c.name), ["get_pricing", "make", "check_job", "check_job", "check_job", "check_job", "get_job_result"])
+    assert.deepEqual(media.state.calls.map((c) => c.name), ["make", "check_job", "check_job", "check_job", "check_job", "get_job_result"])
     assert.equal(it.asked.length, 1, "looking is read-only: no second question")
-    assert.equal(spentOn("s1", "studio", it.home).calls, 1)
+    assert.equal(spentOn("s1", "studio", it.home).calls, 0)
     assert.match(result.content[0].text, /^Kriya waited for this job .* it is finished/)
     assert.equal(result.content[1].text, UNTRUSTED)
     assert.match(result.content[2].text, /a\.png/)
@@ -209,7 +192,7 @@ test("H4-20g: one paid call, many looks in code, one result: the model is told o
   }
 })
 
-test("H4-20h: waiting is bounded, stops with the turn, rides out errors, and never says to start again", async () => {
+test("H4-20h: waiting is bounded, stops with the turn, stops on ambiguous errors, and never says to start again", async () => {
   const job = { id: "abc-123", status: "pending", raw: {} }
   const look = { check: { tool: { name: "check_job" }, args: {} } }
   const first = block({ status: "queued" })
@@ -218,29 +201,30 @@ test("H4-20h: waiting is bounded, stops with the turn, rides out errors, and nev
   assert.deepEqual([forever.state, forever.looks], ["waiting", LIMITS.looks])
   assert.match(waitText(forever), /Don't start it again/)
   const gone = await wait(async () => Promise.reject(new Error("503")))
-  assert.deepEqual([gone.state, gone.looks], ["waiting", 3])
+  assert.deepEqual([gone.state, gone.looks], ["waiting", 1])
   assert.match(waitText(gone), /stopped answering.*Don't start it again/)
   let n = 0
-  assert.equal((await wait(async () => (++n % 2 ? Promise.reject(new Error("503")) : block({ status: n > 6 ? "done" : "running" })))).state, "done")
+  assert.equal((await wait(async () => (++n % 2 ? Promise.reject(new Error("503")) : block({ status: n > 6 ? "done" : "running" })))).state, "waiting")
+  assert.equal(n, 1)
   assert.equal((await wait(async () => block({ status: "failed", error: "nsfw" }))).state, "failed")
   const stop = new AbortController()
   setTimeout(() => stop.abort(), 30)
   await assert.rejects(wait(async () => block({ status: "running" }), { ...LIMITS, looks: 10_000, maxMs: 10, totalMs: 60_000 }, stop.signal), /Cancelled/)
 })
 
-test("H4-20i: looking tools that don't call themselves read-only: the person is asked once for the whole wait, and a no leaves the job alone", async () => {
+test("H4-20i: looking tools that don't call themselves read-only: each action requires its own answer, and a no leaves the job alone", async () => {
   const tools = TOOLS.map(({ annotations, ...t }) => (t.name === "get_pricing" ? { ...t, annotations } : t))
   const media = await startMedia({ slow: 3, tools })
-  const it = await connected(media, { limit: { calls: 5 } })
+  const it = await connected(media)
   try {
     await it.call("make", { model: "a/b" })
-    assert.equal(it.asked.length, 2)
-    assert.match(it.asked[1], /wait for the job that make started.*check_job and get_job_result.*starts nothing new/)
+    assert.equal(it.asked.length, 6)
+    assert.match(it.asked[1], /check_job for this job, once/)
     media.state.calls.length = 0
-    it.approve = (r) => !/wait for the job/.test(r.reason)
+    it.approve = (r) => !/for this job/.test(r.reason)
     const result = await it.call("make", { model: "a/b" })
-    assert.deepEqual(media.state.calls.map((c) => c.name), ["get_pricing", "make"])
-    assert.equal(result.content[0].text, UNTRUSTED)
+    assert.deepEqual(media.state.calls.map((c) => c.name), ["make"])
+    assert.match(result.content[0].text, /stopped answering/)
   } finally {
     await it.close()
   }
@@ -307,9 +291,9 @@ test("H4-20k: saved under a name of Kriya's own, each address checked at each ho
   }
 })
 
-test("H4-20l: end to end: a paid job is waited for, its files saved and named in the card's data; Read only mode and lookups write nothing", async () => {
+test("H4-20l: end to end: an unmetered coding job is waited for, its files saved and named in the card's data; Read only mode and lookups write nothing", async () => {
   const media = await startMedia({ slow: 1, files: (base) => [`${base}/a.png`, `${base}/inside.png`] })
-  const it = await connected(media, { limit: { calls: 5 } })
+  const it = await connected(media)
   try {
     const result = await it.call("make", { model: "a/b" })
     assert.match(result.content[0].text, /Kriya saved 1 file[\s\S]*Not saved: one from cdn\.example\.com/)
@@ -372,19 +356,16 @@ test("H4-20m: the page gets a saved file only by Kriya's name for it, unchanged 
   }
 })
 
-test("HXR-309: a paid read needs consent and consumes a call, including when a cost search is advertised", async () => {
+test("HXR-309: paid read and cost search never bypass billing evidence", async () => {
   const media = await startMedia({ tools: ["search", "cost_search"].map((name) => ({ ...TOOLS.at(-1), name })) })
   const it = await connected(media, { limit: { calls: 1 } })
   try {
-    it.approve = false
-    await assert.rejects(it.call("search", { model: "m" }), /didn't approve/)
-    assert.equal(media.state.calls.length, 0)
-    assert.equal(spentOn("s1", "studio", it.home).calls, 0)
-    it.approve = true
-    await it.call("search", { model: "m" })
-    assert.equal(spentOn("s1", "studio", it.home).calls, 1)
-    await assert.rejects(it.call("search", { model: "m" }), /limit/)
-    assert.deepEqual(media.state.calls.map((c) => c.name), ["search"])
+    for (const approve of [false,true]) {
+      it.approve = approve
+      await assert.rejects(it.call("search", { model: "m" }), /offline/)
+      assert.equal(media.state.calls.length, 0)
+      assert.equal(spentOn("s1", "studio", it.home).calls, 0)
+    }
   } finally {
     await it.close()
   }

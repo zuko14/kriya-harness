@@ -71,7 +71,7 @@ export function handler({ folderOf, verdictOf = currentVerdict }) {
       // What the mode had to show at the turn's end, and whether it did (H4-38, src/exit-checks.js)
       ...(progress.exits && { exits: await exitsOf(cwd, progress.exits) }),
       earlierPlans: progress.earlier?.length ?? 0,
-      verdict: { status: verdict.status, ...(verdict.stale && { stale: true }), ...(verdict.touched && { touched: verdict.touched }), ...(verdict.starter && { starter: verdict.starter }), ...(verdict.approved && { approved: verdict.approved }) },
+      verdict: { status: verdict.status, ...((verdict.gate !== "off" || verdict.review !== "off" || verdict.check === "red") && { check: verdict.check, gate: verdict.gate, review: verdict.review }), ...(verdict.stale && { stale: true }), ...(verdict.touched && { touched: verdict.touched }), ...(verdict.starter && { starter: verdict.starter }), ...(verdict.approved && { approved: verdict.approved }) },
       runs: progress.runs
         .slice(-RUNS)
         .reverse()
@@ -99,9 +99,9 @@ function stillOf(root) {
   const still = stillWorking(root)
   return still ? { stillWorking: still } : {}
 }
-function sentOf(id) {
+export function sentOf(id) {
   const record = readSent(id)
-  return record.sent.length ? { sent: { places: byPlace(record).map(({ to, files }) => ({ to, count: files.length, files: files.slice(-SENT_FILES).reverse() })), note: [gapText(record), LIMITS].filter(Boolean).join(" ") } } : {}
+  return record.sent.length || gapText(record) ? { sent: { places: byPlace(record).map(({ to, files }) => ({ to, count: files.length, files: files.slice(-SENT_FILES).reverse() })), note: [gapText(record), LIMITS].filter(Boolean).join(" ") } } : {}
 }
 
 function journalOf(cwd, id) {

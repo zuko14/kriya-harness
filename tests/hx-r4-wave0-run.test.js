@@ -38,23 +38,10 @@ async function twoSteps(worker) {
   return { run, builders, ms: Date.now() - began, report: JSON.stringify({ code: run.code, builders, seen: provider.seen.length, stdout: run.stdout.slice(-2500), stderr: run.stderr.slice(-1500) }, null, 1) }
 }
 
-test("R4-01e: a worker that stays rate-limited is asked one round of 5, the lead builds, and the next step starts on the lead (real DSH)", { timeout: 300_000 }, async () => {
-  const { run, builders, report } = await twoSteps(() => ({ status: 429 }))
-  assert.equal(run.code, 0, report)
-  const asked = builders.filter((b) => b.model === "fake/worker")
-  assert.equal(asked.length, 5, report)
-  assert.ok(asked.every((b) => b.step === 1), report)
-  assert.deepEqual(builders.filter((b) => b.model === "fake/head").map((b) => b.step), [1, 2], report)
-  assert.match(run.stdout, /Step 1 .*pass/, report)
-  assert.match(run.stdout, /Step 2 .*pass/, report)
-  assert.match(run.stdout, /worker model is still rate-limited/, report)
-})
-
-test("R4-01f: a short rate limit still recovers on the worker, which builds both steps (real DSH)", { timeout: 300_000 }, async () => {
-  const { run, builders, report } = await twoSteps((seen) => (seen.filter((s) => s.model === "fake/worker").length <= 2 ? { status: 429 } : { content: "Built the step." }))
-  assert.equal(run.code, 0, report)
-  assert.deepEqual(builders.map((b) => `${b.model} ${b.step}`), ["fake/worker 1", "fake/worker 1", "fake/worker 1", "fake/worker 2"], report)
-  assert.doesNotMatch(run.stdout, /rate-limited/, report)
+for (const persistent of [true, false]) test(`R4-01${persistent ? "e" : "f"}: a ${persistent ? "persistent" : "short"} rate limit pauses before retry or transfer (real DSH)`, { timeout: 300_000 }, async () => {
+  const { run, builders, report } = await twoSteps(seen => persistent || seen.filter(s => s.model === "fake/worker").length === 1 ? { status:429 } : { content:"Built the step." })
+  assert.deepEqual(builders.map(b => b.model), ["fake/worker"], report)
+  assert.match(run.stdout + run.stderr, /paused/i, report)
 })
 
 test("R4-09: a hook's refusal says it covers this one call and the rest of the task goes on (real DSH)", { timeout: 300_000 }, async () => {

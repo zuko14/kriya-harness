@@ -1,6 +1,7 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, lstatSync } from "node:fs"
 import { dirname, join } from "node:path"
 
+import { classify } from "../failure.js"
 import { contractProblems, CONTRACT_NAMES, CONTRACTS_DIR, drifted, ownedHashes } from "../contracts.js"
 import { git as runGit, gitSync } from "../git.js"
 import { DETECTORS, findSecrets } from "./detectors.js"
@@ -62,32 +63,37 @@ const git = async (cwd, args) => {
  * added. Untracked files count as all added. Binary or huge files are listed
  * with no text. `changed` comes from verifyStep's work tree.
  */
-export async function changedFiles(root, changed) {
+export async function changedFiles(root, changed, base = "HEAD") {
   const files = []
   for (const rel of changed) {
     const abs = join(root, rel)
-    if (!existsSync(abs) || !statSync(abs).isFile()) continue
-    const size = statSync(abs).size
-    const siblings = readdirSync(dirname(abs))
-    const tracked = (await git(root, ["ls-files", "--error-unmatch", "--", rel])) !== null
-    if (size > LIMIT) {
-      files.push({ path: rel, content: "", added: [], isNew: !tracked, siblings })
-      continue
-    }
-    const content = readFileSync(abs, "utf8")
-    let added
-    if (!tracked) added = content.split("\n").map((text, i) => ({ line: i + 1, text }))
-    else {
-      added = []
-      const diff = (await git(root, ["diff", "--no-color", "--no-ext-diff", "-U0", "HEAD", "--", rel])) ?? ""
-      let next = 0
-      for (const line of diff.split("\n")) {
-        const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line)
-        if (hunk) next = Number(hunk[1])
-        else if (line.startsWith("+") && !line.startsWith("+++")) added.push({ line: next++, text: line.slice(1) })
+    const skip = reason => files.push({ path: rel, content: "", added: [], siblings: [], skipped: reason })
+    try {
+      const stat = lstatSync(abs, { throwIfNoEntry: false })
+      if (!stat) continue // deleted
+      if (!stat.isFile()) { skip("unreadable"); continue }
+      if (stat.size > LIMIT) { skip("size"); continue }
+      const siblings = readdirSync(dirname(abs))
+      const content = readFileSync(abs, "utf8")
+      if (content.includes("\0")) { skip("binary"); continue }
+      const tracked = (await git(root, ["ls-files", "--error-unmatch", "--", rel])) !== null
+      let added
+      if (!tracked) added = content.split("\n").map((text, i) => ({ line: i + 1, text }))
+      else {
+        added = []
+        const diff = await git(root, ["diff", "--no-color", "--no-ext-diff", "--text", "-U0", base, "--", rel])
+        if (diff === null) { skip("unreadable"); continue }
+        let next = 0
+        for (const line of diff.split("\n")) {
+          const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line)
+          if (hunk) next = Number(hunk[1])
+          else if (next && line.startsWith("+")) added.push({ line: next++, text: line.slice(1) })
+        }
       }
+      files.push({ path: rel, content, added, isNew: !tracked, siblings })
+    } catch {
+      skip("unreadable")
     }
-    files.push({ path: rel, content: content.includes("\u0000") ? "" : content, added: content.includes("\u0000") ? [] : added, isNew: !tracked, siblings })
   }
   return files
 }
@@ -174,15 +180,15 @@ export function trace(step, output) {
  * @param {{ root: string, step?: { title: string, doneWhen: string }, cartridge?: { role: string, gates: string[], detectors: Array<{ id: string, severity: string }>, owns: string[] }, changed: string[], output: string, rerun: () => Promise<{ exitCode: number|null, timedOut: boolean, output: string }>, recorded?: Record<string, { sha: string }>, label: string }} input
  * @returns {Promise<{ results: Array<{ id: string, status: string, reason?: string, kind?: string, excerpt?: string }>, failure?: { id: string, kind: string, excerpt: string }, contracts: Record<string, { sha: string, step: string }> }>}
  */
-export async function runGates({ root, step, cartridge, changed, output, rerun, command, recorded = {}, label, launch, psql, request, exec, red }) {
+export async function runGates({ root, step, cartridge, changed, output, rerun, command, recorded = {}, label, launch, psql, request, exec, red, initial, required: prior = [], base, treeUnavailable }) {
   // A cartridge that names detectors gets G-DETECT even if its gates forget it, so they never go silent
   // and a role's required gates run even if a proposal dropped them
-  const wanted = [...new Set([...ALWAYS, ...(cartridge?.detectors?.length ? ["G-DETECT"] : []), ...(REQUIRED[cartridge?.role] ?? []), ...(cartridge?.gates ?? [])])]
+  const wanted = [...new Set([...ALWAYS, ...prior, ...(cartridge?.detectors?.length ? ["G-DETECT"] : []), ...(REQUIRED[cartridge?.role] ?? []), ...(cartridge?.gates ?? [])])]
   const order = [...BUILT, ...wanted.filter((g) => !BUILT.includes(g))].filter((g) => wanted.includes(g))
-  const required = new Set(cartridge ? (REQUIRED[cartridge.role] ?? []) : [])
+  const required = new Set([...prior, ...(REQUIRED[cartridge?.role] ?? [])])
   const results = []
   let files
-  const load = async () => (files ??= await changedFiles(root, changed))
+  const load = async () => (files ??= await changedFiles(root, changed, base))
   // One visit per route × viewport × scheme, shared by G-UI and G-A11Y
   let ui
   const pages = async () => (ui ??= await uiReports({ root, label, launch }))
@@ -191,6 +197,13 @@ export async function runGates({ root, step, cartridge, changed, output, rerun, 
     if (id === "G-SECRETS") {
       const found = (await load()).flatMap((f) => findSecrets(f).map((hit) => ({ path: f.path, ...hit })))
       r = found.length ? result(id, "fail", { kind: "gate", excerpt: `G-SECRETS: secrets in the changes (values not shown):\n${listed(found)}\nMove them to the environment or a secret store.` }) : result(id, "pass")
+      const paths = select => files.filter(select).map(f => f.path)
+      const scanned = paths(f => !f.skipped)
+      const excluded = paths(f => ["size", "binary"].includes(f.skipped))
+      const unreadable = paths(f => f.skipped === "unreadable")
+      if (!found.length && (treeUnavailable || excluded.length || unreadable.length))
+        r = result(id, "not_checked", { reason: treeUnavailable ? "Changed files unavailable" : "Incomplete secrets scan" })
+      Object.assign(r, { scanned, excluded, unreadable })
     } else if (id === "G-CONTRACT") {
       const problems = CONTRACT_NAMES.flatMap((name) => contractProblems(root, name, { gates: BUILT }))
       const moved = drifted(root, recorded, cartridge?.owns ?? [])
@@ -207,7 +220,14 @@ export async function runGates({ root, step, cartridge, changed, output, rerun, 
       const runs = []
       for (let i = 0; i < 2; i++) runs.push(await rerun())
       // A spec-test step must fail until the code exists: steady means red every time
-      const bad = runs.findIndex((x) => (red ? x.exitCode === 0 : x.exitCode !== 0) || x.timedOut)
+      const first = initial ?? { exitCode: 1, output }
+      const signature = r => String(r.output ?? "").replace(/\r\n/g, "\n")
+        .replace(/^\s*(?:# )?duration_ms:.*$/gm, "").replace(/\b\d+(?:\.\d+)?\s*ms\b/g, "<time>").trim()
+      const normal = r => !r.aborted && !r.canceled && !r.signal && !r.timedOut && !r.cancelled && r.kind !== "runtime" && Number.isInteger(r.exitCode)
+      const assertion = r => normal(r) && r.exitCode > 0 && r.exitCode < 126 && (r.kind ?? classify(r).kind) === "assertion"
+      const bad = runs.findIndex(x => red
+        ? !assertion(first) || !assertion(x) || x.exitCode !== first.exitCode || signature(x) !== signature(first)
+        : !normal(x) || x.exitCode !== 0)
       r = bad === -1 ? result(id, "pass") : result(id, "fail", { kind: "flaky", excerpt: `G-FLAKE: the check ${red ? "failed as it should" : "passed"}, then ${runs[bad].timedOut ? "timed out" : `exited ${runs[bad].exitCode}`} on run ${bad + 2} of 3 with no change. A flaky test is a bug: find the shared state, clock or race.\n${String(runs[bad].output ?? "").slice(-1500)}` })
     } else if (id === "G-TRACE") r = trace(step, output)
     else if (id === "G-UI") r = judgeUi(await pages())
@@ -225,7 +245,8 @@ export async function runGates({ root, step, cartridge, changed, output, rerun, 
     else if (id === "G-SIM") r = await commandGate({ root, command, gate: "sim", id })
     else if (id === "G-SIM-HEADLESS") r = await simHeadlessGate({ root, command })
     else r = result(id, "not_checked", { reason: "not built yet" })
-    if (r.status === "not_checked" && !r.optional && required.has(id)) r = { ...r, status: "fail", kind: "not checked", excerpt: `${id} couldn't run (${r.reason}), and a ${cartridge.role} step needs it.` }
+    if (required.has(id)) r.required = true
+    if (r.status === "not_checked" && !r.optional && required.has(id)) r = { ...r, status: "fail", kind: "not checked", excerpt: `${id} couldn't run (${r.reason}), and a ${cartridge?.role ?? "previous"} step needs it.` }
     results.push(r)
     if (r.status === "fail") return { results, failure: { id, kind: r.kind, excerpt: r.excerpt }, contracts: {} }
   }

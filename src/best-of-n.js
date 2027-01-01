@@ -1,3 +1,4 @@
+import { worktreeHome } from "./worktree-home.js"
 import { createHash, randomUUID } from "node:crypto"
 import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
@@ -126,7 +127,7 @@ export async function runBestOfN({ root, session, step, prompt, n, declared = []
   if (onUntracked.length) return { skipped: `the step touches untracked files (${onUntracked.slice(0, 3).join(", ")}), which candidates' copies wouldn't have`, candidates: [] }
   // A folder of its own per run: the progress records are kept by path, so in a reused one an earlier
   // run's pass would vouch for a candidate that never ran its check
-  const dir = join(home, "bon", keyOf(session), `${step}-${randomUUID().slice(0, 8)}`)
+  const dir = join(worktreeHome(home), "bon", keyOf(session), `${step}-${randomUUID().slice(0, 8)}`)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   claimRunDir(dir)
   const trees = []

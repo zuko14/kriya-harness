@@ -205,7 +205,7 @@ test("TF-09: a dropped connection is logged with its reason, not a bare TypeErro
   await new Promise((done) => up.close(done))
   assert.equal(logs.length, 1)
   assert.doesNotMatch(logs[0], /TypeError/)
-  assert.match(logs[0], /connection to Kriya dropped \([A-Z_]+\); retrying/)
+  assert.match(logs[0], /connection to Kriya dropped \([A-Z_]+\). Provider paused/)
 })
 
 // What a real step needs: a builder, the real verify step with a scripted command, the check the project offers
@@ -289,33 +289,19 @@ async function through(fetchImpl, options = {}) {
   return { status: res.status, text, logs }
 }
 
-test("TF-15: an outage is waited out: a request that couldn't connect goes through when the network is back", async () => {
-  let tries = 0
-  const { status, logs } = await through(async () => {
-    if (++tries < 4) throw down("ENOTFOUND")
-    return new Response("{}", { status: 200 })
+for (const [number, code] of [[15,"ENOTFOUND"],[16,"UND_ERR_CONNECT_TIMEOUT"],[17,"ECONNRESET"],[17,"EPIPE"]]) {
+  test(`TF-${number}: ${code} pauses the task without resending`, async () => {
+    let tries = 0
+    const { status, text, logs } = await through(async () => {
+      if (++tries === 1) throw down(code)
+      return new Response("{}")
+    })
+    assert.equal(status,400)
+    assert.equal(tries,1)
+    assert.match(text,/Provider paused/)
+    assert.ok(logs[0].includes(code))
   })
-  assert.equal(status, 200)
-  assert.equal(tries, 4)
-  assert.equal(logs.length, 2, "one line when it starts, one when it's over")
-  assert.match(logs[0], /can't reach Kriya \(ENOTFOUND\); waiting/)
-})
-
-test("TF-16: an outage longer than the wait is reported, so DSH's own retries take over", async () => {
-  const { status } = await through(async () => {
-    throw down("UND_ERR_CONNECT_TIMEOUT")
-  }, { outageMs: 3000 })
-  assert.equal(status, 502)
-})
-
-test("TF-17: a dead pooled connection is tried once more at once, and only once: the request may have reached Kriya", async () => {
-  let tries = 0
-  assert.equal((await through(async () => (++tries === 1 ? Promise.reject(down("ECONNRESET")) : new Response("{}")))).status, 200)
-  assert.equal(tries, 2)
-  tries = 0
-  assert.equal((await through(async () => (tries++, Promise.reject(down("EPIPE"))))).status, 502)
-  assert.equal(tries, 2)
-})
+}
 
 test("TF-18: a stream cut mid-answer is logged; the person's own hang-up isn't", { timeout: 20_000 }, async (t) => {
   const up = createServer((req, res) => {
@@ -335,6 +321,7 @@ test("TF-18: a stream cut mid-answer is logged; the person's own hang-up isn't",
   for (let i = 0; i < 100 && !logs.length; i++) await new Promise((done) => setTimeout(done, 10))
   assert.equal(logs.length, 1)
   assert.match(logs[0], /connection to Kriya dropped \(UND_ERR_SOCKET\)/)
+  relay.outage.resume({choice:"retry",confirmed:true,reconciled:true})
   const gone = new AbortController()
   const reading = await post(gone.signal)
   gone.abort()

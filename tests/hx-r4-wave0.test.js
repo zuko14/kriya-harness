@@ -47,10 +47,11 @@ test("R4-01a: one request never waits on 429s past DSH's stream limit (which wou
   const send = (model) => fetch(`${relay.url}/api/harness/v1/chat/completions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, messages: [] }) })
   try {
     const busy = await send("own-1")
-    assert.equal(busy.status, 429)
-    assert.match(await busy.text(), /rate limited/)
-    assert.equal(calls.busy, 2, "60 ms waited once; a second wait would pass the 100 ms limit")
-    assert.deepEqual(seen, [429, 429], "each answer is counted once")
+    assert.equal(busy.status, 400)
+    assert.match(await busy.text(), /Provider paused/)
+    assert.equal(calls.busy, 1)
+    assert.deepEqual(seen, [429])
+    relay.outage.resume({ choice: "retry", confirmed: true })
     assert.equal((await send("own-2")).status, 402)
     assert.equal(calls.settling, 5)
   } finally {
@@ -371,7 +372,10 @@ test("R4-10a: the limit comes from the shell, else from what the person saved; a
   removeKey("openrouter", file)
   assert.equal(readOwn(file).dailyCapMicroUsd, 500_000)
   writeFileSync(file, JSON.stringify({ ...readOwn(file), dailyCapMicroUsd: "lots" }))
-  assert.deepEqual(dailyCap({ env: {}, file }), { microUsd: null, from: null })
+  const cap = () => dailyCap({ env: {}, file })
+  assert.deepEqual(cap(), { microUsd: 0, from: "damaged", unusable: true })
+  assert.match(spendGuard({ file: file + ".spend", cap }).refusal(), /Repair own-models/)
+  assert.deepEqual(dailyCap({ env: { KRIYA_DAILY_CAP_USD: "2" }, file }), { microUsd: 2_000_000, from: "shell" })
 })
 
 test("R4-10b: a saved limit applies to the very next request, and its refusal says where to change it", () => {
@@ -389,11 +393,10 @@ test("R4-10b: a saved limit applies to the very next request, and its refusal sa
 })
 
 test("R4-10f: what was spent counts towards the limit also when it can't be written down", () => {
-  // A folder where the file should be: nothing can be written there, on any system
+  // Fail the actual counter write. A directory is now damaged even before the first charge.
   const file = join(freshHome(), "own-spend.json")
-  mkdirSync(file)
   let day = 23
-  const guard = spendGuard({ file, capMicroUsd: 500_000, now: () => new Date(2026, 11, day, 12) })
+  const guard = spendGuard({ file, write: () => { throw Error("disk failure") }, capMicroUsd: 500_000, now: () => new Date(2026, 11, day, 12) })
   guard.add({ provider: "openrouter", reportedCostMicroUsd: 300_000 })
   assert.equal(guard.refusal(), null)
   guard.add({ provider: "openrouter", reportedCostMicroUsd: 300_000 })

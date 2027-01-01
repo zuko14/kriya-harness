@@ -1,3 +1,4 @@
+import { worktreeHome } from "../src/worktree-home.js"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
@@ -45,7 +46,9 @@ test("H4-41i: after kill -9 nothing of the session is left, its work is kept, an
   await sleep(300)
   assert.equal(r.seen.length, 0, "nothing started by itself")
   assert.equal(readFileSync(notes, "utf8").trim().split("\n").length, 1)
-  retryPhase(c.id, "p1", {}, home)
+  assert.throws(() => retryPhase(c.id, "p1", {}, home), /Reconcile/)
+  const { coordinator } = await import("../src/campaign-fence.js")
+  retryPhase(c.id, "p1", { reconciledEffect: coordinator(home).pending(c.id,"p1").effectId }, home)
   await ended(c.id, home)
   await r.stop()
   assert.match(r.seen[0].prompt, /check before doing it again/)
@@ -190,7 +193,7 @@ test("H4-41l: the sessions of ended tries are archived, not deleted; one that ru
     Object.assign(now.phases[1], { state: "done", runs: [{ n: 1, at: 1, end: 1, how: "done" }] })
   })
   assert.deepEqual(listCampaigns(home).damaged, [])
-  const tree = (run) => join(home, "phases", c.id, run, "tree")
+  const tree = (run) => join(worktreeHome(home), "phases", c.id, run, "tree")
   const list = [["old", tree("p1-1")], ["live", tree("p1-2")], ["done", tree("p2-1")], ["kept", tree("p2-1")], ["mine", root], ["near", join(home, "phases-of-mine", "x")], ["none", undefined]].map(([id, cwd]) => ({ header: { id, cwd } }))
   const gone = []
   assert.equal(await tidySessions({ list: async () => list, archived: () => ["kept"], archive: async (id) => void gone.push(id) }, home), 2)

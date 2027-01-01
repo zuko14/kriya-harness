@@ -1,3 +1,5 @@
+import { boundary } from "./decision-replay.js"
+import { randomUUID } from "node:crypto"
 import { createServer } from "node:http"
 import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
@@ -5,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { gzipSync } from "node:zlib"
 
 import { BASE_PATH } from "./api.js"
-import { GovernorRefusal, stripRole } from "./governor.js"
+import { GovernorRefusal, stripRole, outage } from "./governor.js"
 import { localQueue, repairingStream, withThinking } from "./local-stream.js"
 
 // The local relay between DSH and the Kriya gateway (2026-11-04, owner
@@ -41,15 +43,13 @@ export const RETRY_MS = 2_000
 export const IN_FLIGHT_TRIES = 4
 // OpenRouter has asked for 120 s; past 3 minutes, the person is better told
 const IN_FLIGHT_MAX_WAIT_MS = 180_000
-// How long one request waits out a network outage. Under DSH's 5-minute stream timeout, and DSH
-// retries a 502 five times, so a long task survives about 20 minutes offline: its own retries alone
-// run out in about 15 seconds. Connections only: nothing below can have reached Kriya
+// Only non-generation reads can wait out a network outage.
 export const OUTAGE_MS = 4 * 60_000
 const OUTAGE_WAIT_MS = 15_000
 const NO_CONNECTION = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "ENETDOWN", "UND_ERR_CONNECT_TIMEOUT"])
 // A pooled connection the host had closed. The request may have reached Kriya, so once only
 const DEAD_SOCKET = new Set(["ECONNRESET", "EPIPE", "UND_ERR_SOCKET"])
-const DROP_REQUEST = new Set(["host", "connection", "keep-alive", "content-length", "transfer-encoding", "accept-encoding", "expect", "upgrade", "proxy-connection"])
+const DROP_REQUEST = new Set(["x-kriya-task","x-kriya-request-id","host", "connection", "keep-alive", "content-length", "transfer-encoding", "accept-encoding", "expect", "upgrade", "proxy-connection"])
 const DROP_RESPONSE = new Set(["connection", "keep-alive", "content-length", "transfer-encoding", "content-encoding"])
 
 /** The host firewall's block page, as { requestId }, or null for anything else */
@@ -140,12 +140,20 @@ function usageIn(tail) {
     }
     // Groq puts a stream's figures under x_groq
     const u = value?.usage ?? value?.x_groq?.usage
-    if (u && typeof u === "object") return { value, u }
+    if (u && typeof u === "object" && (costOf(u) !== undefined ||
+        [u.prompt_tokens,u.completion_tokens].some(n => Number.isSafeInteger(n) && n >= 0))) return { value, u }
   }
   return null
 }
 const tokens = (n) => (Number.isSafeInteger(n) && n >= 0 ? n : 0)
-const costOf = (u) => (typeof u.cost === "number" && Number.isFinite(u.cost) && u.cost >= 0 ? Math.round(u.cost * 1_000_000) : undefined)
+const costOf = u => {
+  if (typeof u.cost !== "number") return
+  const parts = /^(\d{1,9})(?:\.(\d{1,17}))?$/.exec(String(u.cost))
+  if (parts) {
+    const fraction = (parts[2] ?? "").padEnd(7,"0")
+    return Number(parts[1] + fraction.slice(0,6)) + Number(fraction[6] >= "5")
+  }
+}
 
 /** Token counts (and a provider's own cost, in micro-USD) from the end of an answer: JSON or an SSE stream */
 export function usageOf(tail) {
@@ -182,8 +190,22 @@ export function answerOf(tail) {
 }
 
 const TAIL = 256 * 1024
+// Only a top-level provider ID, never one nested in a tool or message.
+function uncountedId(tail) {
+  for (const line of tail.split("\n").reverse()) {
+    const text = line.replace(/^data:\s*/, "").trim()
+    if (!text.startsWith("{")) continue
+    try {
+      const { id } = JSON.parse(text)
+      if (typeof id === "string") return id
+    } catch {
+      // Incomplete event on cancellation.
+    }
+  }
+}
+
 /** Passes an answer through untouched, keeping its tail to read the usage when it ends */
-function counting(onEnd, json) {
+function counting(observe, json) {
   // A JSON answer is one object. Cutting off its head loses both the id and the price.
   // Keep it only up to the relay body bound. SSE still needs only the final events.
   const limit = json ? MAX_BODY : TAIL
@@ -193,10 +215,11 @@ function counting(onEnd, json) {
     transform(chunk, controller) {
       tail += decoder.decode(chunk, { stream: true })
       if (tail.length > limit) tail = tail.slice(-TAIL)
+      observe(tail)
       controller.enqueue(chunk)
     },
     flush() {
-      onEnd(tail + decoder.decode())
+      observe(tail + decoder.decode())
     },
   })
 }
@@ -213,7 +236,7 @@ function counting(onEnd, json) {
  * @param {{ target: string, encode: boolean, spend?: { refusal: () => string | null } | null, checkSupport?: () => Promise<boolean>, fetchImpl?: typeof fetch, log?: (text: string) => void, now?: () => number, retryMs?: number }} options
  * @returns {Promise<{ url: string, close: () => Promise<void>, encoding: () => boolean }>} url stands in for device.url inside DSH
  */
-export async function startGatewayProxy({ target = null, offline = null, encode, checkSupport, aliases = {}, local = null, routes = null, onUsage = () => {}, onAnswer = null, spend = null, governor = null, fetchImpl = fetch, log = () => {}, now = Date.now, retryMs = RETRY_MS, outageMs = OUTAGE_MS, outageWaitMs = OUTAGE_WAIT_MS }) {
+export async function startGatewayProxy({ replayContext = { cwd: process.cwd(), session: randomUUID() }, target = null, offline = null, encode, checkSupport, aliases = {}, local = null, routes = null, onUsage = () => {}, onAnswer = null, spend = null, governor = null, fetchImpl = fetch, log = () => {}, now = Date.now, retryMs = RETRY_MS, outageMs = OUTAGE_MS, outageWaitMs = OUTAGE_WAIT_MS }) {
   // Standalone Mode: no Kriya behind the relay; only routed models answer, anything else gets `offline`
   const origin = target ? new URL(target).origin : null
   if (!origin && !offline) throw new Error("The relay needs a Kriya address, or an offline answer")
@@ -236,6 +259,10 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
     return support.pending.then(() => support.on)
   }
   const localTurns = localQueue()
+  const fallback = outage(replayContext.home, replayContext.task ?? replayContext.session ?? randomUUID())
+  const counters = new Map()
+  const storageFailures = new Map()
+  const message = (p, id) => `Provider paused. Backoff ${p.backoff} ms, ${p.attempts} attempts, spend ${p.spend === null ? "unknown" : p.spend + " reported micro-USD"}. Reconcile interrupted tools. Run kriya outage list and review ${id}. Choose wait or retry explicitly. Transfer needs separate approval.`
   const server = createServer(async (req, res) => {
     const upstream = new AbortController()
     res.on("close", () => upstream.abort())
@@ -245,6 +272,55 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
       res.end(body)
     }
     const error = (status, message) => reply(status, JSON.stringify({ error: { message } }))
+    const chat = req.method === "POST" && /\/chat\/completions\/*$/.test(req.url?.split("?")[0])
+    const task = req.headers["x-kriya-task"]
+    const gate = chat && /^[a-f0-9]{64}$/.test(task) ? outage(replayContext.home, task) : fallback
+    const counts = counters.get(gate.id) ?? { attempts: 0, partial: false }
+    if (chat) {
+      if (counters.size >= 1024 && !counters.has(gate.id)) counters.delete(counters.keys().next().value)
+      counters.set(gate.id, counts)
+    }
+    const storageError = e => reply(400, JSON.stringify({ error: {
+      code: e.code === "UNSUPPORTED_PLATFORM" ? e.code : "OUTAGE_STORAGE",
+      message: e.code === "UNSUPPORTED_PLATFORM" ? e.message : "Provider paused. Reconcile damaged outage state before retry.",
+    } }))
+    let interrupted = true
+    // Recheck after every wait (including governor admission, local queue
+    // and a provider's in-flight credit hold), immediately before transport.
+    const dispatch = (url, options) => {
+      if (chat) {
+        if (storageFailures.has(gate.id)) throw storageFailures.get(gate.id)
+        const paused = gate.read()
+        if (paused) throw Object.assign(new Error(message(paused, gate.id)), { paused })
+        counts.attempts++
+      }
+      return fetchImpl(url,options)
+    }
+    async function pause(answer, model) {
+      const status = answer?.status
+      const type = answer?.headers.get("content-type") ?? ""
+      let reason = status ? "HTTP " + status + ". " : ""
+      const after = Number(answer?.headers.get("retry-after"))
+      const backoff = Number.isFinite(after) && after > 0 ? Math.ceil(after * 1000) : retryMs
+      if (answer) {
+        governor?.observe?.(answer.status,model)
+      }
+      const record = { attempts: counts.attempts, backoff, interrupted, spend: counts.partial || answer?.status !== 429 || counts.reported === undefined ? null : String(counts.reported) }
+      try { gate.pause(record) } catch (e) {
+        storageFailures.set(gate.id, e)
+        answer?.body?.cancel().catch(() => {})
+        return storageError(e)
+      }
+      // The upstream response can contain credentials or HTML. Preserve
+      // recognized refusal codes only, after installing the pause.
+      if (status === 503 && type.includes("application/json")) {
+        const reader = answer.body?.getReader()
+        const first = await reader?.read().catch(() => null)
+        reader?.cancel().catch(() => {})
+        if (first?.value && /"not_priced"/.test(Buffer.from(first.value).toString("utf8"))) reason += "That model has no price yet. "
+      } else answer?.body?.cancel().catch(() => {})
+      return error(400,reason + message(record, gate.id))
+    }
     try {
       // Harness 3.0 governor (HX9, src/governor.js): `/p/<role>` names who asks; it is taken off here, so what
       // is forwarded is exactly what the relay forwards for the same request without it. No governor: no change
@@ -256,26 +332,47 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
           req.url = tag.url
         }
       }
-      const path = new URL(req.url ?? "/", "http://relay").pathname
+      const pathname = new URL(req.url ?? "/", "http://relay").pathname
+      const path = chat ? pathname.replace(/\/+$/, "") : pathname
       if (path !== BASE_PATH && !path.startsWith(`${BASE_PATH}/`)) return error(404, "Not a Kriya Harness route.")
+      if (chat) {
+        if (storageFailures.has(gate.id)) return storageError(storageFailures.get(gate.id))
+        let paused
+        try { gate.qualify(); paused = gate.read() } catch (e) { return storageError(e) }
+        if (paused) return error(400,message(paused, gate.id))
+      }
       const modelCall = Boolean(governor) && req.method === "POST" && path.endsWith("/chat/completions")
       /** Waits for the governor's slot (released when the answer closes); fails open, recorded as governor:bypassed */
       const admit = async (server, ownPaid = false, model) => {
-        if (!modelCall) return true
+        if (req.method !== "POST" || !path.endsWith("/chat/completions")) return !upstream.signal.aborted
+        const step = boundary({ ...replayContext, session: replayContext.session ?? gate.id }, "gateway")
+        const stop = () => step("cancel", "stopped")
+        upstream.signal.addEventListener("abort", stop, { once: true })
+        res.once("finish", () => {
+          upstream.signal.removeEventListener("abort", stop)
+          step("final", res.statusCode >= 400 ? "error" : "ok")
+        })
+        if (res.destroyed || upstream.signal.aborted) {
+          stop()
+          return false
+        }
+        if (!governor) return step("grant") === "dispatch"
         try {
           const release = await governor.acquire({ role, local: server, model, ownPaid, signal: upstream.signal })
-          if (res.destroyed) release()
+          if (res.destroyed || upstream.signal.aborted) release()
           else res.on("close", release)
         } catch (e) {
           if (upstream.signal.aborted) return false
           if (e instanceof GovernorRefusal) {
+            step("deny", "error")
             reply(402, JSON.stringify({ error: { message: e.message, type: e.code, code: e.code } }))
             return false
           }
           governor.bypassed?.()
           log(`relay: governor:bypassed (${e?.message ?? "error"})`)
         }
-        return true
+        if (res.destroyed || upstream.signal.aborted) stop()
+        return step("grant") === "dispatch"
       }
       const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readAll(req)
       if (body === null) return error(413, "This request is larger than Kriya Harness sends (64 MB).")
@@ -283,6 +380,7 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
       for (const [name, value] of Object.entries(req.headers)) if (!DROP_REQUEST.has(name) && value !== undefined) headers[name] = Array.isArray(value) ? value.join(", ") : value
       // The picker's Orchestration alias first: its head may itself be a routed model
       const plain = aliased(body?.length ? body : undefined, path, headers, aliases)
+      interrupted = Boolean(plain?.includes('"tools"'))
       const routed = routedBody(plain, path, headers, Object.keys(table).length ? table : null)
       if (routed) {
         const local = routed.route.provider === "local"
@@ -296,14 +394,32 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
           // Only the body, its type and the person's own key for that provider: never the device token or Kriya's headers
           let answer
           let payload = routed.body
-          const send = (payload) =>
-            fetchImpl(`${route.url}/chat/completions`, {
-              method: "POST",
-              headers: { "content-type": "application/json", accept: headers.accept ?? "*/*", ...(route.key && { authorization: `Bearer ${route.key}` }) },
-              body: payload,
-              signal: upstream.signal,
-              redirect: "error",
-            })
+          const identity = req.headers["x-kriya-request-id"]
+          const requestId = typeof identity === "string" && /^[a-f0-9-]{36}$/.test(identity) ? identity : undefined
+          const report = (answer, outcome, status, finished = false) => {
+            const transport = outcome === "aborted" || outcome === "failed" ? outcome : "delivered"
+            const providerOutcome = finished || answer?.prompt !== undefined ? "completed" : status >= 400 ? "failed" : "unknown"
+            const billing = local ? "local" : answer?.cost === undefined ? "unpriced" : answer.byok ? "fee-only" : "reported"
+            onAnswer?.({provider:route.provider, model:route.model, answer, outcome, status, requestId,
+              ...(outcome || requestId || billing==="unpriced" ? {transport,providerOutcome,billing} : {})})
+          }
+          const send = async (payload) => {
+            let response
+            try {
+              response = await dispatch(`${route.url}/chat/completions`, {
+                method: "POST",
+                headers: { "content-type": "application/json", accept: headers.accept ?? "*/*", ...(route.key && { authorization: `Bearer ${route.key}` }) },
+                body: payload,
+                signal: upstream.signal,
+                redirect: "error",
+              })
+            } catch (error) {
+              if (!error?.paused) report(null, upstream.signal.aborted ? "aborted" : "failed")
+              throw error
+            }
+            if (!response.ok) report(null, "failed", response.status)
+            return response
+          }
           try {
             payload = local ? withThinking(routed.body) : routed.body
             answer = await send(payload)
@@ -326,9 +442,7 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
             // OpenRouter's 402 in_flight_budget_exhausted: the key's credit is held by requests still running, so this
             // one was refused before generating anything, and it settles in seconds (a real run's turn ended on it).
             // Waits and asks again a few times; any other 402 (no credit) is passed on as it came
-            // A 429 (rate limit) is the same kind of refusal: nothing was generated, so it's asked again too
-            let waited = 0
-            for (let tries = 0; !local && (answer.status === 402 || answer.status === 429) && tries < IN_FLIGHT_TRIES; tries++) {
+            for (let tries = 0; !local && answer.status === 402 && tries < IN_FLIGHT_TRIES; tries++) {
               const status = answer.status
               const text = await answer.text().catch(() => "")
               const after = Number(answer.headers.get("retry-after"))
@@ -340,36 +454,53 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
               answer = new Response(text, { status, headers: kept })
               if (status === 402 && !/in_flight_budget_exhausted/.test(text)) break
               const wait = Math.min(Number.isFinite(after) && after > 0 ? after * 1000 : retryMs * 2 ** tries, IN_FLIGHT_MAX_WAIT_MS)
-              // Longer than DSH waits for an answer: it would read the silence as a timeout and start the round again (R4-01)
-              if (status === 429 && (waited += wait) > outageMs) break
-              // Each refusal that is asked again still tells the governor (it backs off on 429s)
-              if (modelCall && status === 429) governor.observe(status, routed.id)
-              log(`relay: ${route.provider} ${status === 429 ? "is rate-limiting this key" : "is still settling this key's other requests"}; asking again in ${Math.round(wait / 1000)} s`)
+              log(`relay: ${route.provider} is still settling this key's other requests. Waiting ${wait} ms`)
               await sleep(wait, undefined, { signal: upstream.signal })
               answer = await send(payload)
             }
           } catch (e) {
             if (e?.name === "AbortError") return
+            if (e?.paused) return error(400,message(e.paused, gate.id))
             log(`relay: ${local ? "the local model server" : route.provider} didn't answer (${e?.cause?.code ?? e?.name ?? "error"})`)
+            if (chat) return pause(null,routed.id)
             return error(502, local ? `Your local model server at ${route.url} isn't answering; start it again, or restart kriya without --local-model.` : `${new URL(route.url).host} isn't answering; try again, or choose another model.`)
           }
+          if (chat && (answer.status === 408 || answer.status === 429 || answer.status >= 500)) return pause(answer,routed.id)
           const out = {}
           answer.headers.forEach((value, name) => {
             if (!DROP_RESPONSE.has(name)) out[name] = value
           })
           if (modelCall) governor.observe(answer.status, routed.id)
           res.writeHead(answer.status, out)
-          if (!answer.body) return res.end()
+          if (!answer.body) {
+            if (answer.ok) report(null, "uncounted", answer.status)
+            return res.end()
+          }
           // Counts only, from the answer's own usage figures: never its text
           // A small local model's tool calls, repaired before DSH reads them (src/local-stream.js); an own model's only
           // when its arguments don't parse (passthrough: a valid stream is forwarded byte for byte)
           const repaired = answer.ok && /event-stream/i.test(answer.headers.get("content-type") ?? "") && payload.includes('"tools"') ? answer.body.pipeThrough(repairingStream({ passthrough: !local })) : answer.body
-          const counted = answer.ok ? repaired.pipeThrough(counting((end) => {
+          if (!answer.ok) return await pipeline(Readable.fromWeb(repaired), res)
+          // A client can disconnect after reading usage but before TransformStream.flush.
+          // Keep the observed tail and settle exactly once, including cancellation.
+          let end = "", outcome = "uncounted"
+          const counted = repaired.pipeThrough(counting(text => { end = text }, /application\/json/i.test(answer.headers.get("content-type") ?? "")))
+          try {
+            return await pipeline(Readable.fromWeb(counted), res)
+          } catch (error) {
+            outcome = upstream.signal.aborted ? "aborted" : "failed"
+            throw error
+          } finally {
             const u = usageOf(end)
             onUsage({ provider: route.provider, model: route.model, requests: 1, inputTokens: u?.inputTokens ?? 0, outputTokens: u?.outputTokens ?? 0, ...(u?.reportedCostMicroUsd !== undefined && { reportedCostMicroUsd: u.reportedCostMicroUsd }) })
-            onAnswer?.({ provider: route.provider, model: route.model, answer: answerOf(end) })
-          }, /application\/json/i.test(answer.headers.get("content-type") ?? ""))) : answer.body
-          return await pipeline(Readable.fromWeb(counted), res)
+            const detail = answerOf(end)
+            if (!local) {
+              if (detail?.cost === undefined || detail.byok) counts.partial = true
+              else counts.reported = (counts.reported ?? 0n) + BigInt(detail.cost)
+            }
+            report(detail ?? { id: uncountedId(end) }, detail && outcome === "uncounted" ? undefined : outcome, answer.status,
+              /^data:\s*\[DONE\]\s*$/m.test(end))
+          }
         }
         // The daily cap's pause is for the person's own paid keys only (a routed model that isn't local)
         if (!(await admit(local ? routed.route.url : null, !local, routed.id))) return
@@ -387,9 +518,9 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
           h["content-type"] = "text/plain; charset=us-ascii"
           h["x-kriya-body"] = BODY_ENCODING
         }
-        return fetchImpl(`${origin}${req.url}`, { method: req.method, headers: h, body: sent, signal: upstream.signal, redirect: "manual" })
+        return dispatch(`${origin}${req.url}`, { method: req.method, headers: h, body: sent, signal: upstream.signal, redirect: "manual" })
       }
-      /** One request through an outage: waits while nothing can connect, and tries a dead pooled connection once more */
+      /** Only non-generation reads can run again on connection failure. */
       const send = async (encoded) => {
         const began = now()
         let waiting = false
@@ -402,6 +533,7 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
           } catch (e) {
             const code = e?.cause?.code
             if (upstream.signal.aborted) throw e
+            if (chat || !["GET","HEAD"].includes(req.method)) throw e
             if (DEAD_SOCKET.has(code) && !retried) {
               retried = true
               continue
@@ -435,8 +567,10 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
           return reply(400, blockedAnswer(block.requestId))
         }
       }
+      if (chat && (answer.status === 408 || answer.status === 429 || answer.status >= 500)) return pause(answer)
+      if (chat) counts.partial = true
       if (answer.status === 403 && /text\/html/i.test(answer.headers.get("content-type") ?? ""))
-        return error(502, "Kriya answered with a web page instead of an answer; try again in a minute.")
+        return chat ? pause(answer) : error(502, "Kriya answered with a web page instead of an answer; try again in a minute.")
       const out = {}
       answer.headers.forEach((value, name) => {
         if (!DROP_RESPONSE.has(name)) out[name] = value
@@ -448,8 +582,13 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
       const toolStream = answer.ok && req.method === "POST" && path.endsWith("/chat/completions") && /event-stream/i.test(answer.headers.get("content-type") ?? "") && Boolean(plain?.includes('"tools"'))
       await pipeline(Readable.fromWeb(toolStream ? answer.body.pipeThrough(repairingStream({ passthrough: true })) : answer.body), res)
     } catch (e) {
+      if (e?.paused) return error(400,message(e.paused, gate.id))
       // DSH hung up: before an answer it's an abort, during one the stream closes early
       if (e?.name === "AbortError" || e?.code === "ERR_STREAM_PREMATURE_CLOSE") return
+      if (chat) {
+        log(`relay: connection to Kriya dropped (${e?.cause?.code ?? "NETWORK"}). Provider paused`)
+        return pause()
+      }
       // The code only: a fetch TypeError's message can quote a header. DSH retries on the 502 below
       log(`relay: connection to Kriya dropped (${e?.cause?.code ?? e?.name ?? "error"}); retrying`)
       error(502, `Couldn't reach Kriya (${e?.cause?.code ?? e?.name ?? "network error"}).`)
@@ -463,6 +602,7 @@ export async function startGatewayProxy({ target = null, offline = null, encode,
   return {
     url: `http://127.0.0.1:${port}`,
     encoding: () => support.on,
+    outage: fallback,
     close: () =>
       new Promise((done) => {
         server.closeAllConnections?.()

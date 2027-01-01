@@ -126,6 +126,8 @@ button.kh-vd-tool:hover, .kh-vd-tool[aria-expanded="true"] { background: var(--d
 .kh-vd-acts:has(> .quiet:first-child) { margin-left: -12px; }
 .kh-vd-warn { padding: 10px 14px; border-radius: 12px; background: var(--dsw-alias-state-warn-tertiary); font-size: 13px; line-height: 19px; }
 
+.kh-vd-drawer input[type="file"], .kh-vd-drawer input::file-selector-button { min-height: 44px; max-width: 100%; }
+.kh-vd-drawer label:has(input[type="checkbox"]) { display: flex; align-items: center; min-height: 44px; gap: 8px; }
 .kh-vd-drawer input[type="checkbox"] { width: 18px; height: 18px; margin: 0; accent-color: var(--dsw-alias-link); }
 /* The drawer */
 .kh-vd-drawer { box-sizing: border-box; position: fixed; inset: 0 0 0 auto; width: min(600px, 100vw); height: auto; max-width: none; max-height: none; margin: 10px; padding: 0; border: 0; border-radius: 24px; overflow: hidden; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3), 0 30px 80px -30px rgb(0 0 0 / .5); font-size: 14px; line-height: 1.5; }
@@ -946,7 +948,427 @@ button.kh-vd-tool:hover, .kh-vd-tool[aria-expanded="true"] { background: var(--d
       )
     }
 
+    function FootageIndex({ project, onClose }) {
+      const [work, run] = useWork()
+      const [file, pick] = useState(project.footage[0]?.file ?? "")
+      const [query, search] = useState("")
+      const [cues, setCues] = useState([])
+      const [every, sample] = useState(30)
+      const [info, report] = useState({})
+      const [frames, show] = useState([])
+      const [plan, preview] = useState(null)
+      const ask = (action, fields) => call({ action: "index." + action, project: project.id, file, ...fields })
+      const update = async () => report(await ask("inspect"))
+      useEffect(() => {
+        run(update)
+      }, [file])
+      const options = { every, cues, authorized: true, resume: true }
+      const prepare = (action) =>
+        run(async () => {
+          preview(null)
+          const result = await ask(action === "delete" ? "inspect" : "preview", options)
+          preview({ ...result, action })
+        })
+      const apply = () =>
+        run(async () => {
+          preview(null)
+          show([])
+          const result = await ask(plan.action, { ...options, preview: plan.preview })
+          report({ ...(await ask("inspect")), ...result })
+        })
+      return h(
+        Drawer,
+        {
+          title: "Search footage locally",
+          onClose,
+          about: "Sampled frames only. Verify names and quotes against the original. No media is sent to a model.",
+          footer: work.busy
+            ? h(Btn, { onClick: () => ask("cancel").catch(() => {}) }, "Cancel indexing")
+            : plan
+              ? h(Btn, { onClick: apply, kind: "primary" }, plan.action === "delete" ? "Delete derived files" : "Build or resume")
+              : null,
+        },
+        h(
+          Field,
+          { label: "Original" },
+          h(
+            "select",
+            {
+              className: "kh-page-ctl",
+              value: file,
+              disabled: work.busy,
+              onChange: (e) => {
+                pick(e.target.value)
+                preview(null)
+                show([])
+                setCues([])
+                report({})
+              },
+            },
+            project.footage.map((c) => h("option", { key: c.file, value: c.file }, c.file)),
+          ),
+        ),
+        h(
+          "p",
+          { role: "status" },
+          `${info.state ?? "Reading"} · ${((info.used ?? 0) / 1048576).toFixed(2)} of ${(info.quota ?? 0) / 1048576} MiB for this project · Transcript ${info.transcript ?? "absent"}`,
+        ),
+        work.error ? h(Alert, { bad: true }, work.error) : null,
+        h(
+          Field,
+          { label: "Sample every N frames, including first and last" },
+          h("input", {
+            className: "kh-page-ctl",
+            type: "number",
+            min: 1,
+            value: every,
+            disabled: work.busy,
+            onChange: (e) => {
+              sample(Number(e.target.value))
+              preview(null)
+            },
+          }),
+        ),
+        h(
+          Field,
+          { label: "Optional · I authorize this timed text (JSON array of startMs, endMs and text in source time)" },
+          h("input", {
+            key: file,
+            type: "file",
+            accept: ".json",
+            disabled: work.busy,
+            onChange: (e) => {
+              const upload = e.target.files[0]
+              preview(null)
+              setCues([])
+              if (upload)
+                run(async () => {
+                  if (upload.size > 2000000) throw Error("Choose up to 2 MB of timed text.")
+                  setCues(JSON.parse(await upload.text()))
+                })
+            },
+          }),
+        ),
+        h(
+          "div",
+          { className: "kh-page-row" },
+          h(Btn, { disabled: work.busy, onClick: () => prepare("build") }, "Preview writes"),
+          h(Btn, { disabled: work.busy || !info.dependents?.length, onClick: () => prepare("delete") }, "Review deletion"),
+        ),
+        plan
+          ? h(
+              "p",
+              null,
+              plan.action === "delete"
+                ? `Delete the local manifest and ${plan.dependents.length / 3} sets of postings, proxies and sheets for ${file}? Saved frame handles will stop working. The original stays.`
+                : `Write ${plan.writes.join(", ")} locally. Reuse verified shards only. Stop at the project quota.`,
+            )
+          : null,
+        h(Field, { label: "Words or tags" }, h("input", { className: "kh-page-ctl", value: query, onChange: (e) => search(e.target.value) })),
+        h(
+          Btn,
+          {
+            disabled: work.busy,
+            onClick: () =>
+              run(async () => {
+                show([])
+                preview(null)
+                report({ ...info, ...(await ask("search", { query })) })
+              }),
+          },
+          "Search",
+        ),
+        frames.map((f) => h("img", { key: f.sourcePts, src: "data:image/jpeg;base64," + f.jpeg, alt: "Original at PTS " + f.sourcePts })),
+        info.hits?.map((hit) =>
+          h(
+            "div",
+            { key: hit.handle, className: "kh-page-row" },
+            h("span", null, `[${hit.ptsIn}, ${hit.ptsOut}) × ${hit.timeBase.join("/")} s · ${hit.coverage} · ${hit.snippet}`),
+            h(
+              Btn,
+              {
+                disabled: work.busy,
+                onClick: () =>
+                  run(async () => {
+                    const result = await ask("expand", { handles: [hit.handle], adjacent: 1, images: 3, bytes: 500000, text: 0 })
+                    show(result.frames ?? [])
+                    if (!result.frames?.length) throw Error("Original unavailable or changed. Check the source.")
+                  }),
+              },
+              "Check ±1 frame · 500 KB",
+            ),
+          ),
+        ),
+      )
+    }
+
+    function Motion({ project, onClose }) {
+      const [work, run] = useWork()
+      const [source, edit] = useState("")
+      const [review, show] = useState(null)
+      const [result, report] = useState(null)
+      const [master, choose] = useState("")
+      const inspect = () => run(async () => {
+        report(null)
+        show(await call({ action: "motion.inspect", project: project.id, job: JSON.parse(source) }))
+      })
+      const preview = (verify) => run(async () => {
+        const baseline = verify ? { reviewHash: review.reviewHash, baselineHash: result.baselineHash } : undefined
+        report(await call({ action: "motion.preview", project: project.id, job: JSON.parse(source), reviewed: true,
+          approval: review.reviewHash, baseline, master: verify ? master : undefined }))
+      })
+      return h(Drawer, {
+        title: "Motion preview", onClose,
+        about: "Review every layer, input and licence before running original components. Use public display text only.",
+        footer: work.error ? h(Alert, { bad: true }, work.error) : null,
+      },
+        h(Field, { label: "Component JSON" }, h("textarea", { className: "kh-page-ctl", rows: 12, value: source, disabled: work.busy,
+          onChange: e => { edit(e.target.value); show(null); report(null) } })),
+        h(Btn, { disabled: work.busy || !source, onClick: inspect }, "Inspect without running"),
+        review ? h("p", { style: { overflowWrap: "anywhere" } }, review.environment.join(" · "), " · ", review.reviewHash) : null,
+        review ? h(Btn, { disabled: work.busy, onClick: () => preview(false) }, "I reviewed this original component · Preview") : null,
+        result?.poster ? h("img", { src: "data:image/png;base64," + result.poster, alt: "First captured frame", style: { maxWidth: "100%" } }) : null,
+        result ? h("p", { role: "status" }, result.recovery || [result.state, ...(result.issues || []).slice(0,10)].join(" · ")) : null,
+        result?.baselineHash && !result.fullFrame ? h(React.Fragment, null,
+          h("p", { style: { overflowWrap: "anywhere" } }, result.hashes.length + " frames · " + result.baselineHash),
+          h(Field, { label: "Encoded project file" }, h("select", { className: "kh-page-ctl", value: master, onChange: e => choose(e.target.value) },
+            h("option", { value: "" }, "Choose a file"), project.made.map(m => h("option", { key: m.file, value: m.file }, m.file)))),
+          h(Btn, { disabled: work.busy || !master, onClick: () => preview(true) }, "Approve baseline and check timing")
+        ) : null,
+      )
+    }
+
+    function Sources({ project, onClose }) {
+      const [work, run] = useWork()
+      const [items, show] = useState([])
+      const [batch, preview] = useState([])
+      const [originals, select] = useState({})
+      const [query, filter] = useState({})
+      const [scope, change] = useState({ realEvent: true, use: "editorial" })
+      const [reviewer, sign] = useState("")
+      const [ids, pick] = useState([])
+      const [result, report] = useState(null)
+      const send = (action, fields = {}) => call({ action: "rights." + action, project: project.id, ...fields })
+      const search = async () => show((await send("search", { query })).items)
+      useEffect(() => {
+        run(search)
+      }, [])
+      const fields = (object, setter, labels) =>
+        Object.entries(labels).map(([key, label]) =>
+          h(
+            Field,
+            { key, label },
+            h("input", {
+              className: "kh-page-ctl",
+              type: ["from", "to"].includes(key) ? "date" : "text",
+              value: object[key] ?? "",
+              onChange: (e) => {
+                setter({ ...object, [key]: e.target.value })
+                report(null)
+              },
+            }),
+          ),
+        )
+      const button = (label, fn, disabled = false) =>
+        h(
+          Btn,
+          {
+            disabled: disabled || work.busy,
+            onClick: () =>
+              run(async () => {
+                report(null)
+                await fn()
+              }),
+          },
+          label,
+        )
+      const load = (file) =>
+        run(async () => {
+          preview([])
+          select({})
+          if (!file || file.size > 524288) throw new Error("Choose a JSON catalogue up to 512 KiB.")
+          const rows = JSON.parse(await file.text())
+          if (!Array.isArray(rows) || !rows.length || rows.length > 100 || rows.some((a) => typeof a?.sourceId !== "string"))
+            throw new Error("Choose an array of 1–100 entries with source IDs.")
+          preview(rows)
+        })
+      const review = (a, action) => async () => {
+        const out = await send(action, { ids: [a.sourceId], scope, reviewer, confirm: true, review: a.review })
+        report(out)
+        pick([])
+        await search()
+      }
+      return h(
+        Drawer,
+        {
+          title: "Sources and rights",
+          about: "Review local photographs for one variant. Page links are leads only.",
+          onClose,
+          footer: h(
+            React.Fragment,
+            null,
+            work.error
+              ? h(Alert, { bad: true }, work.error)
+              : result
+                ? h(
+                    Alert,
+                    { bad: result.state && result.state !== "pass" },
+                    result.deleted ? "Record removed" : result.state + " · " + result.reason,
+                    result.credits?.length
+                      ? h(
+                          "ul",
+                          null,
+                          result.credits.map((c, i) => h("li", { key: i }, c)),
+                        )
+                      : null,
+                  )
+                : null,
+            button("Check variant and list credits", async () => report(await send("pack", { scope, ids })), !ids.length),
+          ),
+        },
+        h("h3", null, "Import or renew"),
+        h(
+          "p",
+          null,
+          "Choose a licensed local catalogue or agency export. Add originals with Add footage first. Import replaces matching IDs and clears their approvals. Leave the selection blank to keep the previous original.",
+        ),
+        h(
+          "details",
+          null,
+          h("summary", null, "JSON example"),
+          h(
+            "pre",
+            { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } },
+            JSON.stringify(
+              [
+                {
+                  sourceId: "A",
+                  originKind: "agency",
+                  canonicalPage: "https://example.org/photo",
+                  creator: "Lee",
+                  event: "Final",
+                  place: "Rome",
+                  captureWindow: ["2020-01-01", "2020-01-02"],
+                  publicationDate: "2020-01-03",
+                  licenseRef: "L",
+                  termsDigest: "SHA-256 of private terms in lowercase hex",
+                  permittedUses: ["editorial"],
+                  territories: ["IT"],
+                  expires: "2028-12-31",
+                  credit: "Photo by Lee",
+                  releaseState: "cleared",
+                },
+              ],
+              null,
+              2,
+            ),
+          ),
+        ),
+        h("input", { type: "file", accept: ".json", disabled: work.busy, onChange: (e) => load(e.target.files[0]) }),
+        batch.map((a, i) =>
+          h(
+            Field,
+            { key: i, label: a.sourceId + " · " + String(a.event ?? "") },
+            h(
+              "select",
+              {
+                className: "kh-page-ctl",
+                value: originals[a.sourceId] ?? "",
+                onChange: (e) => select({ ...originals, [a.sourceId]: e.target.value || undefined }),
+              },
+              h("option", { value: "" }, "Keep previous or lead only"),
+              project.footage.filter((c) => /\.(png|jpe?g|webp|gif)$/i.test(c.file)).map((c) => h("option", { key: c.file, value: c.file }, c.file)),
+            ),
+          ),
+        ),
+        batch.length
+          ? button("Import " + batch.length + " records", async () => {
+              show((await send("import", { items: batch, originals })).items)
+              preview([])
+              filter({})
+              pick([])
+            })
+          : null,
+        h("h3", null, "Search catalogue"),
+        fields(query, filter, { event: "Event", from: "Captured from", to: "Captured through", place: "Place", creator: "Creator", sourceId: "Source ID" }),
+        button("Search", async () => {
+          pick([])
+          await search()
+        }),
+        h("h3", null, "Variant scope"),
+        fields(scope, change, { variant: "Variant", event: "Required event", channel: "Channel", territory: "Territory" }),
+        h(
+          Field,
+          { label: "Use" },
+          h(
+            "select",
+            {
+              className: "kh-page-ctl",
+              value: scope.use,
+              onChange: (e) => {
+                change({ ...scope, use: e.target.value })
+                report(null)
+              },
+            },
+            ["editorial", "commercial"].map((x) => h("option", { key: x }, x)),
+          ),
+        ),
+        h(
+          "label",
+          null,
+          h("input", {
+            type: "checkbox",
+            checked: scope.realEvent,
+            onChange: (e) => {
+              change({ ...scope, realEvent: e.target.checked })
+              report(null)
+            },
+          }),
+          " Requires a real event",
+        ),
+        h(Field, { label: "Reviewer" }, h("input", { className: "kh-page-ctl", value: reviewer, onChange: (e) => sign(e.target.value) })),
+        items.map((a) =>
+          h(
+            "section",
+            { key: a.sourceId, style: { overflowWrap: "anywhere" } },
+            h("h3", null, a.sourceId + " · " + a.event + " · " + a.originKind),
+            h("p", null, a.creator + " · " + a.place + " · Captured " + a.captureWindow.join(" – ") + " · Published " + (a.publicationDate || "unknown")),
+            a.canonicalPage ? h("a", { href: a.canonicalPage, target: "_blank", rel: "noopener noreferrer" }, "Source page") : null,
+            h(
+              "p",
+              null,
+              [a.file, a.licenseRef, a.credit, a.permittedUses.join(", "), a.territories.join(", "), "Expires " + a.expires, "Release " + a.releaseState].join(
+                " · ",
+              ),
+            ),
+            h("p", { className: "kh-page-dim" }, "Terms digest " + a.termsDigest),
+            a.duplicate.length ? h("p", null, "Same bytes as " + a.duplicate.join(", ")) : null,
+            a.issues.length ? h(Alert, { bad: true }, a.issues.join(". ")) : null,
+            h("p", null, "Recorded reviews affected by removal or renewal — " + (a.approvals.map((x) => x.variant + " (" + x.reviewer + ")").join(", ") || "none")),
+            h(
+              "label",
+              null,
+              h("input", {
+                type: "checkbox",
+                checked: ids.includes(a.sourceId),
+                onChange: (e) => {
+                  pick(e.target.checked ? [...ids, a.sourceId] : ids.filter((id) => id !== a.sourceId))
+                  report(null)
+                },
+              }),
+              " Include in variant",
+            ),
+            button("Confirm original, terms and scope", review(a, "approve"), !reviewer || !!a.issues.length),
+            h("details", null, h("summary", null, "Remove source record"), button("Delete record and reviews, keep original", review(a, "delete"))),
+          ),
+        ),
+      )
+    }
+
     function Project({ data, one, error }) {
+      const [indexing, setIndexing] = useState(false)
+      const [motion, setMotion] = useState(false)
+      const [sources, setSources] = useState(false)
       const [picked, setPicked] = useState(null)
       const [over, setOver] = useState(false)
       const [going, setGoing] = useState(null)
@@ -982,11 +1404,14 @@ button.kh-vd-tool:hover, .kh-vd-tool[aria-expanded="true"] { background: var(--d
         },
         over ? h("div", { className: "kh-vd-over" }, h("b", { className: "kh-vd-name" }, "Drop to copy into footage")) : null,
         back,
+        indexing ? h(FootageIndex, { key: one.id, project: one, onClose: () => setIndexing(false) }) : null,
+        motion ? h(Motion, { key: one.id, project: one, onClose: () => setMotion(false) }) : null,
+        sources ? h(Sources, { key: one.id, project: one, onClose: () => setSources(false) }) : null,
         h(
           "div",
           { className: "kh-page-head" },
           h("div", null, h("h2", { className: "kh-vd-name lead" }, one.name), h("span", { className: "kh-page-dim kh-vd-mono" }, one.folder)),
-          h("div", { className: "kh-page-row" }, h("input", { ref: files, type: "file", multiple: true, hidden: true, accept: "video/*,audio/*,image/*,.mkv,.mxf,.braw,.r3d", onChange: (e) => (add([...e.target.files]), (e.target.value = "")) }), h(Btn, { disabled: work.busy, onClick: () => files.current.click() }, "Add footage"), h(Btn, { kind: "quiet", onClick: () => setLeaving(!leaving), "aria-expanded": leaving }, "Remove")),
+          h("div", { className: "kh-page-row" }, h("input", { ref: files, type: "file", multiple: true, hidden: true, accept: "video/*,audio/*,image/*,.mkv,.mxf,.braw,.r3d", onChange: (e) => (add([...e.target.files]), (e.target.value = "")) }), h(Btn, { disabled: work.busy, onClick: () => files.current.click() }, "Add footage"), h(Btn, { onClick: () => setSources(true) }, "Sources"), h(Btn, { onClick: () => setMotion(true) }, "Motion preview"), h(Btn, { disabled: !one.footage.length, onClick: () => setIndexing(true) }, "Search footage"), h(Btn, { kind: "quiet", onClick: () => setLeaving(!leaving), "aria-expanded": leaving }, "Remove")),
         ),
         error ? h(Alert, { bad: true, action: h(Btn, { onClick: poll }, "Try again") }, error) : null,
         leaving ? h(Alert, { action: h("span", { className: "kh-page-row" }, h(Btn, { kind: "quiet", onClick: () => setLeaving(false) }, "Keep"), h(Btn, { onClick: () => run(async () => (await call({ action: "project.remove", id: one.id }), set({ project: null, one: null }), poll())) }, "Remove from Video")) }, "It leaves this list. The folder and everything in it stay as they are.") : null,

@@ -105,9 +105,34 @@ const steady = (env) => env.KRIYA_CONTEXT_ENGINE === "on"
 const EVERY_FAMILY = Object.freeze([...HEAVY_FAMILIES, ...JOB_FAMILIES])
 
 /** The families hidden until called for; without the context engine, the first four, as before H4-25 */
-export const heavyFamilies = (env = process.env) => (steady(env) ? EVERY_FAMILY : HEAVY_FAMILIES)
+export const heavyFamilies = (env = process.env) => (searchable(env) ? focusedFamilies : steady(env) ? EVERY_FAMILY : HEAVY_FAMILIES)
 
-const calledFor = (text, tuned, env) => heavyFamilies(env).filter(([, words]) => (tuned && otherScript(text)) || words.test(String(text ?? "")))
+// With recovery available, a SQL schema is not a deployment and code review needn't post to GitHub.
+const searchable = (env) => steady(env) && env.KRIYA_TOOL_SEARCH === "on"
+const focused = [
+  [/^supabase_/, /\b(supabase|postgres\w*|rls|migrations?)\b/i],
+  [/^(deploy|provider|render(?!_widget$)|vercel)(_|$)/, /\b(deploy\w*|render|vercel|hosting|staging|provider|release|go live)\b/i],
+  [/^gh_pr_write$/, /\b(github|gh|prs?|pull requests?|push\w*|merge\w*)\b/i],
+]
+const focusedFamilies = [...EVERY_FAMILY.filter(([re]) => !re.test("supabase_projects") && !re.test("gh_pr_write")), ...focused]
+// A checklist is not an instruction to drive a browser or operate a hosted DB.
+// For structured roadmap prompts use the requested scope, not the repo manual.
+export function toolIntent(text, env) {
+  const request = String(text ?? "")
+  if (!searchable(env)) return request
+  const scope = request.split(/^##\s+(?:session|task) scope\b:?/im)[1]?.split(/^##\s/m, 1)[0]
+  return (scope ?? request)
+    .replace(/\bsupabase\s+db\s+reset\b|\b(?:pnpm|npm|yarn)\s+(?:run\s+)?e2e\b|\bapps?\//gi, " ")
+    .replace(/\b(?:previous handoff|during this conversation)\b/gi, " ")
+}
+const calledFor = (text, tuned, env) => {
+  const intent = toolIntent(text, env)
+  return heavyFamilies(env).filter(([, words]) => (tuned && otherScript(intent)) || words.test(intent))
+}
+// The heavy mask already identifies the families. Never lift an independent policy denial.
+export const searchableBuiltins = (schemas, hidden, policy) =>
+  schemas.filter(t => !t.name.startsWith("mcp__") && hidden.includes(t.name) && !policy.includes(t.name))
+
 const outside = (names, open, env) => names.filter((name) => heavyFamilies(env).some((family) => family[0].test(name) && !open.has(family)))
 
 /** The tools a lead whose latest message is `text` doesn't need: heavy families its words don't call for */
@@ -124,6 +149,9 @@ export function leadBelt(env = process.env) {
   let inUse = new Set()
   let stretch
   return {
+    reveal(name) {
+      for (const family of heavyFamilies(env)) if (family[0].test(name)) open.add(family)
+    },
     /** A tool ran: its family is in use */
     used(name) {
       for (const family of heavyFamilies(env)) if (family[0].test(name)) inUse.add(family)

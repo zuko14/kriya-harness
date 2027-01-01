@@ -1,6 +1,8 @@
 import { globSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs"
 import { join, posix, sep } from "node:path"
 
+import { runtimeCurrent } from "./check-runtime.js"
+import { confirmedCheck } from "./verify.js"
 import { snapshot, trackedRoot } from "./checkpoints.js"
 import { SECRET_RULES } from "./gates/detectors.js"
 import { sendsOut } from "./outward.js"
@@ -421,7 +423,7 @@ export async function contentOf(root) {
  * Remembers that a command ran here, if CI runs it too.
  * @param {{ dir?: string, content?: string }} [more] the folder it ran in, and the files it saw (contentOf before it began)
  */
-export async function recordRan(root, command, exitCode, { dir = "", content, now = () => new Date() } = {}) {
+export async function recordRan(root, command, exitCode, { dir = "", content, runtime, now = () => new Date() } = {}) {
   const ci = readCi(root)
   const covered = ciCovers(root, command, dir, ci)
   if (!covered.length) return
@@ -430,7 +432,9 @@ export async function recordRan(root, command, exitCode, { dir = "", content, no
   const kept = readRan(root)
   const commands = Object.fromEntries(Object.entries(kept.commands).filter(([key]) => wanted.has(key)))
   // A chain that failed doesn't say which part did, so none of it is a pass
-  for (const key of covered) commands[key] = { ok: exitCode === 0, content: seen, at: now().toISOString() }
+  const selected = confirmedCheck(root, { discover: false })
+  const proved = selected?.runtime && command === selected.command && runtime && runtimeCurrent(runtime, { ...selected, cwd: join(root,dir) })
+  for (const key of covered) commands[key] = { ...(proved && { runtime }), ok: exitCode === 0, content: seen, at: now().toISOString() }
   writeRan(root, { ...kept, commands })
 }
 
@@ -448,7 +452,8 @@ const fits = (wanted, has) => {
 export async function ciDiff(root, { platform = process.platform, env = process.env, probe = probeTools } = {}) {
   const ci = readCi(root)
   const ran = readRan(root)
-  const [tools, content] = await Promise.all([ci.runtimes.length ? probe([...new Set(ci.runtimes.map((r) => r.tool))]) : {}, Object.keys(ran.commands).length ? contentOf(root) : undefined])
+  const selected = confirmedCheck(root, { discover: false })
+  const [tools, content] = await Promise.all([ci.runtimes.length && !selected?.runtime ? probe([...new Set(ci.runtimes.map((r) => r.tool))]) : {}, Object.keys(ran.commands).length ? contentOf(root) : undefined])
   return {
     present: ci.files.length > 0,
     runtimes: ci.runtimes.map(({ tool, version, jobs }) => ({ tool, ci: version, here: tools[tool]?.version ?? null, same: Boolean(tools[tool]?.version && fits(version, tools[tool].version)), jobs })),
@@ -458,6 +463,10 @@ export async function ciDiff(root, { platform = process.platform, env = process.
       .map(({ kind: _kind, ...c }) => {
         const runs = leaves(root, c.run, c.dir).map((l) => ran.commands[keyOf(l)])
         const state = !runs.length || runs.some((r) => !r) ? "never" : runs.some((r) => !r.ok) ? "failed" : content && runs.every((r) => r.content === content) ? "passed" : "older"
+        // A package script, subset or equivalent-looking chain cannot attest to an exact CI launch.
+        if (state === "passed" && selected?.runtime && c.run === selected.command &&
+            !runs.every(r => r.runtime && runtimeCurrent(r.runtime, { ...selected, cwd: join(root,c.dir) })))
+          return { ...c, state: "older", reason: "runtime evidence missing or stale" }
         return { ...c, state }
       }),
     outward: ci.commands.filter((c) => c.kind === "outward").map((c) => c.run),

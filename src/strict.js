@@ -1,3 +1,4 @@
+import { compareSyntax } from "./syntax-evidence.js"
 import { spawnSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { dirname, join, matchesGlob, posix, relative } from "node:path"
@@ -348,4 +349,11 @@ export function ladder(root, changed, tests = [], neighbours = [], platform = pr
   rungs.push(...affected.map((r) => ({ ...r, ...(all && { targeted: true }) })))
   // Slower, so after the tests of the code itself: a failure there costs seconds, not minutes
   return [...rungs, ...runs(mine(neighbours), "neighbouring tests")]
+}
+
+// Observation only. Keep the original-test barrier and weakening checks independent.
+export function assertionReview(path, before, after) {
+  if (!/\.[cm]?[jt]sx?$/.test(path)) return
+  const review = compareSyntax(path, before ?? "", after ?? "")
+  if (review.parseState === "unknown" || review.unmatched.length) return review
 }

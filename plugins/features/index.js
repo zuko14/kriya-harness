@@ -69,7 +69,7 @@ export function recorder({ cwdOf, parentOf = () => undefined, sections = new Map
   const measured = (cwd, id, options) => {
     try {
       cache.request(id, options)
-      const { chars, total, images, tools, results } = composition(options, sections)
+      const { chars, total, images, tools, results, toolCount, deferredTools } = composition(options, sections)
       const belt = JSON.stringify(tools)
       if (belts.get(id) !== belt) {
         belts.delete(id)
@@ -78,7 +78,7 @@ export function recorder({ cwdOf, parentOf = () => undefined, sections = new Map
         const rows = Object.entries(tools)
         for (let i = 0; i === 0 || i < rows.length; i += MAX_LIST) write(cwd, id, "belt", { part: i / MAX_LIST + 1, tools: Object.fromEntries(rows.slice(i, i + MAX_LIST)) })
       }
-      return { chars: total, ...(images && { images }), parts: Object.fromEntries(Object.entries(chars).filter(([, n]) => n)), results: biggest(results) }
+      return { toolSchemaCount: toolCount - deferredTools, chars: total, ...(images && { images }), parts: Object.fromEntries(Object.entries(chars).filter(([, n]) => n)), results: biggest(results) }
     } catch {
       // Measuring never stops a request
       return undefined

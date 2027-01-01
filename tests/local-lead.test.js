@@ -310,7 +310,7 @@ test("LL-16: a builder's prompt without a diagnosis is as before", () => {
   assert.match(builderPrompt(plan, 1, { ...previous, diagnosis: "Cause: X" }), /Cause: X/)
 })
 
-test("LL-17: a paid provider's 429 is asked again after Retry-After; a local server's error is never retried", async () => {
+test("LL-17: a paid provider's 429 pauses the task before any transfer", async () => {
   let paid = 0
   let local = 0
   const server = createServer(async (req, res) => {
@@ -329,11 +329,10 @@ test("LL-17: a paid provider's 429 is asked again after Retry-After; a local ser
   const relay = await startGatewayProxy({ target: null, offline: "offline", encode: false, retryMs: 1, log: (t) => logs.push(t), routes: { "own-1": { url: `${at}/paid`, model: "m", key: "k", provider: "openrouter" } }, local: { url: `${at}/local`, model: "q" } })
   const send = (model) => fetch(`${relay.url}/api/harness/v1/chat/completions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, messages: [] }) })
   try {
-    assert.equal((await send("own-1")).status, 200)
-    assert.equal(paid, 2)
-    assert.match(logs.join("\n"), /is rate-limiting this key; asking again in 0 s/)
-    assert.equal((await send("local")).status, 429)
-    assert.equal(local, 1)
+    assert.equal((await send("own-1")).status, 400)
+    assert.equal(paid, 1)
+    assert.equal((await send("local")).status, 400)
+    assert.equal(local, 0)
   } finally {
     await relay.close()
     await new Promise((d) => server.close(d))

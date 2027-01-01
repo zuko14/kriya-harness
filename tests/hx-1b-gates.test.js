@@ -219,7 +219,7 @@ test("HX1B-GATE-FLAKE-01: a step whose tests must fail for now is steady when it
   execFileSync("git", ["init", "-q"], { cwd: dir })
   const flake = async (codes, red) => {
     const runs = [...codes]
-    const { results } = await runGates({ root: dir, cartridge: { role: "sdet", gates: ["G-FLAKE"], detectors: [], owns: [] }, changed: [], output: "", rerun: async () => ({ exitCode: runs.shift(), timedOut: false, output: "" }), label: "1", red })
+    const { results } = await runGates({ root: dir, cartridge: { role: "sdet", gates: ["G-FLAKE"], detectors: [], owns: [] }, changed: [], output: "AssertionError: expected 1", rerun: async () => ({ exitCode: runs.shift(), timedOut: false, output: "AssertionError: expected 1" }), label: "1", red })
     return results.find((r) => r.id === "G-FLAKE").status
   }
   assert.equal(await flake([1, 1], true), "pass")

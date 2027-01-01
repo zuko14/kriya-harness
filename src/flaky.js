@@ -16,7 +16,7 @@ import { isTest } from "./test-files.js"
 // ("tests changed") aren't the check's
 const ANSWERS = new Set(["assertion", "type", "syntax", "unknown", "timeout"])
 const answers = (run) => [
-  ...(run.command && !run.red && (run.status === "pass" || ANSWERS.has(run.kind)) ? [[run.command, run.status]] : []),
+  ...(run.command && !run.red && !run.onOriginals && (run.status === "pass" || ANSWERS.has(run.kind)) ? [[run.command, run.status]] : []),
   // The strict loop runs the change's own tests first: those passed, whatever the rest then said
   ...(run.targeted ? [[run.targeted, "pass"]] : []),
 ]

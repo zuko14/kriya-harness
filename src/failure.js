@@ -22,6 +22,17 @@ export const CLASSES = [
 // The order a fix can move through: lower is further from passing
 export const RANK = { timeout: 0, environment: 0, syntax: 1, type: 2, unknown: 2, assertion: 3, "tests changed": 3, silenced: 3, "invariant broken": 3, acceptance: 3, "no reproduction": 3, "invariant violated": 3, "regression hazard": 3, "no negative test": 3, "premortem open": 3, gate: 3, "contract changed": 3, flaky: 3, "not checked": 0, pass: 4 }
 
+// Only ordinary working-tree checks can establish a causal failure/fix pair.
+export function causalCheck(run) {
+  return !run.onOriginals && !run.weakened && !run.approved?.length && !run.red && !run.flaky &&
+    run.scope !== "targeted" && !run.timedOut && !run.aborted && !run.nonCausal &&
+    ![null, 126, 127].includes(run.exitCode) && !(run.exitCode >= 128) &&
+    !["environment", "infrastructure", "runtime", "timeout", "not checked", "tests changed", "not red", "red for another reason"].includes(run.kind)
+}
+
+export const followsFailure = (failure, run) =>
+  !(run.at && failure.at && run.at < failure.at) && (!failure.receipt || failure.receipt === run.receipt)
+
 const EXCERPT = 2500
 
 /**

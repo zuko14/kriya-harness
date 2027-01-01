@@ -19,7 +19,7 @@ import { freshHome, ROOT } from "./helpers.js"
 // Harness 2.0 W1, client part (Kriya-Tavi docs/kriya-harness/upgrade_2.0/
 // IMPLEMENTATION_PLAN.md): role cartridges mounted one per builder, chosen by
 // code, behind --cartridges (default off). WT-REG-01/02 compare with the code
-// at git HEAD itself, extracted to a temporary folder, so "off is byte for
+// at the pinned 4.0.1 commit, extracted to a temporary folder, so "off is byte for
 // byte as before" is checked against the real previous code, not a copy of it.
 
 let head
@@ -29,7 +29,7 @@ before(async () => {
   const dir = mkdtempSync(join(tmpdir(), "kriya-head-"))
   archive = dir
   symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"), "junction")
-  execFileSync("sh", ["-c", `git archive HEAD src contract package.json | tar -x -C "${dir}"`], { cwd: ROOT })
+  execFileSync("sh", ["-c", `git archive 2eda633a851520d5caaa73d536200262d7aa0981 src contract package.json | tar -x -C "${dir}"`], { cwd: ROOT })
   head = { dir, loop: await import(pathToFileURL(join(dir, "src", "loop.js")).href) }
 })
 
@@ -51,7 +51,7 @@ test("WT-REG-01: the cartridges switch exists, defaults off and needs nothing el
   assert.equal(on.KRIYA_CARTRIDGES, "on")
 })
 
-test("WT-REG-02: without cartridges, plans and builder prompts are byte for byte the code at HEAD", () => {
+test("WT-REG-02: without cartridges, plans and builder prompts are byte for byte the code at 4.0.1", () => {
   for (const options of [{}, { v2: true }, { v2: true, strict: true }]) {
     const now = validatePlan(PLAN_INPUT, options)
     assert.deepEqual(now, head.loop.validatePlan(PLAN_INPUT, options), JSON.stringify(options))

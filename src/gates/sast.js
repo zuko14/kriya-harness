@@ -52,23 +52,31 @@ export async function committedRules(root, dir, run = exec) {
 /** @param {{ root: string, changed: string[], run?: typeof exec }} input */
 export async function sastGate({ root, changed, run = exec }) {
   const id = "G-SAST"
-  const files = changed.filter((rel) => existsSync(join(root, rel))).slice(0, 200)
+  const files = changed.filter((rel) => existsSync(join(root, rel)))
   if (!files.length) return { id, status: "pass", note: "no changed file to scan" }
   const version = await run("semgrep", ["--version"])
-  if (version.missing) return { id, status: "not_checked", reason: "Semgrep isn't installed" }
+  if (version.missing || version.code !== 0) return { id, status: "not_checked", reason: "Semgrep isn't installed" }
   const dir = mkdtempSync(join(tmpdir(), "kriya-sast-"))
   try {
     const rules = await committedRules(root, dir, run)
     if (!rules.path) return { id, status: "not_checked", reason: rules.reason }
-    const out = await run("semgrep", ["scan", "--config", rules.path, "--json", "--metrics", "off", "--disable-version-check", "--quiet", "--", ...files], { cwd: root, env: { ...process.env, SEMGREP_SEND_METRICS: "off", SEMGREP_ENABLE_VERSION_CHECK: "0" } })
-    let report
-    try {
-      report = JSON.parse(out.stdout)
-    } catch {
-      return { id, status: "not_checked", reason: `Semgrep didn't finish (exit ${out.code}): ${out.stderr.trim().split("\n").at(-1)?.slice(0, 160) ?? ""}` }
+    const findings = []
+    for (let i = 0; i < files.length; i += 200) {
+      const batch = files.slice(i, i + 200)
+      const out = await run("semgrep", ["scan", "--config", rules.path, "--json", "--metrics", "off", "--disable-version-check", "--quiet", "--", ...batch], { cwd: root, env: { ...process.env, SEMGREP_SEND_METRICS: "off", SEMGREP_ENABLE_VERSION_CHECK: "0" } })
+      let report
+      try {
+        report = JSON.parse(out.stdout)
+      } catch {
+        return { id, status: "not_checked", reason: `Semgrep didn't finish (exit ${out.code}): ${(out.stderr ?? "").trim().split("\n").at(-1)?.slice(0, 160) ?? ""}` }
+      }
+      if (out.code !== 0 || !Array.isArray(report?.results) || (report.errors !== undefined && (!Array.isArray(report.errors) || report.errors.length)) ||
+          (report.paths?.scanned && batch.some(path => !report.paths.scanned.includes(path))))
+        return { id, status: "not_checked", reason: "Incomplete Semgrep scan (exit " + out.code + ")" }
+      findings.push(...report.results)
     }
-    const errors = (report.results ?? []).filter((r) => String(r?.extra?.severity).toUpperCase() === "ERROR")
-    if (!errors.length) return { id, status: "pass", note: `${(report.results ?? []).length} finding(s), none at ERROR` }
+    const errors = findings.filter((r) => String(r?.extra?.severity).toUpperCase() === "ERROR")
+    if (!errors.length) return { id, status: "pass", note: `${findings.length} finding(s), none at ERROR` }
     return { id, status: "fail", kind: "gate", excerpt: `G-SAST (the project's committed Semgrep rules):\n${errors.slice(0, 12).map((r) => `- ${r.path}:${r.start?.line ?? "?"} ${r.check_id}: ${String(r.extra?.message ?? "").replace(/\s+/g, " ").slice(0, 160)}`).join("\n")}` }
   } finally {
     rmSync(dir, { recursive: true, force: true })

@@ -79,7 +79,7 @@ test("kriya run --loop: a failing check, a fix, a passing check, all from exit c
   assert.match(JSON.stringify(seen), /never say tests pass/, report)
   assert.match(results[0], /Step "1 add the marker" fails: `npm test` exited 1\. 3 attempts left\./, report)
   assert.match(results[0], /LOOP-CHECK: fixed\.txt is missing/, report)
-  assert.match(results[2], /Step "1 add the marker" passes: `npm test` exited 0\. Session verdict: verified\./, report)
+  assert.match(results[2], /Step "1 add the marker" passes: `npm test` exited 0\. unknown: counts unavailable\. Session verdict: verified\./, report)
   // Progress is recorded in the Kriya home, not the project
   const progressDir = join(home, "progress")
   const [key] = readdirSync(progressDir)

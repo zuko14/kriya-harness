@@ -70,7 +70,7 @@ select.kh-dv-input { padding-right: 6px; }
 .kh-dv-confirm p { margin: 0 0 8px; line-height: 1.45; }
 .kh-dv-error { padding: 12px 14px; color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 .kh-dv-empty { padding: 14px; color: var(--dsw-alias-label-tertiary); line-height: 1.5; }
-@media (max-width: 760px), (pointer: coarse) { .kh-dv-btn, .kh-dv-input { min-height: 44px; } }
+.kh-dv-btn, .kh-dv-input { min-height: 44px; min-width: 44px; }
 /* The deck: one card per area, its state at a glance; the controls open in a dialog */
 .kh-dv-deck { display: grid; gap: 8px; padding: 8px 12px 4px; }
 .kh-dv-card { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1, transparent); color: inherit; font: inherit; text-align: left; cursor: pointer; transition: border-color .15s, background .15s, transform .15s; }
@@ -561,8 +561,8 @@ select.kh-dv-input { padding-right: 6px; }
               "div",
               { className: "kh-dv-prov" },
               h("span", { className: "kh-dv-grow", style: { flexBasis: "9em" } }, "Spending on your own paid models"),
-              own.cap.limit ? Pill(`${own.cap.limit} a day`, "ok") : Pill("No daily limit", "bad"),
-              own.cap.from !== "shell" && h("button", { type: "button", className: "kh-dv-btn", disabled: busy, "aria-expanded": limitOpen, onClick: () => (setLimitOpen(!limitOpen), setLimit("")) }, own.cap.limit ? "Change" : "Set a limit"),
+              own.cap.limit ? Pill(`${own.cap.limit} a day · ${own.cap.from==="project"?"This project":own.cap.from==="shell"?"Launch env":"Global"}`, "ok") : Pill("No daily limit", "bad"),
+              own.cap.from !== "shell" && h("button", { type: "button", className: "kh-dv-btn", disabled: busy, "aria-expanded": limitOpen, onClick: () => (setLimitOpen(!limitOpen), setLimit("")) }, own.cap.from === "project" ? "Change global limit" : own.cap.limit ? "Change" : "Set a limit"),
               own.cap.from === "saved" && h("button", { type: "button", className: "kh-dv-btn", disabled: busy, onClick: () => saveLimit(null) }, "Remove limit"),
               limitOpen &&
                 h(
@@ -681,7 +681,7 @@ select.kh-dv-input { padding-right: 6px; }
     const modelsSummary = (own) => {
       const saved = own.providers.filter((p) => p.saved)
       if (!saved.length) return ["No API key yet", ""]
-      return [`${saved.map((p) => p.name).join(", ")} · ${own.models.length} model${own.models.length === 1 ? "" : "s"}${own.cap ? ` · ${own.cap.limit ? `${own.cap.limit} a day` : "no daily limit"}` : ""}`, "ok"]
+      return [`${saved.map((p) => p.name).join(", ")} · ${own.models.length} model${own.models.length === 1 ? "" : "s"}${own.cap ? ` · ${own.cap.limit ? `${own.cap.limit} a day${own.cap.from==="project"?" · This project":""}` : "no daily limit"}` : ""}`, "ok"]
     }
     const orchestraSummary = (own, standalone) => {
       const short = (id) => String(own.choices.find((c) => c.id === id)?.name ?? id).replace(/^[^·]*·\s*/, "").replace(/^[^/]*\//, "")
@@ -711,6 +711,8 @@ select.kh-dv-input { padding-right: 6px; }
       }, [])
       useEffect(() => {
         load()
+        window.addEventListener("kh-budget-changed", load)
+        return () => window.removeEventListener("kh-budget-changed", load)
       }, [load])
       const run = async (body) => {
         setBusy(true)
@@ -719,6 +721,7 @@ select.kh-dv-input { padding-right: 6px; }
           const response = await fetch(MODELS_API, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
           const answer = await response.json().catch(() => ({}))
           if (!response.ok) throw new Error(answer.error || `Kriya Harness answered ${response.status}.`)
+          if (body.action === "own.cap" || body.cap != null) window.dispatchEvent(new Event("kh-budget-changed"))
           // A limit applies at once: nothing to restart for
           if (!["own.models.list", "own.cap"].includes(body.action)) setChanged(true)
           if (answer.own) setData((d) => ({ ...d, own: answer.own }))
@@ -777,7 +780,9 @@ select.kh-dv-input { padding-right: 6px; }
         if (!visible) return
         load()
         const timer = setInterval(() => document.hidden || load(), REFRESH_MS)
-        return () => clearInterval(timer)
+        const sync = () => load(false)
+        window.addEventListener("kh-budget-changed", sync)
+        return () => { clearInterval(timer); window.removeEventListener("kh-budget-changed", sync) }
       }, [visible, load])
 
       const act = (body, confirmText) => (confirmText ? setPending({ body, text: confirmText }) : run(body))
@@ -790,6 +795,7 @@ select.kh-dv-input { padding-right: 6px; }
           const response = await fetch(API, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ session: sessionId, ...body }) })
           const answer = await response.json().catch(() => ({}))
           if (!response.ok) throw new Error(answer.error || `Kriya Harness answered ${response.status}.`)
+          if (body.action === "own.cap" || body.cap != null) window.dispatchEvent(new Event("kh-budget-changed"))
           if (answer.url) setDone(answer.url)
           if (body.action.startsWith("own.") && body.action !== "own.cap") setChanged(body.action !== "own.models.list")
           await load(body.action === "github.create" || body.action === "switch")

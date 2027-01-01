@@ -1,3 +1,7 @@
+import { decision } from "./decision-replay.js"
+import { digest } from "./local-transaction.js"
+import { coordinator, reconcileEffect } from "./campaign-fence.js"
+import { kriyaHome } from "./paths.js"
 import { spawn } from "node:child_process"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -20,10 +24,11 @@ export const USAGE = `kriya campaign [list]                       every campaign
   add <file|-> | --goal "<what should be there>"  keeps it as a draft [--title <name>]
   start | pause | resume | cancel | branch | remove <id>
   show <id> [<phase> [--diff|--said|--check|--told]]
+  reconcile <id> <phase|plan|delivery-effect> <effect-id>    after confirming the external outcome
   retry <id> <phase> [--note "<words>"] [--clean] [--minutes <n>]
   skip | done | stop <id> <phase>
   accept <id> <phase> <hash>                 the change you looked at with show --diff
-  tests <id> <phase> [<hash>…]               changed tests, and accepting exactly those
+  tests <id> <phase> [<hash>]                review one changed test
   limits <id> [--tokens <n>] [--dollars <n>]
   awake [on|plugged|off] [--floor <percent>]
   run                                        runs what is started, here, until nothing goes on by itself
@@ -163,11 +168,27 @@ export async function campaignCommand(args, { say, env = process.env }) {
         const s = shown(c, use)
         say(`${c.id}  ${c.status.padEnd(9)}  ${c.phases.filter((p) => p.state === "done").length}/${c.phases.length}  ${c.title}  (${c.project})${s.use?.requests ? `  ${cost(s.use)}` : ""}`)
         for (const p of c.phases) if (["running", "needs"].includes(p.state)) say(`        ${MARK[p.state]} ${p.label}. ${p.title}: ${p.state === "needs" ? `needs you, ${p.reason}` : p.step}`)
+        for (const outstanding of coordinator(kriyaHome()).outstanding(c.id))
+          if (outstanding.phase === "plan" || c.status === "cancelled" || /^(pack|promote)-/.test(outstanding.phase))
+          say(`        Check external effects before kriya campaign reconcile ${c.id} ${outstanding.phase} ${outstanding.effectId}`)
+        for (const d of decisionsFor(c)) {
+          const pending = coordinator(kriyaHome()).pending(c.id,d.id)
+          if (pending) say(`        Reconcile ${d.id} first. Only after checking external effects use kriya campaign retry ${c.id} ${d.id} ${pending.effectId}`)
+          else if (d.accept) say(`        kriya campaign accept ${c.id} ${d.id} ${d.hash}   expires ${new Date(d.expires).toISOString()}`)
+        }
         if (c.hold) say(`        ! ${c.hold.text}`)
         if (c.branch) say(`        on ${c.branch.name}`)
       }
       for (const d of damaged) say(`! ${d.reason}`)
       return damaged.length ? 1 : 0
+    }
+    if (sub === "reconcile") {
+      const c = readCampaign(id)
+      if (more.length !== 1 || (c.status === "planning" && !/^(pack|promote)-/.test(pid)) || c.phases.some(p => p.id === pid && p.state === "running"))
+        throw new CampaignError("Review one interrupted effect first.")
+      reconcileEffect(kriyaHome(),id,pid,more[0])
+      say("Reconciliation recorded. No session started.")
+      return 0
     }
     if (sub === "plan") {
       if (!id) throw new CampaignError("Name the file with the plan, or - to read it from input.")
@@ -187,7 +208,8 @@ export async function campaignCommand(args, { say, env = process.env }) {
         const p = phase()
         if (v.diff) {
           const d = await phaseDiff(id, p.id)
-          return say(`${d.text || "No change is kept."}${d.hash ? `\nTo accept exactly this: kriya campaign accept ${id} ${p.label} ${d.hash}` : ""}`), 0
+          const action = decisionsFor(readCampaign(id)).find(a => a.id === p.id && a.accept === d.hash)
+          return say(`${d.text || "No change is kept."}${action?.accept ? `\nTo accept exactly this: kriya campaign accept ${id} ${p.label} ${action.hash} (expires ${new Date(action.expires).toISOString()})` : ""}`), 0
         }
         const what = v.said ? "said" : v.check ? "check" : v.told ? "handoff" : null
         if (what) return say(phaseText(id, p.id, what) || "Nothing is kept."), 0
@@ -225,6 +247,7 @@ export async function campaignCommand(args, { say, env = process.env }) {
     if (["retry", "skip", "done", "stop", "accept", "tests"].includes(sub)) {
       const p = phase()
       if (sub === "tests") {
+        if (more.length > 1) throw new CampaignError("Review one changed test at a time.")
         if (more.length) return await acceptTests(id, p.id, more), say("Accepted."), 0
         const tests = await changedTests(id, p.id)
         if (!tests.length) say("No changed test waits for you.")
@@ -235,11 +258,15 @@ export async function campaignCommand(args, { say, env = process.env }) {
         }
         return 0
       }
-      if (sub === "retry") retryPhase(id, p.id, { note: v.note, clean: v.clean === true, ...(v.minutes && { minutes: Number(v.minutes) }) })
+      if (sub === "retry") retryPhase(id, p.id, { reconciledEffect: more[0], note: v.note, clean: v.clean === true, ...(v.minutes && { minutes: Number(v.minutes) }) })
       if (sub === "skip") skipPhase(id, p.id)
       if (sub === "done") finishPhase(id, p.id)
       if (sub === "stop") stopPhase(id, p.id)
-      if (sub === "accept") acceptPhase(id, p.id, more[0])
+      if (sub === "accept") {
+        const d = decisionsFor(readCampaign(id)).find(a => a.id === p.id)
+        if (!d?.accept || more.length !== 1 || d.click(more[0],true) !== "dispatch") throw new CampaignError("Review one current action with kriya campaign list.")
+        acceptPhase(id, p.id, d.accept)
+      }
       say({ retry: "It starts again when its turn comes.", skip: "Skipped.", done: "Done.", stop: "Stopping.", accept: "Accepted: it is checked again and joined." }[sub])
       return 0
     }
@@ -249,4 +276,22 @@ export async function campaignCommand(args, { say, env = process.env }) {
     process.stderr.write(`kriya campaign: ${error.message}\n`)
     return 1
   }
+}
+
+export function decisionsFor(c, now = Date.now()) {
+  const expires = (Math.floor(now / 600000) + 1) * 600000
+  return c.phases
+    .filter((p) => p.state === "needs")
+    .map((p) => {
+      const hash = digest([c.id, c.tip, p.id, p.reason, p.since, p.patch?.hash, p.runs?.length, expires])
+      const step = decision("campaign")
+      step("open")
+      return {
+        id: p.id,
+        hash,
+        expires,
+        accept: ["outside", "unchecked", "review"].includes(p.reason) && p.patch?.hash,
+        click: (action, grant) => (action !== hash || Date.now() >= expires ? "ignored" : step(grant ? "grant" : "deny")),
+      }
+    })
 }

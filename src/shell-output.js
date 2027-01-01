@@ -206,14 +206,14 @@ function collapsed(command, text) {
  *   stdout: what the program printed, only compared with the file; text: the whole result with nothing hidden left in it;
  *   truncated: DSH kept only the end; max: lines in one page; seen: the already-read memory, which answers with its note
  */
-export function shapeShell({ tool, command, cwd, root, session, home, stdout, truncated = false, text, max = MAX_READ_LINES, seen }) {
+export function shapeShell({ tool, command, cwd, root, session, home, stdout, truncated = false, text, max = MAX_READ_LINES, seen, repeat }) {
   let path
-  const save = () => `Full output: ${(path = saveFull(session, text, home))}`
+  const save = () => `Full output: ${(path ??= saveFull(session, text, home))}`
   const done = (shaped, kind) => (shaped && shaped.length < text.length ? { text: shaped, kind, path } : undefined)
   const file = truncated ? undefined : printedFile({ tool, command, cwd, root, stdout })
   const shown = file && linesOf(text)
   // A line taken out by a filter would give every later one a wrong number
-  if (file && shown.length === file.lines.length && Math.min(text.length, shown.slice(0, max).join("\n").length) <= PAGE_CHARS) {
+  if (file && shown.length === file.lines.length && (shown.length > max || text.length <= MAX_PLAIN) && Math.min(text.length, shown.slice(0, max).join("\n").length) <= PAGE_CHARS) {
     const lines = file.lines.slice(0, max)
     const note = seen({ path: file.path, offset: file.offset, end: file.offset + lines.length - 1, text: lines.join("\n") })
     if (note) return done(note, "unchanged")
@@ -227,5 +227,10 @@ export function shapeShell({ tool, command, cwd, root, session, home, stdout, tr
     if (lint) return done(lint.length > MAX_PLAIN ? ends(lint, save()) : `${lint}\n${save()}`, "lint")
   }
   if (text.length <= MAX_PLAIN) return undefined
+  // A shell command still executes every time. Only exact cleaned output can repeat.
+  if (!truncated && repeat) {
+    const saved = save()
+    if (repeat({ path: "shell-output", text })) return done(`Identical to earlier shell output (exit 0). ${saved}`, "unchanged")
+  }
   return done(ends(text, `${truncated ? "DSH had kept only the end of this output, so what stands above isn't its start. " : ""}${save()}`), "long")
 }

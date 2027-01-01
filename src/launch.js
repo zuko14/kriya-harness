@@ -8,7 +8,7 @@ import { createGovernor, governorSettings, governorStateFile } from "./governor.
 import { CASCADE_ALIAS, cascadeName, shortName } from "./orchestra.js"
 import { BASE_PATH, KriyaError, models, unreachable } from "./api.js"
 import { compactionEnv } from "./compact-controls.js"
-import { turboFor } from "./presets.js"
+import { LARGE_WINDOW_PATCH, turboFor } from "./presets.js"
 import { applyWorkforce, DEFAULT_MODE, modeEnv, SET_BY_PERSON, STANDALONE_SWITCHES, WORK_ENGINES } from "./modes.js"
 import { chosenLocal, LOCAL_WORKER, localPicks, localRoutes, localWorker } from "./local-model.js"
 import { launchOwn, ownFile, readOwn } from "./own-models.js"
@@ -346,8 +346,28 @@ export function launchEnv(device, base = process.env, mode = DEFAULT_MODE, tier 
   return env
 }
 
-function args(profile, rest) {
-  return [DSH_BIN, "--profile", profile, ...rest]
+// CLI overlays outrank both user layers. Never replace a personalized preset or
+// compaction config. KRIYA_OWN_MODELS comes only from launchEnv's serialized catalog.
+function largeWindow(models) {
+  try {
+    const list = JSON.parse(models)
+    return Array.isArray(list) && list.some(m => /^own-\d{1,3}$/.test(m?.id) && m.contextWindow >= 524288)
+  } catch {
+    return false
+  }
+}
+
+export function dshArgs(profile, rest, env) {
+  const base = [DSH_BIN, "--profile", profile]
+  if (env.KRIYA_CONTEXT_ENGINE === "on" && env.KRIYA_OWN_MODELS &&
+      !(env.KRIYA_COMPACT_CONTROLS === "on" && (env.KRIYA_COMPACT_THRESHOLD || env.KRIYA_COMPACT_RETAIN)) &&
+      largeWindow(env.KRIYA_OWN_MODELS)) {
+    const files = [join(env.DSH_HOME, "profiles", profile, "cordis.patch.yml"), join(env.DSH_HOME, "cordis.patch.yml")]
+    if (files.some(file => existsSync(file) && /compaction-basic|preset-kriya-(standard|turbo)/.test(readFileSync(file, "utf8")))) {
+      process.stderr.write("kriya: Keeping custom compaction or preset settings instead of the large-window default.\n")
+    } else base.push("--patch", LARGE_WINDOW_PATCH)
+  }
+  return [...base, ...rest]
 }
 
 // Kriya's refusals reach DSH's OpenAI-compatible route as `{ error: "<code>",
@@ -592,7 +612,8 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
         cap: dailyCap,
       })
     : null
-  if (spend && cap.unusable) say("KRIYA_DAILY_CAP_USD isn't an amount Kriya can read, so it's ignored; write it as 2 or 0.50.")
+  if (spend && cap.from === "damaged") say(spend.refusal())
+  else if (spend && cap.unusable) say("KRIYA_DAILY_CAP_USD isn't an amount Kriya can read, so it's ignored; write it as 2 or 0.50.")
   if (spend && cap.microUsd !== null) {
     const { microUsd, unpriced, damaged } = spend.today()
     say(
@@ -622,6 +643,7 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
     ? { url: parentRelay, close: async () => {}, encoding: () => false }
     : relayOn
       ? await startGatewayProxy({
+          replayContext: { cwd: process.cwd(), task: ["host", profile, process.cwd()] },
           ...(governor && { governor }),
           // Standalone: no Kriya behind it; only the person's own and local models answer
           target: standalone ? null : device.url,
@@ -672,7 +694,7 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
       `${childEnv.KRIYA_LOCAL_LEAD_NAME}: the session and its builders run on this computer; the frontier model only refines plans and diagnoses stuck steps, at most ${headCallCap()} calls a session.${childEnv.KRIYA_START_TIER === LOCAL_LEAD_ALIAS ? " Sessions start on it." : " Pick it in the model list."}`,
     )
   return new Promise((done, fail) => {
-    const child = spawn(process.execPath, args(profile, rest), {
+    const child = spawn(process.execPath, dshArgs(profile, rest, childEnv), {
       // stdout: the answer (kriya run) and ACP's protocol frames pass untouched;
       // the Web UI's stdout carries only log lines, rebranded like stderr
       stdio: ["inherit", profile === "kriya" ? "pipe" : "inherit", "pipe"],
@@ -723,8 +745,9 @@ export async function runDsh(profile, rest, device, mode = DEFAULT_MODE, { stand
 /** Composes a profile without booting it (`--dump-config`); returns the YAML. */
 export function dumpConfig(profile, device = null, mode = DEFAULT_MODE) {
   ensureProfile(profile)
-  const result = spawnSync(process.execPath, args(profile, ["--dump-config"]), {
-    env: launchEnv(device, process.env, mode),
+  const env = launchEnv(device, process.env, mode)
+  const result = spawnSync(process.execPath, dshArgs(profile, ["--dump-config"], env), {
+    env,
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
   })

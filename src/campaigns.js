@@ -1,6 +1,11 @@
+import { worktreeHome } from "./worktree-home.js"
+import { coordinator, runnerActive, stalePhases, reconcileEffect } from "./campaign-fence.js"
+import { exclusive, digest } from "./local-transaction.js"
+import { campaignInputs } from "./linked.js"
+import { boundary } from "./decision-replay.js"
 import { spawn as spawnProcess } from "node:child_process"
-import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { createHash, randomBytes } from "node:crypto"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync } from "node:fs"
 import { isAbsolute, join, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { stripVTControlCharacters } from "node:util"
@@ -24,7 +29,7 @@ import { importGraph } from "./recon.js"
 import { projectKey, record } from "./runrecord.js"
 import { canonicalPath, projectRoot, safeRealpath } from "./skill-switches.js"
 import { dailyCap } from "./spend.js"
-import { addWorktree, applyPatch, claimRunDir, followChild, git, governorEnv, pidAlive, prepareWorktree, removeWorktrees, worktreeBase, worktreeDiff } from "./swarm.js"
+import { addWorktree, applyPatch, claimRunDir, followChild, git, governorEnv, prepareWorktree, removeWorktrees, worktreeBase, worktreeDiff } from "./swarm.js"
 import { checkRunner, confirmedCheck, verifyStep } from "./verify.js"
 import { workNames } from "./work.js"
 
@@ -48,7 +53,6 @@ const PLAN_MINUTES = 20
 const BACKOFF_MIN = [1, 5, 15, 30, 60]
 const BEAT_MS = 2000
 const USE_MS = 5000
-const LOCK_MS = 5000
 const LOG_KEPT = 20_000
 const ID = /^c[0-9a-f]{6}$/
 const PHASE = /^p\d{1,2}$/
@@ -67,44 +71,12 @@ const stateFile = (id, home) => {
 /** What a phase left: its patch, what it said, what its check said */
 const keptFile = (id, name, home) => join(campaignsDir(home), "kept", id, name)
 /** The phases' copies of the project. Apart from the state: a session may read its own copy, never the plans */
-export const copiesDir = (id, home = kriyaHome()) => join(home, "phases", id)
+export const copiesDir = (id, home = kriyaHome()) => join(worktreeHome(home), "phases", id)
 export const refOf = (id) => `refs/kriya-campaigns/${id}`
 export const branchOf = (id) => `kriya/campaign-${id}`
 
 const say = (error) => String(error?.message ?? error).slice(0, 600)
-const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
-
-/** One change at a time, from any Kriya process. All of them are short: read, change, write */
-function locked(home, work) {
-  mkdirSync(campaignsDir(home), { recursive: true, mode: 0o700 })
-  const lock = join(campaignsDir(home), ".lock")
-  const until = Date.now() + LOCK_MS
-  for (;;) {
-    try {
-      const fd = openSync(lock, "wx", 0o600)
-      writeFileSync(fd, String(process.pid))
-      closeSync(fd)
-      break
-    } catch (error) {
-      if (error.code !== "EEXIST" && !(process.platform === "win32" && ["EPERM", "EACCES"].includes(error.code))) throw error
-      // shortcut: two processes that both find a dead one's lock could each take it; it takes a crash within a few
-      // milliseconds of writing. A lock the system itself drops would need a native module
-      try {
-        const pid = Number(readFileSync(lock, "utf8"))
-        if (Date.now() - statSync(lock).mtimeMs > 2000 && (!pid || !pidAlive(pid))) rmSync(lock, { force: true })
-      } catch {
-        // Gone meanwhile
-      }
-      if (Date.now() > until) throw new CampaignError("Another Kriya window is changing campaigns. Try again in a moment.")
-      pause(10)
-    }
-  }
-  try {
-    return work()
-  } finally {
-    rmSync(lock, { force: true })
-  }
-}
+const locked = (home, work) => exclusive(join(campaignsDir(home), ".lock"), work)
 
 const isText = (v, most = 1e6) => typeof v === "string" && v.length <= most
 function validLimits(value) {
@@ -138,6 +110,13 @@ function sound(c, id) {
 
 export function readCampaign(id, home = kriyaHome()) {
   const file = stateFile(id, home)
+  // A pre-4.1 tree may contain the only copy of interrupted work. Never
+  // advance, clean up or replace its record from a different namespace.
+  const legacy = join(home, "phases", id)
+  const old = lstatSync(legacy, { throwIfNoEntry: false })
+  if (old && (!old.isDirectory() || readdirSync(legacy).length))
+    throw Object.assign(new CampaignError("Campaign " + id + " has legacy work in " + legacy +
+      ". Stop all hosts, preserve the copies and finish or reconcile them with 4.0.1 before upgrading."), { legacy: true })
   let text
   try {
     text = readFileSync(file, "utf8")
@@ -172,7 +151,7 @@ export function listCampaigns(home = kriyaHome()) {
       campaigns.push(readCampaign(id, home))
     } catch (error) {
       if (!(error instanceof CampaignError)) throw error
-      if (error.damaged) damaged.push({ id, reason: error.message })
+      if (error.damaged || error.legacy) damaged.push({ id, reason: error.message })
     }
   }
   return { campaigns: campaigns.sort((a, b) => b.created - a.created), damaged }
@@ -295,7 +274,7 @@ export function createCampaign(given, home = kriyaHome()) {
     do id = `c${randomBytes(3).toString("hex")}`
     while (ids.includes(id))
     const c = {
-      v: VERSION, id, title: title(given.title || read.title), goal: String(given.goal ?? read.goal ?? "").slice(0, GOAL_CHARS), project: read.project, created: Date.now(), status: goal ? "planning" : "draft",
+      v: VERSION, id, dependencies: given.dependencies ?? {}, title: title(given.title || read.title), goal: String(given.goal ?? read.goal ?? "").slice(0, GOAL_CHARS), project: read.project, created: Date.now(), status: goal ? "planning" : "draft",
       phases: read.phases.map(fresh), plan: read.plan, limits: limitsOf(given.limits), leftOut: read.leftOut, notes: read.notes, log: [],
     }
     write(c, home)
@@ -366,7 +345,8 @@ export async function startCampaign(id, { home = kriyaHome(), env = process.env 
   const branch = (await git(c.project, ["symbolic-ref", "--short", "-q", "HEAD"]).catch(() => "")).trim()
   // The project may have moved on since the draft was drawn: what starts is what the files say now
   const plan = planOf(c.phases, c.project, home)
-  await git(c.project, ["update-ref", refOf(id), head])
+  if (coordinator(home).pending(id)) throw new CampaignError("Reconcile unfinished effects first.")
+  await git(c.project, ["update-ref", refOf(id), head, ""])
   return change(id, home, (now) => {
     draft(now)
     if (JSON.stringify(now.phases) !== JSON.stringify(c.phases)) throw new CampaignError("The plan was changed just now. Look at it again, then start.")
@@ -409,11 +389,24 @@ const again = (p) => {
 }
 
 /** Try again in a new session: from the kept work, or `clean` from the campaign's tip; with a word from the person */
-export const retryPhase = (id, pid, { note: words, clean, ...raise } = {}, home = kriyaHome()) =>
+export const retryPhase = (id, pid, { note: words, clean, reconciledEffect, ...raise } = {}, home = kriyaHome()) =>
   change(id, home, (c) => {
     const p = needing(c, pid)
+    const pending = coordinator(home).pending(id,pid)
     if (words !== undefined && !isText(words, 4000)) throw new CampaignError("A note is at most 4,000 characters.")
     if (Object.keys(raise).length) limitsInto(p, raise)
+    if (pending) {
+      if (pending.effectId !== reconciledEffect) throw new CampaignError("Reconcile effect " + pending.effectId + " before retry.")
+      reconcileEffect(home,id,pid,reconciledEffect)
+    }
+    if (p.stale) {
+      delete c.final
+      delete p.result
+      delete p.checkReceipt
+      delete p.patch
+      delete p.proof
+      delete p.stale
+    }
     p.fix = { why: p.reason, text: p.detail ?? "" }
     again(p)
     delete p.next
@@ -445,6 +438,7 @@ export async function changedTests(id, pid, home = kriyaHome()) {
 }
 /** The person accepts exactly these changes to tests (H4-02); then the phase is checked again, without a new session */
 export async function acceptTests(id, pid, hashes, home = kriyaHome()) {
+  if (!Array.isArray(hashes) || hashes.length !== 1) throw new CampaignError("Review one changed test at a time.")
   const p = needing(readCampaign(id, home), pid, ["tests"])
   if (!p.join || !existsSync(p.join.tree)) throw new CampaignError("The copy with these tests is gone. Try the phase again.")
   await approveExpectations(p.join.tree, p.join.session, hashes)
@@ -515,6 +509,7 @@ export const seenCampaign = (id, home = kriyaHome()) => change(id, home, (c) => 
 
 /** Removes a campaign that isn't running: its copies, private ref, kept files and sessions' logs. The branch and the ledger stay */
 export async function removeCampaign(id, home = kriyaHome()) {
+  if (coordinator(home).pending(id)) throw new CampaignError("Reconcile unfinished effects first.")
   let c
   try {
     c = readCampaign(id, home)
@@ -538,6 +533,7 @@ export async function removeCampaign(id, home = kriyaHome()) {
 
 /** The copies of a campaign that has ended. What it proved is in its record, what it cost in the ledger */
 async function clean(c, home) {
+  if (coordinator(home).pending(c.id)) return
   const dir = copiesDir(c.id, home)
   const trees = []
   try {
@@ -726,7 +722,7 @@ export async function runSession({ key, phase, prompt, cwd, check, minutes, env 
 
 const DAILY = /daily limit for your own paid models .* is used up|today's spend window is nearly used|This month's Kriya Harness limit|kriya_spend_window|can't read what your own paid models cost today/i
 const FINAL = /device is signed out|isn't part of your plan|account is paused|Update Kriya Harness|isn't on your plan|switched off for now/i
-const PASSING = /Too many requests|isn't answering|rate.?limit|overloaded|\b(?:429|500|502|503|504|529)\b|ECONN(?:REFUSED|RESET)|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|fetch failed|socket hang up|network error/i
+const PASSING = /Provider paused|Too many requests|isn't answering|rate.?limit|overloaded|\b(?:429|500|502|503|504|529)\b|ECONN(?:REFUSED|RESET)|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|fetch failed|socket hang up|network error/i
 /** Why a session that failed did: the provider for now, the day's limit, the account, or itself. Only its own error lines are read, never the answer */
 export function trouble({ code, errors = "" }) {
   if (code === 0) return undefined
@@ -736,53 +732,7 @@ export function trouble({ code, errors = "" }) {
 
 /* ───────────────────────── the runner ───────────────────────── */
 
-/** Another process that runs campaigns; two looks at a beat that doesn't move mean it is gone */
-function ownership(home, pid = process.pid) {
-  const file = join(campaignsDir(home), "runner.json")
-  const token = randomUUID()
-  let seen
-  const read = () => {
-    try {
-      return JSON.parse(readFileSync(file, "utf8"))
-    } catch {
-      return undefined
-    }
-  }
-  const beat = () => writeAtomic(file, JSON.stringify({ pid, token, at: Date.now() }))
-  return {
-    read,
-    /** Whether this process runs campaigns now; takes over from one that is gone */
-    mine() {
-      const now = read()
-      if (now?.token === token) return true
-      if (now && pidAlive(now.pid)) {
-        // A number alone may be another program's by now: the beat decides, watched here for 15 seconds
-        if (seen?.at !== now.at || seen?.token !== now.token) seen = { at: now.at, token: now.token, since: performance.now() }
-        if (performance.now() - seen.since < 15_000) return false
-      }
-      return locked(home, () => {
-        const still = read()
-        if (still && still.token !== now?.token) return false
-        beat()
-        return true
-      })
-    },
-    beat,
-    leave() {
-      if (read()?.token === token) rmSync(file, { force: true })
-    },
-  }
-}
-
-/** Whether a process that runs campaigns is there (for the page and the command) */
-export function runnerThere(home = kriyaHome()) {
-  try {
-    const r = JSON.parse(readFileSync(join(campaignsDir(home), "runner.json"), "utf8"))
-    return pidAlive(r.pid) && Date.now() - r.at < 60_000
-  } catch {
-    return false
-  }
-}
+export const runnerThere = (home = kriyaHome()) => runnerActive(home)
 
 const lstat = (path) => lstatSync(path, { throwIfNoEntry: false })
 /** Links packages a phase installed itself, instead of the project's */
@@ -849,23 +799,44 @@ export function outsideOf(c, p, changed) {
  *   shell: the confined shell the checks run in (src/ready.js copyShell); ended: called after each try, whatever came of it
  */
 export function startCampaigns({ home = kriyaHome(), env = process.env, session = runSession, shell = copyShell, awake = awakeHere(), every = 1000, minuteMs = 60_000, backoffMs = BACKOFF_MIN.map((m) => m * 60_000), checkMs = CHECK_MS, ended: tryEnded = () => {}, log = (text) => process.stderr.write(`kriya campaigns: ${text}\n`) } = {}) {
-  const own = ownership(home)
+  const own = coordinator(home)
   const live = new Map()
   const joins = new Map()
   let over = false
   let recovered = false
+  let lastTick = 0
   let beaten = 0
   let looked = 0
   let use = { asks: new Map(), broken: false, vague: new Set(), unpriced: new Set() }
   let release
   let ticking = false
 
-  const write = (id, work) => change(id, home, work)
+  const write = (id, work) => change(id, home, c => { own.assert(); return work(c) })
+  async function invalidate(c) {
+    const prior = {}, current = {}
+    for (const p of c.phases) if (p.proof && !p.stale) {
+      prior[p.id] = p.proof
+      current[p.id] = await campaignInputs(c,p,readCampaign,home).catch(() => null)
+    }
+    const stale = stalePhases(c.plan.needs, prior, current)
+    if (stale.length) write(c.id, now => {
+      for (const id of stale) {
+        const at = phaseOf(now,id)
+        at.stale = true
+        Object.assign(at, { state: "needs", reason: "interrupted", detail: "Dependency changed. Review before running again." })
+        delete at.accept
+        delete at.next
+      }
+      if (stale.includes(now.landing?.phase)) delete now.landing
+    })
+    return stale
+  }
   /** Puts a phase where it belongs, unless the campaign was cancelled meanwhile */
   const settle = (id, pid, work) =>
     write(id, (c) => {
       const p = phaseOf(c, pid)
       const run = p.runs.at(-1)
+      if (p.stale) return
       if (run && !run.end) run.end = Date.now()
       delete p.step
       delete p.stop
@@ -883,7 +854,7 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
       Object.assign(p, more)
       run.how = reason
       const text = cut(plainText(detail), REPORT_CHARS)
-      if (p.tries < p.retries) {
+      if (!p.stale && p.tries < p.retries) {
         p.tries++
         Object.assign(p, { state: "waiting", fix: { why: reason, text } })
         delete p.next
@@ -901,7 +872,7 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
     const any = p.tokens || p.micro || c.limits.tokens || c.limits.micro
     if (!any) return undefined
     if (use.broken) return ["uncounted", "What the sessions used can't be read, so a limit on it can't be held."]
-    const spent = (s) => s.reported + s.estimated
+    const spent = (s) => s.reported
     if (p.tokens && mine && tokensOf(mine) - (p.usedBefore?.tokens ?? 0) >= p.tokens) return ["tokens", `This phase used its ${p.tokens.toLocaleString("en")} tokens.`]
     if (p.micro && use.unpriced.has(`${c.id}/${p.id}`)) return uncounted()
     if (p.micro && mine && spent(mine) - (p.usedBefore?.micro ?? 0) >= p.micro) return ["money", "This phase used the money you set for it."]
@@ -914,7 +885,7 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
     if (c.limits.micro && [...use.unpriced].some((k) => k.startsWith(`${c.id}/`))) return [...uncounted(), true]
     const all = [...use.asks].filter(([k]) => k.startsWith(`${c.id}/`)).map(([, s]) => s)
     if (c.limits.tokens && all.reduce((n, s) => n + tokensOf(s), 0) >= c.limits.tokens) return ["tokens", "The campaign used all its tokens.", true]
-    if (c.limits.micro && all.reduce((n, s) => n + s.reported + s.estimated, 0) >= c.limits.micro) return ["money", "The campaign used all the money you set for it.", true]
+    if (c.limits.micro && all.reduce((n, s) => n + s.reported, 0) >= c.limits.micro) return ["money", "The campaign used all the money you set for it.", true]
     return undefined
   }
 
@@ -937,21 +908,30 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
       const check = p.mode === "auto" ? checkFor(c, p) : undefined
       const prompt = phasePrompt(c, p, { carried, words: ready.words, home })
       signal.throwIfAborted()
+      if ((await invalidate(c)).includes(p.id)) throw new CampaignError("Stale input")
+      const proof = await campaignInputs(c, p, readCampaign, home)
+      const ref = (await git(c.project, ["rev-parse", "--verify", refOf(c.id)])).trim()
+      if (ref !== c.tip) throw new CampaignError("Campaign ref moved before dispatch")
+      let effect
       // From here on the session may do something outside its copy: a crash never repeats it by itself
       write(c.id, (now) => {
         const at = phaseOf(now, p.id)
+        if (now.tip !== ref || now.status === "cancelled" || at.state !== "running") throw new CampaignError("Stale phase")
+        effect = own.intent(c.id,p.id,ref,proof.parents,proof)
+        at.proof = proof
         at.step = "working"
         Object.assign(at.runs.at(-1), { launched: true, setup: ready.base })
       })
       const ran = await session({ key: `${c.id}/${p.id}`, phase: p, prompt, cwd: tree, check: check?.starter ? undefined : check?.command, minutes: p.minutes, env: ready.env, signal, minuteMs })
       // Kriya is closing: the next start finds the copy as it is
       if (signal.aborted && signal.reason === "quit") return { quit: true }
+      own.complete(c.id,p.id,effect,[ran.code,ran.said])
       keep(c.id, `${p.id}.said`, plainText(ran.said).slice(-REPORT_CHARS * 2), home)
       keep(c.id, `${p.id}.log`, plainText(ran.errors).slice(-LOG_KEPT), home)
       const out = { ran, ...(p.mode === "auto" && (await take(c, p, n, tree, dir, ready.base))), decisions: decisionsOf(tree, home) }
       return out
     } finally {
-      if (!(signal.aborted && signal.reason === "quit")) await removeWorktrees(c.project, [tree], dir)
+      if (!own.pending(c.id,p.id) && !(signal.aborted && signal.reason === "quit")) await removeWorktrees(c.project, [tree], dir)
     }
   }
 
@@ -979,6 +959,7 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
     const c = readCampaign(id, home)
     const p = phaseOf(c, pid)
     if (c.status === "cancelled") return
+    if (p.stale || (await invalidate(c)).includes(pid)) return
     const stand = c.tip
     const text = kept(id, patchName(pid), home)
     if (text === undefined || sha(text) !== p.patch?.hash) return void needs(id, pid, "error", "The kept change of this phase can't be read, or isn't the one that was made. Try the phase again.")
@@ -1000,6 +981,9 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
       let commit
       try {
         const check = checkFor(c, p)
+        const ref = (await git(c.project, ["rev-parse", "--verify", refOf(id)])).trim()
+        if (ref !== stand) return void needs(id, pid, "error", refOf(id) + " was moved by something else, so nothing was joined.")
+        own.assert()
         commit = await commitOf(c.project, stand, file, `Phase ${p.label}: ${p.title}\n\nKriya campaign ${id}, "${c.title}".${check && !check.starter ? `\nChecked with: ${check.command}` : ""}\n`, dir)
         await applyPatch(tree, join(dir, "work.patch"), text)
       } catch (error) {
@@ -1070,10 +1054,14 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
     const at = (await git(c.project, ["rev-parse", "-q", "--verify", refOf(id)]).catch(() => "")).trim()
     if (at !== l.commit) {
       if (at !== l.from) throw new CampaignError(`${refOf(id)} was moved by something else, so nothing was joined.`)
+      if ((await invalidate(c)).includes(l.phase)) return
+      own.assert()
       await git(c.project, ["update-ref", refOf(id), l.commit, l.from])
     }
+    own.assert()
     settle(id, l.phase, (p, now, run) => {
       run.how = "done"
+      p.checkReceipt = digest(l.result)
       now.tip = l.commit
       delete now.landing
       if (p.modules) now.modules = p.modules
@@ -1107,16 +1095,13 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
         if (why === "daily") return void needs(id, pid, "daily", last)
         if (why === "account") return void needs(id, pid, "error", last)
         if (why === "provider") {
-          const waits = p.waits ?? 0
-          if (waits >= backoffMs.length) return void needs(id, pid, "provider", last)
-          return void settle(id, pid, (at, now, run) => {
-            run.how = "provider"
-            Object.assign(at, { state: "waiting", waits: waits + 1, notBefore: Date.now() + backoffMs[waits], fix: { why: "provider", text: "" } })
-            note(now, "waits for the provider", pid)
-          })
+          const totals = use.asks.get(`${id}/${pid}`)
+          const spend = totals?.reportedOf ? totals.reported + " reported micro-USD" : "unknown"
+          return void needs(id, pid, "provider", last + `\nPaused after ${n} attempt(s). Backoff ${backoffMs[0]} ms. Spend ${spend}. Reconcile interrupted effects before retry.`)
         }
-        if (why) return void failed(id, pid, "session", last || ran.said.slice(-2000))
+        if (why) return void needs(id, pid, "session", last || ran.said.slice(-2000))
         if (p.mode === "read") {
+          if ((await invalidate(readCampaign(id,home))).includes(pid)) return
           if (!ran.said) return void failed(id, pid, "session", "It ended without a report.")
           return void settle(id, pid, (at, now, run) => {
             run.how = "done"
@@ -1195,7 +1180,8 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
       if (over) return
       c = write(id, (now) => void (now.final = final))
     }
-    if (c.status !== "running") return
+    if (c.status !== "running" || c.phases.some(p => p.stale) || (await invalidate(c)).length) return
+    own.assert()
     let trouble
     if (joined.length) await saveBranch(id, home).catch((error) => (trouble = say(error)))
     c = write(id, (now) => {
@@ -1213,13 +1199,17 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
     for (const id of idsOf(home)) {
       try {
         let c = readCampaign(id, home)
+        if (["paused","running"].includes(c.status)) {
+          await invalidate(c)
+          c = readCampaign(id,home)
+        }
         if (c.landing) await land(id)
         c = readCampaign(id, home)
         for (const p of c.phases.filter((x) => x.state === "running")) {
           const run = p.runs.at(-1)
           const dir = join(copiesDir(id, home), `${p.id}-${p.runs.length}`)
           const tree = join(dir, "tree")
-          if (!run?.launched || ["joining", "checking"].includes(p.step)) {
+          if (!own.pending(id,p.id) && (!run?.launched || ["joining", "checking"].includes(p.step))) {
             // Its session hadn't started, or was over and its work kept: nothing outside the copy can happen twice
             settle(id, p.id, (at, now, r) => {
               r.how = "cut short"
@@ -1234,7 +1224,7 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
             if (c.status === "cancelled") ended(id, p.id, "cancel")
             else needs(id, p.id, "interrupted", `Kriya was closed while this phase's session worked.${patch ? ` What it had changed is kept (${patch.files.length} ${patch.files.length === 1 ? "file" : "files"}).` : ""}`)
           }
-          await removeWorktrees(c.project, existsSync(tree) ? [tree] : [], dir)
+          if (!own.pending(id,p.id)) await removeWorktrees(c.project, existsSync(tree) ? [tree] : [], dir)
         }
         if (c.status === "planning") write(id, (now) => void Object.assign(now, { status: "draft", planError: "Kriya was closed while it wrote this plan." }))
         // Copies nothing refers to any more
@@ -1282,7 +1272,7 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
     try {
       const { asks, health } = await readLedger(home)
       const sums = phaseUse(asks)
-      const vague = new Set([...sums].filter(([, s]) => s.unpricedOf || s.uncounted).map(([k]) => k))
+      const vague = new Set([...sums].filter(([, s]) => s.unpricedOf || s.uncounted || s.estimatedOf || s.byokOf).map(([k]) => k))
       // Without a price at two looks: a request's price is written a moment after its tokens
       use = { asks: sums, broken: health.unreadable.length > 0 || health.bad.length > 0, vague, unpriced: new Set([...vague].filter((k) => use.vague.has(k))) }
     } catch {
@@ -1295,12 +1285,17 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
     ticking = true
     try {
       if (!own.mine()) {
-        // Another process took over (this one was asleep for long): what still runs here must not write any more
+        // A standby cannot dispatch or write.
         for (const stop of live.values()) stop.abort("quit")
         recovered = false
         return
       }
       if (Date.now() - beaten > BEAT_MS) own.beat(), (beaten = Date.now())
+      const woke = Date.now() - lastTick > Math.max(5000, every * 3)
+      lastTick = Date.now()
+      if (woke && recovered) for (const c of listCampaigns(home).campaigns) {
+        if (["running","paused"].includes(c.status)) await invalidate(c)
+      }
       if (!recovered) {
         await recover()
         recovered = true
@@ -1345,13 +1340,15 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
         write(c.id, (n) => {
           const at = phaseOf(n, p.id)
           // Paused or changed in another window a moment ago
-          if (n.status !== "running" || at.state !== "waiting") return
+          const step = boundary({ cwd: n.project, session: `campaign-${n.id}`, home, env }, "campaign")
+          if (n.status !== "running" || at.state !== "waiting") step("cancel", "stopped")
+          if (step("grant") !== "dispatch") return
           started = true
           at.state = "running"
           at.step = "preparing"
           at.started ??= now
           // A limit the person raised or a new try counts from here
-          if (at.tries === 0 && before) at.usedBefore = { tokens: tokensOf(before), micro: before.reported + before.estimated }
+          if (at.tries === 0 && before) at.usedBefore = { tokens: tokensOf(before), micro: before.reported }
           delete at.notBefore
           at.runs.push({ n: at.runs.length + 1, at: now, tip: n.tip, ...(at.next === "join" && { join: true }) })
           note(n, at.next === "join" ? "checked again" : "started", p.id, now)
@@ -1378,8 +1375,10 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
       mkdirSync(dir, { recursive: true, mode: 0o700 })
       claimRunDir(dir)
       await addWorktree(c.project, tree, head)
+      const intent = own.intent(id,"plan",head,[],{})
       const ran = await session({ key: `${id}/plan`, phase: { mode: "read" }, prompt: planPrompt(c.goal), cwd: tree, minutes: PLAN_MINUTES, env, signal, minuteMs })
       if (signal.aborted && signal.reason === "quit") return
+      own.complete(id,"plan",intent,[ran.code,ran.said])
       if (ran.code !== 0) throw new CampaignError(ran.timedOut ? `The session ran over ${PLAN_MINUTES} minutes.` : ran.errors.trim().split("\n").slice(-6).join("\n") || "The session failed.")
       const at = ran.said.search(/^#{1,2} /m)
       const read = readPlan({ project: c.project, text: at > 0 ? ran.said.slice(at) : ran.said }, home)
@@ -1388,7 +1387,7 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
     } catch (error) {
       done = { planError: cut(redactText(say(error)), 2000) }
     } finally {
-      await removeWorktrees(c.project, [tree], dir)
+      if (!own.pending(id,"plan")) await removeWorktrees(c.project, [tree], dir)
     }
     write(id, (now) => {
       if (now.status !== "planning") return
@@ -1421,8 +1420,8 @@ export function startCampaigns({ home = kriyaHome(), env = process.env, session 
       release = undefined
       for (const stop of live.values()) stop.abort("quit")
       const until = Date.now() + 20_000
-      while (live.size && Date.now() < until) await new Promise((r) => setTimeout(r, 50))
-      own.leave()
+      while ((live.size || ticking) && Date.now() < until) await new Promise((r) => setTimeout(r, 50))
+      if (!live.size && !ticking) own.leave()
     },
   }
 }

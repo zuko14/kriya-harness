@@ -85,9 +85,9 @@ export const plain = (output, root) => {
 }
 
 const quoted = (path) => (process.platform === "win32" ? `& "${path}"` : `'${path.replaceAll("'", "'\\''")}'`)
-export const appCommand = (app) => `${quoted(process.execPath)} ${quoted(fileURLToPath(new URL("./starter-app.js", import.meta.url))).replace(/^& /, "")} ${Buffer.from(JSON.stringify({ seconds: APP_SECONDS, ...app })).toString("base64url")}`
+export const appCommand = (app) => `${quoted(process.execPath)} ${quoted(fileURLToPath(new URL("../bundle/starter-app.js", import.meta.url))).replace(/^& /, "")} ${Buffer.from(JSON.stringify({ seconds: APP_SECONDS, ...app })).toString("base64url")}`
 
-/** What src/starter-app.js said about an app */
+/** What bundle/starter-app.js said about an app */
 export function toldBy(r, root) {
   try {
     return JSON.parse(/^kriya-starter:(.*)$/m.exec(r.output)[1])

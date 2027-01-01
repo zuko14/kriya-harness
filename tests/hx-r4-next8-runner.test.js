@@ -240,7 +240,7 @@ test("H4-41g: work that no longer fits is done again on the new tip", async () =
   assert.equal(g(root, "show", `${branchOf(c.id)}:list.txt`), "ONE\nb2\nc\nTWO")
 })
 
-test("H4-41g: a provider in trouble is waited for without using a try; the day's limit and the account go to the person", async () => {
+test("H4-41g: a provider in trouble is paused without using a try; the day's limit and the account go to the person", async () => {
   const home = freshHome()
   const root = repo({ "a/x": "", "b/x": "", "c/x": "" })
   const r = runner(home, {
@@ -250,11 +250,11 @@ test("H4-41g: a provider in trouble is waited for without using a try; the day's
     p3: () => ({ code: 1, said: "I got a 429 rate limit once", errors: "dsh: error: something broke" }),
   }, { options: { backoffMs: [60, 60] } })
   const c = await begin(home, root, [{ files: ["a"], retries: 0 }, { files: ["b"], retries: 2 }, { files: ["c"], retries: 0 }])
-  await at(c.id, "p1", "done", home)
+  assert.equal((await at(c.id, "p1", "needs", home)).reason, "provider")
   assert.equal((await at(c.id, "p2", "needs", home)).reason, "daily")
   assert.equal((await at(c.id, "p3", "needs", home)).reason, "session")
   await r.stop()
-  assert.equal(r.seen.filter((s) => s.pid === "p1").length, 3)
+  assert.equal(r.seen.filter((s) => s.pid === "p1").length, 1)
   assert.equal(r.seen.filter((s) => s.pid === "p2").length, 1)
 })
 

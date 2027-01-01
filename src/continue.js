@@ -16,9 +16,30 @@ export function continueCap(env = process.env) {
 
 // Agents the budget stopped in their current turn, and why (one process: both plugins import this)
 export const budgetStops = new WeakMap()
+// The dock consumes the session reason independently of the idle continuation decision.
+export const sessionStops = new WeakMap()
+export function recordBudgetStop(agent, reason) {
+  budgetStops.set(agent, reason)
+  if (agent.session) sessionStops.set(agent.session, reason)
+}
+
+export function stopNotice(reason, steps) {
+  const done = steps.filter(s => ["pass", "done"].includes(s.status))
+  const blocked = steps.filter(s => s.status === "blocked")
+  const built = steps.filter(s => s.status === "built")
+  const open = steps.filter(s => !done.includes(s) && !SETTLED.has(s.status))
+  const numbers = rows => rows.map(s => s.n).join(", ") || "none"
+  const summary = steps.length
+    ? `Recorded ${steps[0].source === "todos" ? "to-dos (unverified)" : "steps"} completed ${numbers(done)}, open ${numbers(open)}${blocked.length ? ", blocked " + numbers(blocked) : ""}${built.length ? ", built without checks " + numbers(built) : ""}, skipped ${numbers(steps.filter(s => s.status === "skipped"))}.`
+    : "No steps recorded."
+  if (reason === "daily spend cap") return `Stopped by daily spend protection. ${summary} Review today’s spend in Settings → Budget & Limits.`
+  const action = open.length || !steps.length ? "Send “continue” to resume."
+    : blocked.length ? "Resolve the block before retrying." : "No plan step is open."
+  return `Stopped at the turn limit (${reason}). ${summary} ${action}`
+}
 
 /** Statuses after which a step needs nothing more from a builder */
-const SETTLED = new Set(["pass", "blocked", "skipped"])
+const SETTLED = new Set(["pass", "blocked", "skipped", "built"])
 
 /**
  * Whether to start another turn, and the reason either way.
@@ -33,7 +54,9 @@ export function continueDecision({ stoppedBy, rows, used, cap, spendRefusal = nu
       go: false,
       why: "stopped for repeating itself; more turns wouldn't help"
     }
-  const open = (rows ?? []).filter((r) => !SETTLED.has(r.status)).length
+  // v1 stops at a block. v2 can still run independent branches.
+  const open = (rows ?? []).filter((r, i) => !SETTLED.has(r.status) &&
+    (r.after || !rows.slice(0, i).some(prior => prior.status === "blocked"))).length
   if (!rows?.length || !open) return { go: false, why: "no plan step is open" }
   if (used >= cap) return { go: false, why: `already continued ${used} of ${cap} times` }
   if (spendRefusal) return { go: false, why: spendRefusal }

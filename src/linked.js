@@ -1,9 +1,14 @@
+import { worktreeHome } from "./worktree-home.js"
+import { digest } from "./local-transaction.js"
 import { randomBytes } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { basename, join, resolve, sep } from "node:path"
 
+import { runBound, runtimeCurrent } from "./check-runtime.js"
 import { createRepo, RepoError, runner } from "../plugins/repo/repo.js"
 import { repoRoot, treeFile } from "./checkpoints.js"
+import { contractClosure } from "./contract-closure.js"
+import { current } from "./evidence.js"
 import { misfits } from "./compat.js"
 import { fenced, redactText } from "./critic.js"
 import { filteredByProject, filterText, hooksOf } from "./git.js"
@@ -71,7 +76,7 @@ export const listLinks = (home = kriyaHome()) => readJson(linksFile(home), { lin
 const joins = (link, a, b) => (link.provider.root === a && link.user.root === b) || (link.provider.root === b && link.user.root === a)
 
 /** The person links this repository to another by a file both keep a copy of. `provides`: whose copy leads */
-export async function linkRepos(cwd, folder, { shares, provides = "here" } = {}, home = kriyaHome()) {
+export async function linkRepos(cwd, folder, { shares, provides = "here", closures } = {}, home = kriyaHome()) {
   const here = await rootOf(cwd)
   const there = await rootOf(resolve(cwd, folder))
   const common = async (root) => safeRealpath(resolve(root, (await git(root, ["rev-parse", "--git-common-dir"])).trim()))
@@ -82,7 +87,17 @@ export async function linkRepos(cwd, folder, { shares, provides = "here" } = {},
   if (!["here", "there"].includes(provides)) throw new LinkedError("--provides takes here or there: whose copy of the file leads.")
   const ends = [{ root: here, path: sharedPath(here, mine) }, { root: there, path: sharedPath(there, theirs) }]
   const [provider, user] = provides === "here" ? ends : ends.reverse()
-  const link = { provider, user, at: new Date().toISOString() }
+  // Owner selections are frozen with the link, never read from either repository.
+  if (closures !== undefined) {
+    if (!Array.isArray(closures) || !closures.length || closures.length > 16) throw new LinkedError("Choose 1 to 16 contract operations.")
+    closures = closures.map(({ operation, direction, pointer = "", providerFiles = [], consumerFiles = [] }) => {
+      if (!["request", "response"].includes(direction) || typeof operation !== "string" || !operation || operation.length > 256 ||
+          typeof pointer !== "string" || pointer.length > 1024 || ![providerFiles,consumerFiles].every(a => Array.isArray(a) && a.length <= 32 && a.every(f => typeof f === "string" && f.length <= 1024)))
+        throw new LinkedError("Invalid contract selection.")
+      return { operation, direction, pointer, providerFiles, consumerFiles }
+    })
+  }
+  const link = { provider, user, ...(closures && { closures }), at: new Date().toISOString() }
   const links = listLinks(home).filter((l) => !(joins(l, here, there) && [l.provider, l.user].some((e) => ends.some((x) => x.root === e.root && x.path === e.path))))
   writeJson(linksFile(home), { version: 1, links: [...links, link] })
   return link
@@ -185,7 +200,7 @@ export async function startChange(cwd, title, { withFolders = [], order, dryRun 
   for (const root of wanted ?? providersFirst(roots, links)) {
     const { head } = await worktreeBase(root, "A linked change", { changes: false })
     const name = names[roots.indexOf(root)]
-    parts.push({ name, root, base: head, branch: `kriya/${id}`, dir: join(home, "changes", id, name) })
+    parts.push({ name, root, base: head, branch: `kriya/${id}`, dir: join(dryRun ? worktreeHome(home, false) ?? home : worktreeHome(home), "changes", id, name) })
     checks[name] = ownCheck(root)
     if ((await git(root, ["status", "--porcelain"])).trim()) uncommitted.push(name)
   }
@@ -243,6 +258,26 @@ async function fitOf(change, read) {
 }
 export const misfitLines = (fit) => fit.flatMap((f) => f.issues.map((i) => `${f.user} doesn't fit ${f.provider}: ${i}`))
 
+async function obligations(view, landing) {
+  const results = []
+  const trees = new Map()
+  async function side(end, mapped) {
+    const part = view.parts.find(p => p.root === end.root)
+    if (!trees.has(part)) {
+      const tree = !landing || landing === part.name ? part.files :
+        (await git(part.root, ["rev-parse", "--verify", part.target + "^{tree}"])).trim()
+      trees.set(part, tree)
+    }
+    return { ...end, mapped, tree: trees.get(part) }
+  }
+  for (const { provider, user, closures = [] } of view.links) {
+    for (const selection of closures) {
+      results.push(contractClosure({ ...selection, provider: await side(provider, selection.providerFiles), consumer: await side(user, selection.consumerFiles) }))
+    }
+  }
+  return results
+}
+
 /** Where the repository's default branch is: as last fetched, else here */
 async function targetOf(part) {
   const name = await repoAt(part.root).defaultBranch()
@@ -272,14 +307,20 @@ export async function changeState(id, { fetch = false } = {}, home = kriyaHome()
       if (!changed.some((f) => differs.has(f))) part.landedAt = new Date().toISOString()
     }
     const last = part.checked
-    const check = !last ? "not run" : last.files !== files || last.command !== ownCheck(part.root) ? "stale" : last.ok ? "passes" : "fails"
+    const runtime = last && confirmedCheck(part.root)?.runtime
+    const stale = runtime && last && !runtimeCurrent(last.runtime, { root: part.dir, owner: part.root, cwd: part.dir, command: last.command, runtime })
+    const check = !last ? "not run" : last.files !== files || last.command !== ownCheck(part.root) || stale ? "stale" : last.ok ? "passes" : "fails"
     parts.push({ ...part, files, changed, target, check, landed: Boolean(part.landedAt) })
   }
-  saveChange(change, home)
   const view = { ...change, parts }
+  const obligationsNow = await obligations(view)
+  const closureIssues = obligationsNow.flatMap((r, i) => current(change.receipts?.[i], r) ? [] :
+    [r.state === "pass" ? "Contract check missing or stale" : "Contract " + r.state + " (" + r.rule + ")"])
+  if (closureIssues.length && change.receipts?.some(r => r.state === "pass")) delete change.receipts
+  saveChange(change, home)
   const fit = await fitOf(view, (p, path) => treeFile(p.root, p.files, path))
   const now = await fitOf(view, (p, path) => treeFile(p.root, p.target, path))
-  return { ...view, notes, fit, now, ready: parts.every((p) => p.check === "passes") && !misfitLines(fit).length }
+  return { ...view, receipts: change.receipts, obligations: obligationsNow, closureIssues, notes, fit, now, ready: !closureIssues.length && parts.every((p) => p.check === "passes") && !misfitLines(fit).length }
 }
 
 /** The shared files as they'd be if `name` landed now, on top of what is on the default branches */
@@ -335,13 +376,23 @@ export async function runPart(id, name, task, { run = runChild, env = process.en
 /** Runs every part's own check in its own worktree, then compares the shared files */
 export async function checkChange(id, { run = personRun } = {}, home = kriyaHome()) {
   const change = openChange(id, home)
+  delete change.receipts
   for (const part of change.parts) {
     const command = ownCheck(part.root)
     // The files before it runs: what a check writes is not what it checked
     const { files } = await filesOf(part)
     // shortcut: a confirmed worktree recipe (.kriya/worktree.json) isn't used here; parts are checked one at a time
-    const { exitCode, timedOut, output } = await run(command, { workdir: part.dir, timeoutMs: CHECK_MS })
-    part.checked = { files, command, ok: exitCode === 0 && !timedOut, at: new Date().toISOString(), ...((exitCode !== 0 || timedOut) && { output: redactText(output.slice(-1500)) }) }
+    const selected = confirmedCheck(part.root)?.runtime
+    const launch = cmd => run(cmd, { workdir: part.dir, timeoutMs: CHECK_MS })
+    const { exitCode, timedOut, output, runtime } = selected
+      ? await runBound({ root: part.dir, owner: part.root, cwd: part.dir, command, runtime: selected }, launch)
+      : await launch(command)
+    part.checked = { files, command, ...(runtime && { runtime }), ok: exitCode === 0 && !timedOut, at: new Date().toISOString(), ...((exitCode !== 0 || timedOut) && { output: redactText(output.slice(-1500)) }) }
+    saveChange(change, home)
+  }
+  const receipts = await obligations({ ...change, parts: change.parts.map(p => ({ ...p, files: p.checked.files })) })
+  if (receipts.length) {
+    change.receipts = receipts
     saveChange(change, home)
   }
   return changeState(id, {}, home)
@@ -350,6 +401,7 @@ export async function checkChange(id, { run = personRun } = {}, home = kriyaHome
 const notReady = (state) => [
   ...state.parts.filter((p) => p.check !== "passes").map((p) => `${p.name}'s check ${{ fails: "fails", "not run": "hasn't run", stale: "passed or failed on other files (a check that writes files does this each time)" }[p.check]}`),
   ...misfitLines(state.fit),
+  ...state.closureIssues,
 ]
 function needReady(state, what) {
   if (!state.ready) throw new LinkedError(`${what}: the change isn't proved for these files. kriya change check ${state.id} first.\n${notReady(state).map((l) => `  ${l}`).join("\n")}`)
@@ -429,6 +481,8 @@ export async function mayLand(id, name, { fetch = true } = {}, home = kriyaHome(
     throw new LinkedError(
       `${name} can't land yet: ${before.map((p) => p.name).join(", then ")} ${before.length === 1 ? "lands" : "land"} first (the order of this change is ${order.map((p) => p.name).join(", then ")}).${wrong.length ? `\nIf ${name} landed now:\n${wrong.map((w) => `  ${w}`).join("\n")}` : `\nBy the shared files nothing would break, but the order is yours: start the change with another --order to alter it.`}`
     )
+  const unsafe = (await obligations(state, name)).filter(r => r.state !== "pass")
+  if (unsafe.length) throw new LinkedError("Landing would leave an unproved contract: " + unsafe.map(r => r.rule).join(", "))
   const last = order.every((p) => p === part || p.landed)
   return { state, part, last, wrong }
 }
@@ -441,7 +495,53 @@ export async function dropChange(id, { yes = false } = {}, home = kriyaHome()) {
   if (loose.length && !yes) throw new LinkedError(`${loose.join(", ")} ${loose.length === 1 ? "has" : "have"} work that isn't committed; dropping loses it. If that's right: kriya change drop ${id} --yes.`)
   const left = []
   for (const part of change.parts) if (existsSync(part.root) && (await removePart(part))) left.push(`${part.name}: ${part.branch}`)
-  rmSync(join(home, "changes", id), { recursive: true, force: true })
+  const base = worktreeHome(home, false)
+  const parent = base && join(base, "changes", id)
+  if (parent && change.parts.every(p => p.dir === join(parent, p.name))) rmSync(parent, { recursive: true, force: true })
+  else rmSync(join(home, "changes", id), { recursive: true, force: true })
   rmSync(changeFile(id, home), { force: true })
   return { left }
+}
+
+// Owner-selected dependencies only. Never fetch, check out, or mutate a linked change.
+export async function campaignInputs(c, p, read, home) {
+  const { artifacts = [], locks = [], siblings = [], contracts = [] } = c.dependencies?.[p.id] ?? {}
+  const bytes = (path) => digest(readFileSync(path))
+  const parents = c.plan.needs[p.id].map((id) => {
+    const parent = c.phases.find((q) => q.id === id)
+    if (parent.stale || !["done", "skipped"].includes(parent.state)) throw new LinkedError("Parent receipt unavailable")
+    return digest([id, parent.state, parent.checkReceipt, parent.result])
+  })
+  const receipts = siblings.map(({ campaign, phase }) => {
+    const sibling = read(campaign, home)
+    const q = sibling.phases.find((x) => x.id === phase)
+    if (q?.state !== "done" || !q.result || q.stale) throw new LinkedError("Sibling receipt unavailable")
+    return digest([campaign, phase, q.result, q.proof])
+  })
+  const closure = []
+  for (const path of contracts) {
+    const links = listLinks(home).filter((l) => [l.provider, l.user].some((e) => e.root === c.project && e.path === path))
+    if (!links.length) throw new LinkedError("Missing contract link")
+    for (const link of links) {
+      const parts = []
+      for (const end of [link.provider, link.user]) {
+        const files = (await git(end.root, ["rev-parse", "--verify", "HEAD^{tree}"])).trim()
+        parts.push({ root: end.root, files })
+      }
+      const committed = await obligations({ links: [link], parts })
+      const working = await obligations({ links: [link], parts: parts.map(({ root }) => ({ root })) })
+      const proofs = [...committed, ...working]
+      if (proofs.some((r) => r.state !== "pass")) throw new LinkedError("Contract closure failed")
+      const inputs = [link.provider, link.user].map((end, i) => {
+        const mapped = (link.closures ?? []).flatMap((x) => (i ? x.consumerFiles : x.providerFiles))
+        return [end.path, ...mapped].map((f) => bytes(resolve(end.root, f)))
+      })
+      // observedAt changes on every read, and a tree may change outside
+      // this closure. Bind the selected operation and its actual inputs.
+      const evidence = proofs.map(({ inputs, operation, direction, pointer, rule, state, toolVersion, v }) =>
+        [inputs, operation, direction, pointer, rule, state, toolVersion, v])
+      closure.push(digest([link.provider, link.user, link.closures, inputs, evidence]))
+    }
+  }
+  return { parents, receipts, closure, files: [...artifacts, ...locks].map((f) => bytes(resolve(c.project, f))) }
 }

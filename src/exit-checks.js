@@ -1,3 +1,4 @@
+import { rehearse, cleanup, previewCleanup } from "./gates/rollout.js"
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { basename, join, relative, resolve } from "node:path"
 
@@ -81,6 +82,7 @@ const ASSERTS = /\bAssertionError\b|^\s*E\s+assert\b|\bexpected\b/im
 function mute({ exitCode, timedOut, output = "" }) {
   if (timedOut) return "the check ran into its time limit there"
   if (exitCode === null || exitCode === undefined || [126, 127, 9009].includes(exitCode) || /command not found|npm (?:ERR!|error) missing script/i.test(output)) return "the check couldn't start there"
+  if (exitCode !== 0 && /\berror TS\d{4}\b/.test(output)) return "a test couldn't load there because TypeScript compilation failed"
   if (exitCode !== 0 && (UNLOADED.test(output) || classify({ output, exitCode }).kind === "syntax") && !ASSERTS.test(output)) return "a test couldn't load there, which shows no behaviour: test through code that was there before"
   return undefined
 }
@@ -246,12 +248,12 @@ async function measured(c) {
   const clock = c.clock ?? (() => performance.now())
   const files = code.filter((rel) => !command.replaceAll("\\", "/").includes(rel))
   if (!files.length) return unknown("only the benchmark itself changed, so there is nothing to compare")
-  const time = async () => {
+  const time = async (copy, root) => {
     const times = []
     // The first run warms caches and builds what has to be built; it isn't counted
     for (let i = 0; i <= RUNS; i++) {
       const from = clock()
-      const r = await c.run(command, { timeoutMs: 2 * RUN_LIMIT_MS })
+      const r = await c.run(command, { ...(copy && { workdir: join(copy, relative(root, c.cwd)) }), timeoutMs: 2 * RUN_LIMIT_MS })
       const took = clock() - from
       if (r.aborted) return { aborted: true }
       if (r.timedOut || took > RUN_LIMIT_MS) return { why: `one run takes too long to repeat it ${2 * RUNS + 2} times (over ${RUN_LIMIT_MS / 1000} seconds)` }
@@ -417,7 +419,7 @@ const CHECKS = { repro, pins, cited, measured, resolved, compatible, "same-tree"
  * Looks at each named check. Never throws, and never calls what it couldn't look at a pass.
  * @param {string[]} wanted names of EXIT_CHECKS
  * @param {{ cwd: string, sessionId: string, start?: Awaited<ReturnType<typeof turnStart>>, text: string, request: string,
- *   asked: Set<string>, offered: boolean, shell: Set<string>, check?: string, clock?: () => number,
+ *   rollout?: object, asked: Set<string>, offered: boolean, shell: Set<string>, check?: string, clock?: () => number,
  *   run: (command: string, limits?: { timeoutMs?: number, workdir?: string }) => Promise<{ exitCode: number | null, timedOut: boolean, aborted?: boolean, output: string }> }} c
  *   text: the answer; request: the person's message; asked: packages api_changes was called for, and offered: whether it could be;
  *   shell: commands the session's shell ran in this turn; check: how the project's check stands at the turn's end
@@ -425,6 +427,16 @@ const CHECKS = { repro, pins, cited, measured, resolved, compatible, "same-tree"
  */
 export async function runExits(wanted, c) {
   const out = []
+  if (c.rollout !== undefined) {
+    try {
+      const receipt = rehearse(c.rollout)
+      out.push({ name: "rollout", state: receipt.state, why: receipt.reason ?? `Synthetic SQLite clients passed. Reversibility ${receipt.reversibility}.`, receipt })
+    } catch (error) {
+      out.push({ name: "rollout", ...(error.code === "UNSUPPORTED_SQLITE_ISOLATION"
+        ? { ...unknown(error.reason), code: error.code }
+        : unknown("Invalid or unconfirmed synthetic release fixture, or rehearsal capacity exhausted")) })
+    }
+  }
   for (const name of wanted) {
     let r
     try {
@@ -440,6 +452,17 @@ export async function runExits(wanted, c) {
     out.push({ name, ...r })
   }
   return out
+}
+
+// The terminal command explicitly authorizes closing only the instance it creates.
+export async function rolloutExit(rollout) {
+  const [result] = await runExits([], { rollout })
+  if (result?.receipt) {
+    const preview = previewCleanup(result.receipt)
+    cleanup(result.receipt, preview.digest)
+    result.cleanup = { ...preview, closed: true }
+  }
+  return result
 }
 
 /**
@@ -474,7 +497,7 @@ export function exitSession({ root, clock = () => new Date() }) {
       turn.open = results.some((r) => r.state === "failed")
       // A question asked after the work changes nothing, and takes nothing away
       // A look at something this answer proposed (a split) is new, whatever the folder did
-      if (more.idle && !turn.open && kept?.mode === mode && !results.some((r) => r.fresh)) return kept.results
+      if (!more.rollout && more.idle && !turn.open && kept?.mode === mode && !results.some((r) => r.fresh)) return kept.results
       const tree = (await workTree(cwd))?.fingerprint
       writeProgress(root(cwd), sessionId, { ...readProgress(root(cwd), sessionId), exits: { mode, at: clock().toISOString(), ...(tree && { tree }), results } })
       return results

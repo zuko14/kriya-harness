@@ -1,6 +1,6 @@
 import { createUserMessage } from "@deepseek-ai/dsh-llm"
 
-import { CompactError, DSH_DEFAULTS, effectiveSettings, focusNote, FOCUS_CHARS, PRESETS, RETAIN, sanitizeFocus, saveCompact, THRESHOLD } from "../../src/compact-controls.js"
+import { LARGE_WINDOW_NOTE, CompactError, DSH_DEFAULTS, effectiveSettings, focusNote, FOCUS_CHARS, PRESETS, RETAIN, sanitizeFocus, saveCompact, THRESHOLD } from "../../src/compact-controls.js"
 import { kriyaHome } from "../../src/paths.js"
 import { record } from "../../src/runrecord.js"
 
@@ -19,7 +19,7 @@ export const inject = ["commands"]
 export const ROUTE = "/api/kriya.context.compact"
 export const COMMAND = "compact-focus"
 export const SCOPE_NOTE =
-  "Auto-compact, threshold and retain apply on next start (Kriya's presets and headless kriya run; DSH's standard and ptc presets keep DSH defaults). Project settings apply when Kriya starts from that project folder. Compact now with a focus works today."
+  "Auto-compact, threshold and retain apply on next start (Kriya's presets and headless kriya run; DSH's standard and ptc presets keep DSH defaults). Project settings apply when Kriya starts from that project folder. Compact now with a focus works today. " + LARGE_WINDOW_NOTE
 
 const note = (text) => createUserMessage({ content: [{ type: "text", text }], source: { kind: "kriya-compact-controls", form: "notice", summary: "compaction focus" } })
 

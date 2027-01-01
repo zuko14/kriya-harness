@@ -1,3 +1,8 @@
+import { AsyncLocalStorage } from "node:async_hooks"
+import { catalogIdentity } from "./catalog-identity.js"
+import { createHash, randomUUID } from "node:crypto"
+import { subscribe } from "node:diagnostics_channel"
+import { boundary } from "./decision-replay.js"
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs"
 import { basename, join, resolve } from "node:path"
 
@@ -12,6 +17,42 @@ import { readProgress } from "./verify.js"
 // records rotate and go with their session; this is only ever appended to. Two processes write it: the local relay,
 // which sees the provider's cost, and DSH's, which knows the session. src/activity-stats.js joins the two by the
 // provider's own answer id. Times, ids, counts and names only: never a prompt, an answer, a file, a path or a title.
+
+// The session and relay run in separate processes. Stamp only the local
+// chat request created while this iterator is running. Never send a session ID.
+const correlation = new AsyncLocalStorage()
+const taskScope = new AsyncLocalStorage()
+
+// Keyguard supplies identity even when activity recording is disabled.
+export function taskStream(session, next) {
+  if (!session) return next()
+  const task = createHash("sha256").update(String(session)).digest("hex")
+  const run = fn => taskScope.run(task, fn)
+  const stream = run(next)
+  if (!stream?.[Symbol.asyncIterator]) return stream
+  const source = run(() => stream[Symbol.asyncIterator]())
+  return {
+    [Symbol.asyncIterator]() { return this },
+    next: (...args) => run(() => source.next(...args)),
+    return: (...args) => run(() => source.return?.(...args) ?? { done: true }),
+    throw: error => run(() => source.throw?.(error) ?? Promise.reject(error)),
+  }
+}
+subscribe("undici:request:create", ({request}) => {
+  const trace = correlation.getStore()
+  const task = taskScope.getStore()
+  if ((!trace && !task) || !/^http:\/\/127\.0\.0\.1:\d+$/.test(String(request.origin)) ||
+      !/^\/(?:p\/[a-z]+\/)?api\/harness\/v1\/chat\/completions\/?(?:\?|$)/.test(request.path)) return
+  try {
+    if (task) request.addHeader("x-kriya-task", task)
+    if (!trace) return
+    const id = randomUUID()
+    request.addHeader("x-kriya-request-id",id)
+    trace.requestId = id
+  } catch {
+    // A transport without header support retains the provider-ID fallback.
+  }
+})
 
 export const LEDGER_VERSION = 1
 export const HISTORY = "history.jsonl"
@@ -121,6 +162,7 @@ const ENDS = { completed: "done", "max-tokens": "done", aborted: "stopped", inte
  */
 export function activityRecorder({ headerOf, eventsOf = () => undefined, modeOf = () => undefined, ledger, env = process.env, now = Date.now, progress = readProgress }) {
   const turns = new Map()
+  const observations = new Map()
   const labels = new Map()
   const phase = phaseOf(env)
   const keep = (map, key, value) => {
@@ -150,7 +192,7 @@ export function activityRecorder({ headerOf, eventsOf = () => undefined, modeOf 
     const cwd = headerOf(id)?.cwd
     return cwd ? activityProject(cwd) : {}
   }
-  const request = (options, usage, finish) => {
+  const request = (options, usage, finish, trace) => {
     const id = String(options.sessionId)
     const lead = leadOf(id)
     const asked = askedModel(options.model, env)
@@ -161,7 +203,35 @@ export function activityRecorder({ headerOf, eventsOf = () => undefined, modeOf 
     // Nothing at all: refused, or stopped before the provider counted. Not a request that cost nothing
     const counted = (input ?? 0) + (output ?? 0) + (read ?? 0) + (write ?? 0) > 0
     const price = asked.where === "kriya" ? servedTierPrice(asked.id, env) : null
+    const metrics = {}
+    if (Array.isArray(options.tools)) metrics.toolSchemaCount = options.tools.filter(t => !t?.deferLoading).length
+    if (lead === id && !options.purpose && Array.isArray(options.messages)) {
+      const previous = observations.get(id)
+      const marks = options.messages.filter(m => m?.source?.kind === "compact-checkpoint")
+      const checkpoint = marks.length + ":" + (marks.at(-1)?.source.compactionId ?? "")
+      const prompt = counted && (input != null || read != null) ? (input ?? 0) + (read ?? 0) + (write ?? 0) : null
+      if (marks.length && previous && checkpoint !== previous.checkpoint) {
+        metrics.compaction = {
+          promptSaved: prompt != null && previous.prompt != null ? previous.prompt - prompt : null,
+          cacheReadDelta: read != null && previous.read != null ? read - previous.read : null,
+        }
+      }
+      const entries = options.messages.findLast(m => m?.source?.kind === "skill-catalog")?.source.entries
+      const catalog = Array.isArray(entries) ? catalogIdentity(entries) : previous?.catalog
+      if (entries) metrics.catalog = !previous?.catalog ? "initial" : previous.catalog === catalog ? "stable" : "changed"
+      if (modeOf(id) === "marathon") {
+        const cwd = headerOf(id)?.cwd
+        try {
+          if (!cwd || !progress(projectRoot(cwd), id)?.plan) metrics.prePlanSteps = (previous?.prePlanSteps ?? 0) + 1
+        } catch {
+          // A damaged plan does not invalidate the usage receipt.
+        }
+      }
+      keep(observations, id, { checkpoint, prompt, read, catalog, prePlanSteps: metrics.prePlanSteps })
+    }
     ledger.write("request", {
+      ...metrics,
+      ...trace,
       session: lead,
       ...(lead !== id && { helper: id }),
       ...(turns.has(lead) && { turn: turns.get(lead).turn }),
@@ -178,20 +248,39 @@ export function activityRecorder({ headerOf, eventsOf = () => undefined, modeOf 
   }
   return {
     stream(options, next) {
-      const stream = next()
-      if (!options?.sessionId) return stream
+      if (!options?.sessionId) return next()
+      const trace = {}
+      const stream = correlation.run(trace,next)
+      const source = stream[Symbol.asyncIterator]()
+      const scoped = {
+        [Symbol.asyncIterator]() { return this },
+        next: () => correlation.run(trace,()=>source.next()),
+        return: () => correlation.run(trace,()=>source.return?.() ?? {done:true}),
+      }
       return (async function* () {
+        let cwd
+        try {
+          if (env.KRIYA_RUN_RECORD === "on") cwd = headerOf(String(options.sessionId))?.cwd
+        } catch {
+          // Missing session metadata disables capture only.
+        }
+        const step = boundary({ cwd, session: options.sessionId, env }, "ledger")
+        step("grant")
+        let accounted = false
         let usage
         let finish
         try {
-          for await (const chunk of stream) {
+          for await (const chunk of scoped) {
             if (chunk?.type === "usage") usage = chunk.usage
-            if (chunk?.type === "finish") finish = chunk
+            if (chunk?.type === "finish" && step("final", "ok", usage ? "counted" : "missing") === "account") {
+              finish = chunk
+              accounted = true
+            }
             yield chunk
           }
         } finally {
           try {
-            request(options, usage, finish)
+            if (accounted || step("final", "stopped", usage ? "counted" : "missing") === "account") request(options, usage, finish, trace)
           } catch {
             // Counting never stops a session
           }
@@ -264,6 +353,41 @@ export function answerFields({ provider, model, answer }) {
 export function answerLedger(log, ledger = activityLedger({ log })) {
   return (seen) => {
     const fields = answerFields(seen)
-    if (fields) ledger.write("answer", fields)
+    const meta = {
+      ...(seen.requestId && {requestId:seen.requestId}),
+      ...(seen.transport && {transport:seen.transport,providerOutcome:seen.providerOutcome,billing:seen.billing}),
+    }
+    if (["failed", "aborted", "uncounted"].includes(seen.outcome)) {
+      ledger.write("answer", {
+        provider: word(seen.provider, 60), model: word(seen.model), ...fields, ...meta,
+        outcome: seen.outcome, status: count(seen.status),
+      })
+    } else if (fields) ledger.write("answer", {...fields,...meta})
+  }
+}
+
+// The legacy display record uses numeric placeholders. Shadow attribution
+// instead requires explicit evidence on the original ledger entries.
+export function lineage(request, answer, { task, attempt, parent, verdictHash }) {
+  const matched = request?.requestId || answer?.requestId
+    ? request?.requestId === answer?.requestId && !(request?.id && answer?.id && request.id !== answer.id)
+    : request?.id && request.id === answer?.id
+  const local = request?.where === "local" || answer?.provider === "local"
+  const reported = matched && Number.isSafeInteger(answer.cost) && answer.cost >= 0
+  const estimated = !answer && Number.isSafeInteger(request?.estimate)
+  const kind = local ? "local" : reported ? (answer.byok ? "fee-only" : "reported") : estimated ? "estimated" : "unknown"
+  return {
+    task,
+    attempt,
+    parent,
+    request: request?.requestId ?? request?.id ?? null,
+    provider: matched ? answer.provider : request?.where,
+    model: matched ? answer.model : request?.model,
+    usageSchema: matched ? "chat-completions-v1" : "ledger-v1",
+    kind,
+    coverage: kind === "reported" ? "total" : kind,
+    unit: reported || estimated ? "USD" : null,
+    micros: !local && reported ? String(answer.cost) : !local && estimated ? String(request.estimate) : null,
+    verdictHash,
   }
 }

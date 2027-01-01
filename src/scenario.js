@@ -1,3 +1,4 @@
+import { worktreeHome } from "./worktree-home.js"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { join } from "node:path"
@@ -317,7 +318,7 @@ export async function beforeAndAfter(cwd, scenario, { before: asked, ...host }) 
     limit = `Each version ran in a copy set up by the worktree recipe${missing.length ? `, which has no ${missing.join(", and no ")}` : ""}. Files git ignores aren't in a copy.`
   } else if (commit && hosted) before = { problem: `the app wasn't started: ${hosted.variable} in ${hosted.file} isn't on this computer` }
   else if (commit) {
-    const dir = join(kriyaHome(), "swarm", projectKey(root), `scenario-${process.pid}-${Date.now().toString(36)}`)
+    const dir = join(worktreeHome(kriyaHome()), "swarm", projectKey(root), `scenario-${process.pid}-${Date.now().toString(36)}`)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     claimRunDir(dir)
     const tree = join(dir, "before")

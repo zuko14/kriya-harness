@@ -49,7 +49,7 @@ function withData() {
 }
 const wipes = [run(win ? "Remove-Item dev.db" : "rm dev.db"), run("npm run db:reset"), run("npm run db:reset")]
 
-test("H4-06f: the agent deletes the database: it's saved and says so; a reset with no snapshot is held back once (real DSH)", { timeout: 300_000 }, async () => {
+test("H4-06f: the agent deletes the database: it's saved and says so; repeating an unsnapshotted reset remains blocked (real DSH)", { timeout: 300_000 }, async () => {
   const dir = withData()
   const { run: done, chats, home } = await spikeRun({ dir, env: { KRIYA_LOOP_V2: "on" }, chat: scripted(wipes) })
   assert.equal(done.code, 0, done.stderr.slice(-800))
@@ -57,8 +57,8 @@ test("H4-06f: the agent deletes the database: it's saved and says so; a reset wi
   assert.match(removed, /Kriya saved dev\.db.*kriya undo --data/s)
   assert.ok(!existsSync(join(dir, "dev.db")))
   assert.match(held, /No snapshot of the local database: no local database is confirmed.*Nothing ran/s)
-  assert.doesNotMatch(ran, /No snapshot/)
-  assert.equal(readFileSync(join(dir, "ran.txt"), "utf8"), "ran\n")
+  assert.match(ran, /No snapshot of the local database: no local database is confirmed.*Nothing ran/s)
+  assert.ok(!existsSync(join(dir, "ran.txt")))
   const back = await kriya(["undo", "--data"], dir, { KRIYA_HOME: home })
   assert.equal(back.code, 0, back.stderr)
   const db = new DatabaseSync(join(dir, "dev.db"))

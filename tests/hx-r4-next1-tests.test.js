@@ -239,7 +239,7 @@ async function verified(files, change) {
   writeProgress(dir, "s", { plan: { ...PLAN, at: new Date().toISOString() }, runs: [] })
   put(dir, change)
   const test = Object.keys(files).find((f) => isTest(f))
-  const run = async () => ({ exitCode: readFileSync(join(dir, test), "utf8").includes("loose") ? 0 : 1, timedOut: false, output: "" })
+  const run = async (_, { workdir = dir } = {}) => ({ exitCode: readFileSync(join(workdir, test), "utf8").includes("loose") ? 0 : 1, timedOut: false, output: "" })
   writeFileSync(join(process.env.KRIYA_HOME, "verify.json"), JSON.stringify({ version: 1, projects: { [dir]: { command: "check" } } }))
   return { dir, ...(await verifyStep({ cwd: dir, sessionId: "s", step: "1 one", run, v2: { rules: [] }, strict: { full: false } })) }
 }

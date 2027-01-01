@@ -108,6 +108,7 @@ test("TE-RUN-01: standalone, the real DSH: web_search answers with its setup ste
   const tools = (last?.messages ?? []).filter((m) => m.role === "tool").map((m) => textOf(m.content))
   const report = JSON.stringify({ exit: run.code, offered: chats[0]?.tools?.map((t) => t.function?.name).filter((n) => /web_|mcp__/.test(n)), tools, stderr: run.stderr.slice(-2000) }, null, 1)
   assert.equal(run.code, 0, report)
+  assert.match(JSON.stringify(chats[0].messages), /web_search is unconfigured/, "HXR-473: readiness before the first tool call")
   // Offered to the model: web_search and the person's two MCP tools
   const names = chats[0].tools.map((t) => t.function?.name)
   for (const name of ["web_search", "web_fetch", "mcp__notes__look", "mcp__notes__write"]) assert.ok(names.includes(name), `${name} offered\n${report}`)
