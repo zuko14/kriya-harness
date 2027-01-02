@@ -7,7 +7,7 @@ import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 import { freshHome, ROOT } from "./helpers.js"
 import { safeRealpath } from "../src/skill-switches.js"
-import { confirmCheck, verifyStep, readProgress } from "../src/verify.js"
+import { onOriginals, confirmCheck, verifyStep, readProgress } from "../src/verify.js"
 import { savePlan, runStep, planStatus } from "../src/loop.js"
 import { workForMessage, workAllows, workDeny } from "../src/work.js"
 import { selectCartridge } from "../src/cartridges.js"
@@ -600,4 +600,20 @@ test("HXR-362 pinned Node parsers accept typed tests and reject either altered b
       process.binding = binding
     }
   }
+})
+
+test("originals keep a new workspace package buildable regardless of path order", async t => {
+  const { cwd, put } = workspace(t)
+  const paths = ["packages/foo/src/index.ts", "packages/foo/tsconfig.json", "packages/foo/package.json", "pnpm-lock.yaml"]
+  put(paths[0], "export const value = 1")
+  put(paths[1], '{"compilerOptions":{"noEmit":true}}')
+  put(paths[2], '{"name":"foo","scripts":{"typecheck":"tsc"}}')
+  put(paths[3], "importers:\n  packages/foo: {}")
+  assert.equal(await onOriginals(cwd, paths, copy => {
+    for (const path of [...paths, "pnpm-workspace.yaml"])
+      assert.equal(readFileSync(join(copy, path), "utf8"), readFileSync(join(cwd, path), "utf8"))
+    const modules = process.env.HXR_TEST_MODULES
+    if (modules) execFileSync(process.execPath, [join(modules, "typescript/bin/tsc"), "--types", "node", "--typeRoots", join(modules, "@types"), "--skipLibCheck"], { cwd: join(copy, "packages/foo") })
+    return true
+  }), true)
 })

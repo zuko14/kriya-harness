@@ -382,7 +382,21 @@ export async function onOriginals(cwd, paths, run, base = "HEAD") {
   liveCopies.add(copy)
   try {
     try {
-      cpSync(root, copy, { recursive: true, verbatimSymlinks: true, filter: path => path !== join(root, ".git") })
+      // Decide before restoring anything: configs and sources can precede their manifest.
+      const packages = []
+      for (const rel of paths) {
+        if (!rel.endsWith("/package.json")) continue
+        const entry = await git(root, ["--literal-pathspecs", "ls-tree", "-z", tree, "--", rel])
+        if (entry === null) return undefined
+        if (!entry) packages.push(rel.slice(0, -"package.json".length))
+      }
+      const inPackage = rel => packages.some(prefix => rel.startsWith(prefix))
+      cpSync(root, copy, { recursive: true, verbatimSymlinks: true, filter: path => {
+        if (path === join(root, ".git")) return false
+        if (!inPackage(relative(root, path).split(sep).join("/"))) return true
+        const stat = lstatSync(path)
+        return stat.isFile() || stat.isDirectory()
+      } })
       for (const rel of paths) {
         if (isAbsolute(rel) || rel.split(/[\\/]/).some(part => !part || part === "." || part === "..")) return undefined
         let file = copy
@@ -393,9 +407,9 @@ export async function onOriginals(cwd, paths, run, base = "HEAD") {
         }
         const entry = await git(root, ["--literal-pathspecs", "ls-tree", "-z", tree, "--", rel])
         if (entry === null) return undefined
+        if (packages.length && (inPackage(rel) || rel === "pnpm-lock.yaml" || rel === "pnpm-workspace.yaml")) continue
         if (!entry) {
-          // Preserve new workspace package identities for dependency resolution.
-          if (!/\/package\.json$/.test(rel)) rmSync(file, { force: true })
+          rmSync(file, { force: true })
           continue
         }
         if (!/^100(?:644|755) blob /.test(entry)) return undefined
