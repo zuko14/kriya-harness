@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { execFileSync, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, symlinkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, symlinkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 import { freshHome, ROOT } from "./helpers.js"
@@ -614,6 +614,26 @@ test("originals keep a new workspace package buildable regardless of path order"
       assert.equal(readFileSync(join(copy, path), "utf8"), readFileSync(join(cwd, path), "utf8"))
     const modules = process.env.HXR_TEST_MODULES
     if (modules) execFileSync(process.execPath, [join(modules, "typescript/bin/tsc"), "--types", "node", "--typeRoots", join(modules, "@types"), "--skipLibCheck"], { cwd: join(copy, "packages/foo") })
+    return true
+  }), true)
+})
+
+test("originals keep internal pnpm links and drop broken and external package links", async t => {
+  const { cwd, home, put } = workspace(t)
+  const manifest = "packages/foo/package.json"
+  put(manifest, '{"name":"foo"}')
+  put("node_modules/.pnpm/dep/index.js", "module.exports = 42")
+  const modules = "packages/foo/node_modules"
+  mkdirSync(join(cwd, modules))
+  const link = (name, target) => symlinkSync(target, join(cwd, modules, name), process.platform === "win32" ? "junction" : "dir")
+  link("dep", process.platform === "win32" ? join(cwd, "node_modules/.pnpm/dep") : "../../../node_modules/.pnpm/dep")
+  link("escape", home)
+  link("broken", join(cwd, "missing"))
+  assert.equal(await onOriginals(cwd, [manifest, modules + "/dep"], copy => {
+    const dir = join(copy, modules)
+    assert.ok(lstatSync(join(dir, "dep")).isSymbolicLink())
+    assert.equal(readFileSync(join(dir, "dep/index.js"), "utf8"), "module.exports = 42")
+    for (const name of ["escape", "broken"]) assert.equal(lstatSync(join(dir, name), { throwIfNoEntry: false }), undefined)
     return true
   }), true)
 })
