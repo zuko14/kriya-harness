@@ -468,7 +468,7 @@ const textOf = (blocks) =>
  * checked, and the result says so. `hasCheck`: whether a check is confirmed.
  * With the guard (KRIYA_LOOP_GUARD=on): a step resumed after an interruption
  * starts from its last recorded failure; a builder that died on an error
- * before changing a file isn't an attempt (the step comes back "interrupted",
+ * before doing work isn't an attempt (the step comes back "interrupted",
  * at most MAX_INTERRUPTIONS times); and more builders stop being spent when
  * they can't help: the same failure twice with no file changed, or a check
  * that can't run. Same attempt bound; only ever fewer builders.
@@ -581,13 +581,19 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
     const tree = await save?.(`attempt ${builders.length} of step ${n}`)
     if (truncated(built)) return salvage({n,title:plan.steps[n-1].title,builders,start,tree,verify,label})
     const untouched = tree !== undefined && tree === start
+    const failed = guard && built.stopReason === "error" && untouched
+    if (failed && /\b402\b|insufficient credits|weight_exceeds_budget/i.test([built.error?.message, built.error?.status, built.error, built.status, textOf(built.output)].join(" ")))
+      return { status: "blocked", step: n, title: plan.steps[n - 1].title, builders, command: "builder", stalled: "provider credit refusal", output: "Check provider credits and request limits before retrying." }
+    // DSH enters the first step before the provider has answered even once.
+    const startedWork = live.entered === undefined ? live.steps > 0 : live.entered > 1
+    const interrupted = failed && !startedWork && !live.tokens && !built.steps && !built.cost
     // The worker's provider failed it (a rate limit, an outage): the head builds, instead of the same worker again (LIVE-34)
-    if (guard && built.stopReason === "error" && untouched && tier && tier !== orchestra.head && !orchestra.localLead && !headCantHelp(previous, plan.steps[n - 1].role) && !builders.some((b) => b.replaced)) {
+    if (interrupted && tier && tier !== orchestra.head && !orchestra.localLead && !headCantHelp(previous, plan.steps[n - 1].role) && !builders.some((b) => b.replaced)) {
       builders.at(-1).replaced = true
       forceHead = true
       continue
     }
-    if (guard && built.stopReason === "error" && untouched && noteInterruption(root, sessionId, label))
+    if (interrupted && noteInterruption(root, sessionId, label))
       return { status: "interrupted", step: n, title: plan.steps[n - 1].title, builders, note: "The builder stopped on an error before changing any file, so this wasn't an attempt and nothing was checked." }
     let checked = await verify(label)
     // A project built from nothing has no check until a step writes one: the person picks it now, so this step
