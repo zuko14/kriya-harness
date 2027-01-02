@@ -1,5 +1,92 @@
 # Kriya Harness release notes
 
+## 4.1.0
+
+Hardening, integrity, accounting, evidence, Video Agent delivery, rollout
+isolation, and cross-platform CI release on top of 4.0.1 (PR #54, `7dd6f42`) —
+zero DSH edits (`@deepseek-ai/dsh@0.2.1-rc.5`, `113/113` seams), zero new
+runtime dependencies, switch count unchanged at **67** (unique names and env
+keys), Editing Studio untouched.
+
+### Upgrade note (`F-07`)
+
+Before upgrading to `4.1.0`, stop hosts, preserve work, and finish or
+reconcile any unresolved legacy campaign copies on `4.0.1`. `4.1.0` reports
+affected paths and refuses to advance or remove legacy records automatically.
+
+### What changed (`HXR-312–506`)
+
+- **Session, monorepo & budget foundations (`HXR-312–375`):**
+  Marathon / large-window launch overlay (`bundle/large-window.patch.yml`,
+  `240k`/`64k` defaults for `>= 524,288`-token own models with context engine
+  on; base bundle and default dumps unchanged); bounded shell output; prefix
+  cache accounting with `inputSchema`; unpriced/aborted ledger preservation;
+  role guidance, lean skill catalog, and `tool_search` recovery; monorepo
+  verification separation (`src/syntax-evidence.js` pinning Node `24.22.0`
+  and `24.9.0` Acorn/Amaro hashes); Budget & Limits web UI and strict project
+  spend ceilings (`src/budget-settings.js`, loopback/origin/header checks).
+- **Wave 1 (`HXR-376–409`) — Guard & verification integrity:**
+  repeated destructive command denial, workspace/compiler inputs, required
+  checkpoints, disposable originals (`onOriginals`), private source/rule
+  guards, stale Git and red/targeted evidence separation, check vs gate vs
+  review separation, bounded critic, Semgrep/RLS/migration gates, and launch
+  confinement (`tests/wave1-integrity.test.js`).
+- **Wave 2 (`HXR-410–436`) — Budgets, accounting & execution recovery:**
+  active/configured/next-turn limits, serialized SQLite spend locking with
+  durable receipts/failure markers, damaged-counter blocking, paired revision
+  reconciliation, replay deduplication, local request IDs through the relay,
+  and max-tokens partial/zero/unknown change handling with single lead
+  recovery (`tests/wave2-accounting.test.js`).
+- **Wave 3 (`HXR-437–476`) — Planning, evidence, rules, memory & telemetry:**
+  run-ID/processed-ID attribution, damaged rule preservation, Marathon
+  advisory guidance, prompt/cache/schema telemetry, bounded test summaries,
+  milestone post-binding whole-pass receipt chains, retryable egress reads,
+  assertion dispositions, last-good skill switches, and G-API sampling
+  (`tests/wave3-evidence.test.js`).
+- **Wave 4 (`HXR-477–495`) — Video Agent, rollout & platform qualification:**
+  PID+token Video locks, 32 GiB / 512 MiB-reserve upload admission,
+  ancestor/volume filesystem checks, `kriya rollout <fixture.json> --confirm-and-close`
+  synthetic SQLite isolation check, Video JSON actions (`kit.*`, `otio.*`,
+  `pack.*`), `.kriya-work-<uuid>` external worktrees, `bundle/starter-app.js`
+  move, and concurrent profile install atomicity (`tests/wave4-video.test.js`,
+  `tests/h41-rollout.test.js`).
+- **Independent audit fixes (`F-01`–`F-08`, `HXR-496–506`):**
+  - `F-01` (`HXR-496`, `505`): relay session separation, persistent outage
+    pauses, `kriya outage list|wait|retry --reconciled`, fail-closed on
+    unsupported storage or write failure.
+  - `F-02` (`HXR-497`): reciprocal Git worktree resolution preserves project
+    spend ceilings across delegated worktrees.
+  - `F-03` (`HXR-498`): missing first-run Git evidence fails checks inside a
+    repository; prior unbound passes go stale when Git becomes available.
+  - `F-04` (`HXR-499`): strict cap reads distinguish damaged settings (fail
+    closed) from deliberate removal; valid shell overrides still win.
+  - `F-05` (`HXR-500–501`): campaign listing exposes pending pack/promotion
+    IDs and reconciliation commands; `pack.cleanup` requires exact preview
+    approval.
+  - `F-06` (`HXR-502`): milestone lock verifies descriptor, file identity,
+    PID, and token before publish/release.
+  - `F-07` (`HXR-503`): legacy campaign copies fail closed on upgrade until
+    drained/reconciled in `4.0.1`.
+  - `F-08` (`HXR-504`): media promotion requires a human-confirmed report for
+    the exact decoded master of each variant; text-only packs stay independent.
+- **Cross-platform CI & Windows ACL hardening (`HXR-506`, PR #54):**
+  disposable `onOriginals` copies bound as `sandboxPolicy.workspaceRoot` for
+  Linux `bwrap`; conditional `ffmpeg`/`ffprobe` install on Linux with
+  `KRIYA_REQUIRE_MEDIA=1`; Chrome budget and package inventory checks; full
+  checkout history for `2eda633` compatibility baselines; `rollout-isolation`
+  on Node `24.22.0`; Windows `SystemRoot` + `GetAccessControl` + elevated
+  admin owner handling + `ObjectInherit` caching and exclusive atomic temp
+  writes (`flag: "wx"`) across `src/private-sidecar.js` and `src/paths.js`,
+  eliminating redundant PowerShell ACL probes during `decision-replay` writes;
+  extended keep-alive timeouts on local test servers (preserving `TF-18`).
+
+### Intentional holds & deferrals
+
+- `plugins/my-mcp/index.js:329` (`guardVideo`) metered/Video MCP hold stays
+  in force; no live metered/Video transport is enabled.
+- Dedicated graphical controls for the new Video delivery actions and
+  automatic rollout on mode exit remain deferred from `4.1`.
+
 ## 4.0.1
 
 Reliability, safety, and CI patch release on top of 4.0.0 — zero DSH edits
