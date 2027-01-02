@@ -11,6 +11,7 @@ import { secretFile } from "./project-secrets.js"
 import { childEnv, closeLease, heldDirs, openLease, readyWords, recipeFor, setUpStep } from "./ready.js"
 import { SECRET } from "./scout.js"
 import { projectKey } from "./runrecord.js"
+import { canonicalPath } from "./skill-switches.js"
 
 // Swarm (src/work.js, Kriya-Tavi docs/kriya-harness/WORK_MODES.md): 2–4 independent parts of
 // one job at once, each a `kriya run --work quick` in its own git worktree under ~/.kriya/swarm,
@@ -235,23 +236,37 @@ async function baseWith(root, base, files, index) {
   if (!files.length) return base
   const env = { GIT_INDEX_FILE: index, GIT_AUTHOR_NAME: "Kriya", GIT_AUTHOR_EMAIL: "kriya@localhost", GIT_COMMITTER_NAME: "Kriya", GIT_COMMITTER_EMAIL: "kriya@localhost" }
   try {
-    await git(root, ["read-tree", base], undefined, env)
-    await git(root, ["update-index", "--add", "-z", "--stdin"], files.join("\0"), env)
-    const tree = (await git(root, ["write-tree"], undefined, env)).trim()
-    return (await git(root, ["commit-tree", tree, "-p", base, "-m", "kriya swarm"], undefined, env)).trim()
+    return await withRepo(root, async () => {
+      await git(root, ["read-tree", base], undefined, env)
+      await git(root, ["update-index", "--add", "-z", "--stdin"], files.join("\0"), env)
+      const tree = (await git(root, ["write-tree"], undefined, env)).trim()
+      return (await git(root, ["commit-tree", tree, "-p", base, "-m", "kriya swarm"], undefined, env)).trim()
+    })
   } finally {
     rmSync(index, { force: true })
   }
 }
 
-// git reads every registered worktree while it adds one: two at once in a repository can fail on a half-written entry
+// git reads every registered worktree while it adds one, and parallel git add/write-tree
+// calls sharing one .git/objects store can fail with EACCES on Windows NTFS when writing
+// the same loose object simultaneously. Serialize per canonical common git directory.
 const worktreeTurn = new Map()
-const oneAtATime = (root, work) => {
-  const mine = (worktreeTurn.get(root) ?? Promise.resolve()).then(work)
-  const last = mine.catch(() => undefined).then(() => worktreeTurn.get(root) === last && worktreeTurn.delete(root))
-  worktreeTurn.set(root, last)
+const oneAtATime = (key, work) => {
+  const mine = (worktreeTurn.get(key) ?? Promise.resolve()).then(work)
+  const last = mine.catch(() => undefined).then(() => worktreeTurn.get(key) === last && worktreeTurn.delete(key))
+  worktreeTurn.set(key, last)
   return mine
 }
+async function repoKey(path) {
+  try {
+    const common = (await git(path, ["rev-parse", "--git-common-dir"])).trim()
+    if (common) return canonicalPath(resolve(path, common))
+  } catch {
+    // Unavailable or not a git worktree yet: serialize by the resolved path
+  }
+  return canonicalPath(path)
+}
+const withRepo = async (path, work) => oneAtATime(await repoKey(path), work)
 
 /** The project's node_modules linked into a copy that has none (a committed one is there already) */
 function linkModules(root, tree) {
@@ -261,7 +276,7 @@ function linkModules(root, tree) {
 
 /** One detached worktree at `base`, with the project's node_modules linked (removed before the diff) */
 export async function addWorktree(root, tree, base) {
-  await oneAtATime(root, () => git(root, ["worktree", "add", "--detach", tree, base]))
+  await withRepo(root, () => git(root, ["worktree", "add", "--detach", tree, base]))
   linkModules(root, tree)
 }
 
@@ -290,9 +305,11 @@ export async function prepareWorktree(root, tree, base, { dir, home = kriyaHome(
   if (secret) throw new SwarmError(`The worktree recipe wrote ${secret}, which git doesn't ignore: add it to .gitignore, or its values could end up in a patch.`)
   const index = { GIT_INDEX_FILE: join(dir, `${basename(tree)}.ready.index`) }
   try {
-    await git(tree, ["read-tree", base], undefined, index)
-    await git(tree, ["add", "-A", ...only], undefined, index)
-    return { base: (await git(tree, ["write-tree"], undefined, index)).trim(), env: childEnv(env, ready), words: readyWords(ready.lease, ready.vars) }
+    return await withRepo(root, async () => {
+      await git(tree, ["read-tree", base], undefined, index)
+      await git(tree, ["add", "-A", ...only], undefined, index)
+      return { base: (await git(tree, ["write-tree"], undefined, index)).trim(), env: childEnv(env, ready), words: readyWords(ready.lease, ready.vars) }
+    })
   } finally {
     rmSync(index.GIT_INDEX_FILE, { force: true })
   }
@@ -310,7 +327,7 @@ export async function worktreeDiff(tree, base, paths) {
     // The project's own files, compared like any other
   } else if (kind?.isSymbolicLink()) unlinkSync(link)
   else if (kind?.isDirectory()) rmSync(link, { recursive: true, force: true })
-  await git(tree, ["add", "-A"])
+  await withRepo(tree, () => git(tree, ["add", "-A"]))
   // Both ends of a rename: by default git names only the new path, so moving a file in deleted one outside `paths`
   const changed = names(await git(tree, ["diff", "--cached", "--name-only", "--no-renames", "-z", base]))
   const outside = changed.filter((f) => !inside(f))
@@ -423,7 +440,7 @@ const linkForCleanup = (root, tree) => {
 /** Removes worktrees and their folder, after their cleanup; never throws */
 export async function removeWorktrees(root, trees, dir) {
   await Promise.all(trees.map((tree) => (linkForCleanup(root, tree), closeLease(tree))))
-  await oneAtATime(root, async () => {
+  await withRepo(root, async () => {
     for (const tree of trees) {
       // The link first: some gits on Windows follow a junction and would empty the project's own node_modules
       try {
