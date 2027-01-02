@@ -131,7 +131,12 @@ test("real Chromium: a widget that tries to reach the network reaches nothing; i
   await new Promise((done) => outside.listen(0, "127.0.0.1", done))
   t.after(() => new Promise((done) => outside.close(done)))
   const blocked = []
-  page.on("console", (m) => /Content Security Policy/i.test(m.text()) && blocked.push(m.text()))
+  const consoleAll = []
+  page.on("console", (m) => {
+    const text = m.text()
+    consoleAll.push(text)
+    if (/Content Security Policy/i.test(text)) blocked.push(text)
+  })
   // Passes the static check (the address is built at run time); the CSP must stop it
   const sneaky = renderWidget({ kind: "html", title: "Sneaky", summary: "Tries to load an image from outside.", html: `<p id="m">sneaky</p><script>const u = ["ht", "tp://127.0.0.1:${outside.address().port}/p.gif"].join(""); const i = new Image(); i.src = u; document.body.append(i);</script>` })
   const typed = renderWidget(chart)
@@ -144,8 +149,10 @@ test("real Chromium: a widget that tries to reach the network reaches nothing; i
   await page.goto(`${origin}/`)
   await page.addScriptTag({ content: `window.__ModuleLoader__ = { load: (m) => { window.__kw = m.factory((n) => n === "react" ? { createElement: () => null, useState: (v) => [v, () => {}], useEffect: () => {}, useRef: () => ({}), useMemo: (f) => f() } : undefined) } }` })
   await page.addScriptTag({ content: CLIENT })
-  const heights = await page.evaluate(async ([a, b]) => {
+  const wantBlocked = (m) => m.includes(`127.0.0.1:${outside.address().port}/p.gif`) && /img-src/.test(m)
+  let heights = await page.evaluate(async ([a, b]) => {
     const got = []
+    window.__kwHeights = got
     window.addEventListener("message", (e) => got.push({ fromFrame: [...document.querySelectorAll("iframe")].some((f) => f.contentWindow === e.source), height: e.data?.height, shape: e.data?.kriyaWidget }))
     for (const doc of [a, b]) {
       const f = document.createElement("iframe")
@@ -157,11 +164,16 @@ test("real Chromium: a widget that tries to reach the network reaches nothing; i
     await new Promise((r) => setTimeout(r, 1500))
     return got
   }, [sneaky.srcdoc, typed.srcdoc])
+  // Wait for async CDP console / iframe resize delivery under heavy CI load
+  for (let i = 0; i < 100 && !(heights.length >= 2 && blocked.some(wantBlocked)); i++) {
+    await new Promise((r) => setTimeout(r, 100))
+    if (heights.length < 2) heights = await page.evaluate(() => window.__kwHeights)
+  }
   assert.ok(heights.length >= 2, JSON.stringify(heights))
   assert.ok(heights.every((h) => h.fromFrame && h.shape === "height" && Number.isFinite(h.height)))
   assert.deepEqual(hits, [], "nothing reached the other server")
   assert.deepEqual(asked.filter((u) => u !== "/favicon.ico"), ["/"], "nor this one, but for the page itself")
-  assert.ok(blocked.some((m) => m.includes(`127.0.0.1:${outside.address().port}/p.gif`) && /img-src/.test(m)), `the CSP stopped it: ${JSON.stringify(blocked)}`)
+  assert.ok(blocked.some(wantBlocked), `the CSP stopped it: ${JSON.stringify({ blocked, consoleAll })}`)
   // The theme went in as the widget's own variables
   const themed = await page.evaluate(() => window.__kw.themed("<html><head></head><body></body></html>", document.body))
   assert.match(themed, /--kw-fg:/)
