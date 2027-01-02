@@ -196,7 +196,6 @@ export function dataAtRisk(command, { cwd, root = projectRoot(cwd), depth = 0, f
   /** The databases at a path a command names: the file, a folder that holds some, a pattern */
   const at = (word) => {
     if (!word || word.startsWith("-")) return
-    requireScope()
     if (word.includes("$")) {
       if (SQLITE.test(word) || all.length) throw new DataError("Cannot resolve a variable data path.")
       return
@@ -238,7 +237,10 @@ export function dataAtRisk(command, { cwd, root = projectRoot(cwd), depth = 0, f
     pipeline = part.piped ? pipeline + " " + part.raw : part.raw
     const line = part.raw.trim().replace(/^[({]+|[)}]+$/g, "")
     const { name, path, args } = program(words(line))
-    for (const m of part.shell.matchAll(/(?:^|[^>])>\|?\s*([^\s>&]+)/g)) at(words(part.raw.slice(m.index + m[0].length - m[1].length))[0])
+    for (const m of part.shell.matchAll(/(?:^|[^>])>\|?\s*([^\s>&]+)/g)) {
+      requireScope()
+      at(words(part.raw.slice(m.index + m[0].length - m[1].length))[0])
+    }
     if (!name || /\s--(?:help|dry-run)\b/.test(part.shell)) continue
     if (/^(?:cd|pushd|set-location)$/.test(name)) {
       // Resolve only as far as possible. A folder matters when a later command can alter data.
@@ -248,12 +250,25 @@ export function dataAtRisk(command, { cwd, root = projectRoot(cwd), depth = 0, f
     if (name === "git") {
       const flags = args.filter((a) => a.startsWith("-"))
       const has = (letter, long) => flags.some((f) => (f.startsWith("--") ? f === long : f.includes(letter)))
-      if (args.includes("clean") && has("f", "--force") && (has("x") || has("X")) && !has("n")) at(".")
+      if (args.includes("clean") && has("f", "--force") && (has("x") || has("X")) && !has("n")) {
+        requireScope()
+        at(".")
+      }
       continue
     }
     if (READS.test(name) || name === "pwd") continue
-    requireScope()
     const named = args.filter((a) => !a.startsWith("-"))
+    // Only a fresh temporary directory with literal child names can bypass unresolved removal.
+    if (!base && !all.length && name === "rm" && parts.length === 3 && part === parts[2] && !part.piped) {
+      const temp = parts[0].raw.trim().match(/^(\w+)=\$\(mktemp\s+-d\)$/)?.[1]
+      const cd = words(parts[1].raw)
+      if (temp && cd.length === 2 && cd[0] === "cd" && cd[1] === "$" + temp && named.length &&
+          args.every(a => /^-[rfR]+$/.test(a) || (/^\w[\w.-]*$/.test(a) && !SQLITE.test(a.replace(SIDECAR, "")) && !existsSync(join(cwd, a))))) continue
+    }
+    // The copy destination is resolved and checked by at(), even from outside the project.
+    const copy = base && name === "cp" && args.length === 2 && named.length === 2 &&
+      !SQLITE.test(named[0].replace(SIDECAR, "")) && !named.some(a => /[$*?]/.test(a))
+    if (!copy) requireScope()
     if (REMOVES.test(name)) {
       if (named.length) named.forEach(at)
       else if (part.piped) every()

@@ -477,3 +477,19 @@ test("temporary directory changes are harmless until a command can alter data", 
   for (const command of ['cd "$d"; rm dev.db', "cd /tmp && rm away.db", "rm ../away.db", 'cd "$d"; echo x > dev.db'])
     assert.throws(() => dataAtRisk(command, { cwd }), DataError, command)
 })
+
+test("temp copies resolve their destination and unresolved removals stay conservative around SQLite", t => {
+  const cwd = project()
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const copy = "cd /tmp && mkdir -p tsctest-k && cp tsconfig.json tsctest-k"
+  const remove = 'd=$(mktemp -d); cd "$d"; rm -rf foo'
+  assert.equal(dataAtRisk(copy, { cwd }), undefined)
+  assert.equal(dataAtRisk(remove, { cwd }), undefined)
+  for (const command of [remove.replace("foo", "dev.db"), remove.replace("foo", "../foo"), 'cd "$d"; rm dev.db', 'cd "$d"; rm dev.db-wal', "cd /tmp && cp seed away.db", "cd /tmp && rm away.db", 'cd "$d"; sqlite3 dev.db "DROP TABLE notes"'])
+    assert.throws(() => dataAtRisk(command, { cwd }), DataError, command)
+  rows(join(cwd, "dev.db")).close()
+  assert.equal(dataAtRisk(copy, { cwd }), undefined)
+  assert.throws(() => dataAtRisk(remove, { cwd }), DataError)
+  for (const command of ["rm dev.db", "echo x > dev.db", 'sqlite3 dev.db "DROP TABLE notes"', `cd /tmp && cp seed "${join(cwd, "dev.db").replaceAll("\\", "/")}"`])
+    assert.deepEqual(dataAtRisk(command, { cwd }).files, ["dev.db"], command)
+})
