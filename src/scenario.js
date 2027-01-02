@@ -10,7 +10,7 @@ import { git as runGit } from "./git.js"
 import { kriyaHome, writeAtomic } from "./paths.js"
 import { projectRoot } from "./skill-switches.js"
 import { hostedDatabase, isLocalDatabase } from "./stack.js"
-import { APP_SECONDS, appCommand, DESKTOP, plain, readDraft, served, siteOf, toldBy, useStarter, writeDraft } from "./starter.js"
+import { APP_SECONDS, runApp, DESKTOP, plain, readDraft, served, siteOf, toldBy, useStarter, writeDraft } from "./starter.js"
 import { addWorktree, claimRunDir, git, removeWorktrees } from "./swarm.js"
 import { confirmedCheck, VerifyError } from "./verify.js"
 import { hider } from "./project-secrets.js"
@@ -204,7 +204,7 @@ const freePort = () =>
 async function started(app, { root, run }, seconds, use) {
   const [port, hold] = [await freePort(), await freePort()]
   let ended
-  const running = Promise.resolve(run(appCommand({ start: app, paths: ["/"], port, hold, holdSeconds: seconds }), { workdir: root, timeoutMs: (APP_SECONDS + seconds + 30) * 1000 })).then((r) => (ended = r))
+  const running = runApp(run, { start: app, paths: ["/"], port, hold, holdSeconds: seconds }, { workdir: root, timeoutMs: (APP_SECONDS + seconds + 30) * 1000 }).then((r) => (ended = r))
   const ask = (path) => fetch(`http://127.0.0.1:${hold}${path}`, { signal: AbortSignal.timeout(5000) }).then((r) => r.text(), () => undefined)
   let origin
   while (!ended && !origin) if (!(origin = await ask("/"))) await Promise.race([running, pause(100)])

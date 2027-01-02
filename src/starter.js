@@ -1,5 +1,7 @@
+import { createHash, randomUUID } from "node:crypto"
+import { fileURLToPath } from "node:url"
 import { spawn } from "node:child_process"
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, statSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { builtinModules } from "node:module"
 import { extname, join } from "node:path"
@@ -84,11 +86,30 @@ export const plain = (output, root) => {
 }
 
 const quoted = (path) => (process.platform === "win32" ? `& "${path}"` : `'${path.replaceAll("'", "'\\''")}'`)
-// The sandbox cannot read the harness package. Load the self-contained helper before entering it.
-export const appCommand = (app) => {
-  const helper = readFileSync(new URL("../bundle/starter-app.js", import.meta.url), "base64")
+const starterFile = fileURLToPath(new URL("../bundle/starter-app.js", import.meta.url))
+// Import only the bytes we checked, even if the workspace copy was replaced.
+const loadStarter = digest => [
+  "const b=require('node:fs').readFileSync(process.argv[1])",
+  `if(require('node:crypto').createHash('sha256').update(b).digest('hex')!=='${digest}')throw Error('Starter helper changed')`,
+  "import('data:text/javascript;base64,'+b.toString('base64'))",
+].join(";")
+export const appCommand = (app, file = starterFile, helper = readFileSync(starterFile)) => {
   const args = Buffer.from(JSON.stringify({ seconds: APP_SECONDS, ...app })).toString("base64url")
-  return `${quoted(process.execPath)} --import "data:text/javascript;base64,${helper}" -e 0 starter-app ${args}`
+  const digest = createHash("sha256").update(helper).digest("hex")
+  return `${quoted(process.execPath)} -e "${loadStarter(digest)}" ${quoted(file).replace(/^& /, "")} ${args}`
+}
+
+// The sandbox hides the package and may give the shell a private /tmp.
+export async function runApp(run, app, options) {
+  const file = `.kriya-starter-${randomUUID()}`
+  const path = join(options.workdir, file)
+  const helper = readFileSync(starterFile)
+  writeFileSync(path, helper, { flag: "wx", mode: 0o600 })
+  try {
+    return await run(appCommand(app, file, helper), options)
+  } finally {
+    rmSync(path, { force: true })
+  }
 }
 
 /** What bundle/starter-app.js said about an app */
@@ -142,7 +163,7 @@ async function look(behaviours, { root, run, browser }) {
       for (const b of mine) seen.set(b, { problem: `wasn't started: ${hosted.variable} in ${hosted.file} isn't on this computer` })
       continue
     }
-    const r = await run(appCommand({ start, paths: [...new Set(mine.map((b) => b.path))] }), { workdir: root, timeoutMs: (APP_SECONDS + 40) * 1000 })
+    const r = await runApp(run, { start, paths: [...new Set(mine.map((b) => b.path))] }, { workdir: root, timeoutMs: (APP_SECONDS + 40) * 1000 })
     if (r.aborted) return { aborted: true }
     const told = toldBy(r, root)
     for (const b of mine) {
