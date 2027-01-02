@@ -261,6 +261,7 @@ test("tool replay records one final status on each exit", async t => {
     if (kind === "error") await assert.rejects(call, /failed/)
     else assert.equal((await call).kind, kind === "abort" ? "reject" : kind)
     const rows = readCapture({ home, env, session: kind, cwd: session.header.cwd })
+    if (kind === "abort") assert.deepEqual([rows.at(-2).event, rows.at(-2).expectedTransition, rows.at(-1).status], ["grant", "ignored", "stopped"])
     assert.equal(rows.at(-1).event, "final")
     assert.deepEqual(rows.filter(r => r.event === "final").map(r => r.status), [kind === "ok" || kind === "error" ? kind : "stopped"])
     assert.equal(replay(rows).historyDivergence, null)

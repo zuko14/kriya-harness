@@ -1956,7 +1956,10 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, r
       if (result?.kind === "reject" || result?.kind === "block") {
         status = "stopped"
         step("deny", status)
-      } else if (step("grant") !== "dispatch") return { kind: "reject", reason: "Cancelled" }
+      } else if (step("grant") !== "dispatch") {
+        status = "stopped"
+        return { kind: "reject", reason: "Cancelled" }
+      }
       return result
     } catch (error) {
       status = exec.signal?.aborted ? "stopped" : "error"
