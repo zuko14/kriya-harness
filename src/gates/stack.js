@@ -88,6 +88,8 @@ export async function stackGate({ root, changed, tenantTables, run = psql }) {
   const id = "G-STACK"
   const files = stackFiles(changed)
   if (!files.length) return { id, status: "pass", note: "no migration in this work" }
+  const removed = files.filter(rel => !existsSync(join(root, rel)))
+  if (removed.length) return { id, status: "not_checked", reason: "Migration deleted or renamed: " + removed.join(", ") }
   const { db } = readStack(root)
   if (!db) return { id, status: "not_checked", optional: true, reason: "no local database is confirmed for this project (kriya stack use --db postgresql://…@127.0.0.1:<port>/<db>)" }
   if (!isLocalDatabase(db)) return { id, status: "not_checked", reason: "the confirmed database isn't on this computer; confirm a local one" }
@@ -132,8 +134,14 @@ export async function stackGate({ root, changed, tenantTables, run = psql }) {
       if (/^KRIYA-DOWN$/m.test(out.stdout)) return { id, status: "fail", kind: "gate", excerpt: `G-STACK: the migrations apply, but their down files don't undo and apply again (rolled back, nothing kept):\n${error}` }
       return { id, status: "fail", kind: "gate", excerpt: `G-STACK: the migrations don't apply to the local database (rolled back, nothing kept):\n${error}` }
     }
-    const between = /KRIYA-RLS-BEGIN\n([\s\S]*?)KRIYA-RLS-END/.exec(out.stdout)?.[1] ?? ""
-    const rows = between.split("\n").filter(Boolean).map((l) => l.split("|"))
+    const lines = out.stdout.replace(/\r\n/g, "\n").split("\n")
+    const begin = lines.indexOf("KRIYA-RLS-BEGIN")
+    const end = lines.indexOf("KRIYA-RLS-END")
+    const rows = lines.slice(begin + 1, end).filter(Boolean).map(line => line.split("|"))
+    if (begin < 0 || end <= begin || begin !== lines.lastIndexOf("KRIYA-RLS-BEGIN") || end !== lines.lastIndexOf("KRIYA-RLS-END") ||
+        rows.length !== tables.length || tables.some(table => !rows.some(([name]) => name === table)) ||
+        rows.some(row => row.length !== 3 || !/^(true|false)$/.test(row[1]) || !/^\d+$/.test(row[2])))
+      return { id, status: "not_checked", reason: "Incomplete migration table or RLS evidence" }
     const missing = rows.filter(([name, rls, policies]) => tenantTables(name) && (rls !== "true" || Number(policies) === 0)).map(([name, rls, policies]) => `${name}: ${rls !== "true" ? "row-level security is off" : "no policy"}${rls === "true" && Number(policies) === 0 ? " (every query is refused)" : ""}`)
     if (missing.length) return { id, status: "fail", kind: "gate", excerpt: `G-STACK: tenant tables without row-level security and a policy (checked on the local database, rolled back):\n${missing.map((m) => `- ${m}`).join("\n")}` }
     return { id, status: "pass", note: `${files.length} migration file(s) applied and rolled back; ${rows.length} table(s) checked${again.length ? `; ${undo.length} undone and applied again` : ""}` }

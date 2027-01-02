@@ -267,11 +267,11 @@ test("H4-38 measured, pass: the same command, five times on each version, a gain
   const { measured } = await look(dir, ["measured"], start, {
     ...NAMED,
     clock: () => at,
-    run: (command) => {
-      const version = readFileSync(join(dir, "src/work.js"), "utf8") === FAST ? "new" : "old"
+    run: (command, { workdir = dir } = {}) => {
+      const version = readFileSync(join(workdir, "src/work.js"), "utf8") === FAST ? "new" : "old"
       ran.push(version)
       at += version === "new" ? 100 : 300
-      return run(command, dir)
+      return run(command, workdir)
     },
   })
   assert.equal(measured.state, "pass", measured.why)
@@ -285,7 +285,7 @@ test("H4-38 measured, pass: the same command, five times on each version, a gain
 const clocked = (dir, isNew, times) => {
   let at = 0
   const left = { new: [...times.new], old: [...times.old] }
-  return { ...NAMED, clock: () => at, run: async () => ((at += left[isNew(dir) ? "new" : "old"].shift()), { exitCode: 0, timedOut: false, output: "" }) }
+  return { ...NAMED, clock: () => at, run: async (_, { workdir = dir } = {}) => ((at += left[isNew(workdir) ? "new" : "old"].shift()), { exitCode: 0, timedOut: false, output: "" }) }
 }
 const newer = (dir) => readFileSync(join(dir, "src/work.js"), "utf8") !== SLOW
 

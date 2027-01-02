@@ -1,6 +1,7 @@
 import { createUserMessage } from "@deepseek-ai/dsh-llm"
 
-import { budgetStops } from "../../src/continue.js"
+import { activeBuilders, runningTurns, resolveBudget, tighten } from "../../src/budget-settings.js"
+import { recordBudgetStop } from "../../src/continue.js"
 
 // The turn budget (harness upgrade U2, KU-ADR-04 in the Kriya repository's
 // docs/kriya-harness/harness_upgradation). DSH's loop has no turn budget of
@@ -17,18 +18,9 @@ import { budgetStops } from "../../src/continue.js"
 
 export const name = "kriya-budget"
 
-const whole = (value, fallback) => {
-  const n = Number(value)
-  return Number.isSafeInteger(n) && n > 0 ? n : fallback
-}
-
-/** The limits, from the launch environment; defaults when unset or unusable. */
-export function budgetLimits(env = process.env) {
-  return {
-    maxSteps: whole(env.KRIYA_MAX_STEPS, 150),
-    maxMinutes: whole(env.KRIYA_TURN_MINUTES, 60),
-    maxRepeats: whole(env.KRIYA_MAX_REPEATS, 10),
-  }
+export function budgetLimits(env = process.env, cwd) {
+  const { maxSteps, maxMinutes, maxRepeats } = resolveBudget(cwd, { env }).effective
+  return { maxSteps, maxMinutes, maxRepeats }
 }
 
 // The steps left when the agent is told to wrap up
@@ -48,10 +40,10 @@ export const warning = (left) =>
 
 /**
  * The guard's two hooks, free of DSH so they can be tested alone.
- * @param {{ maxSteps: number, maxMinutes: number, maxRepeats: number }} limits
+ * @param {object | ((agent: any) => object)} input
  * @param {{ now?: () => number, message?: (text: string) => any, stopped?: (reason: string) => void }} [host]
  */
-export function budgetGuard(limits, host = {}) {
+export function budgetGuard(input, host = {}) {
   const now = host.now ?? Date.now
   const message =
     host.message ??
@@ -62,31 +54,34 @@ export function budgetGuard(limits, host = {}) {
   return {
     /** agent/pre-step (waterfall): counts steps, warns once, refuses at a limit */
     async preStep({ agent, turn }, next) {
+      const current = typeof input === "function" ? input(agent) : input
       let s = turns.get(agent)
       if (!s || s.turn !== turn) {
-        s = { turn, started: now(), steps: 0, last: null, repeats: 0, warned: false }
+        s = { turn, limits: { ...current }, started: now(), steps: 0, last: null, repeats: 0, warned: false }
         turns.set(agent, s)
       }
+      const limits = tighten(s.limits, current)
+      if (host.observe) host.observe(agent,limits)
       s.steps += 1
       const elapsed = now() - s.started
+      const repeating = limits.maxRepeats !== null && s.repeats >= limits.maxRepeats
       const reason =
-        s.steps > limits.maxSteps
+        repeating ? `${s.repeats} identical calls in a row` :
+        limits.maxSteps !== null && s.steps > limits.maxSteps
           ? `${limits.maxSteps} steps`
-          : elapsed > limits.maxMinutes * 60_000
+          : limits.maxMinutes !== null && elapsed > limits.maxMinutes * 60_000
             ? `${limits.maxMinutes} minutes`
-            : s.repeats >= limits.maxRepeats
-              ? `${s.repeats} identical calls in a row`
-              : null
+            : null
       if (reason) {
         host.stopped?.(reason, agent)
         return { kind: "reject" }
       }
       const decision = await next()
-      const left = limits.maxSteps - s.steps + 1
-      const late = left <= WARN_STEPS || elapsed > limits.maxMinutes * 54_000
+      const left = limits.maxSteps === null ? null : limits.maxSteps - s.steps + 1
+      const late = left !== null && left <= WARN_STEPS || limits.maxMinutes !== null && elapsed > limits.maxMinutes * 54_000
       if (s.warned || !late || decision.kind !== "enter") return decision
       s.warned = true
-      return { ...decision, messages: [...decision.messages, message(warning(Math.max(1, left)))] }
+      return { ...decision, messages: [...decision.messages, message(left === null ? "Kriya’s turn budget is nearly out of time. Finish and report." : warning(Math.max(1, left)))] }
     },
     /** tools/post-execute (waterfall): counts identical calls in a row */
     async postExecute(exec, _result, next) {
@@ -102,14 +97,25 @@ export function budgetGuard(limits, host = {}) {
 }
 
 export function apply(ctx) {
-  const limits = budgetLimits()
+  const limits = agent => {
+    const current = resolveBudget(agent.session?.header?.cwd).effective
+    return activeBuilders.has(String(agent.id)) ? { ...current, maxSteps: null, maxMinutes: null } : current
+  }
   const log = ctx.logger("kriya-budget")
-  const guard = budgetGuard(limits, { stopped: (reason, agent) => {
+  ctx.on("agent/status", ({ agent, status }) => {
+    if (status === "idle") runningTurns.delete(String(agent.session?.id ?? agent.id))
+  })
+  const guard = budgetGuard(limits, {
+    observe(agent, snapshot) {
+      if (!activeBuilders.has(String(agent.id)) && !agent.session?.header?.delegationDepth)
+        runningTurns.set(String(agent.session?.id ?? agent.id), snapshot)
+    },
+    stopped: (reason, agent) => {
       log.warn(`turn stopped by its budget: ${reason}`)
       // `kriya run` prints only the answer so far and exits 1: say why, where every profile's messages go
       process.stderr.write(`kriya: stopped at this turn's limit (${reason}). Its changes so far are kept but not proven: see kriya verify status, or ask it to go on.\n`)
       // Auto-continue (src/continue.js) reads why, once the agent is idle
-      if (agent) budgetStops.set(agent, reason)
+      if (agent) recordBudgetStop(agent, reason)
     },
   })
   ctx.on("agent/pre-step", guard.preStep)

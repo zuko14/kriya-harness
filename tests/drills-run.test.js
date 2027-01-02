@@ -136,7 +136,7 @@ test("HU-M-06 compaction fidelity: a requirement the checkpoint forgets survives
   assert.equal(after.keptAfter, true, report)
 })
 
-test("HU-M-07 connection cut mid tool call: retried, and the tool runs exactly once", { timeout: 600_000 }, async () => {
+test("HU-M-07 connection cut mid tool call pauses for reconciliation", { timeout: 600_000 }, async () => {
   let cut = false
   const { dir, fake, agent } = await project({
     chat(body) {
@@ -155,8 +155,10 @@ test("HU-M-07 connection cut mid tool call: retried, and the tool runs exactly o
   const lines = existsSync(join(dir, "count.txt")) ? readFileSync(join(dir, "count.txt"), "utf8").trim().split("\n").length : 0
   const report = JSON.stringify({ exit: result.code, runs: lines, requests: agent().length, stderr: result.stderr.slice(-600) })
   await fake.close()
-  assert.equal(result.code, 0, report)
-  assert.equal(lines, 1, report)
+  assert.notEqual(result.code, 0, report)
+  assert.equal(lines, 0, report)
+  assert.equal(agent().length, 1, report)
+  assert.match(result.stderr, /paused/i, report)
   console.log(`HU-M-07 ${report}`)
 })
 

@@ -1,3 +1,10 @@
+import { createHash } from "node:crypto"
+import { basename, join } from "node:path"
+import { BudgetError, localBrowser, PRESETS, resolveBudget, activeLimits, capRevision, commitBudget, withBudgetLock, validLimits, VARIABLES } from "../../src/budget-settings.js"
+import { OwnModelsError, ownFile, readOwn, setDailyCap } from "../../src/own-models.js"
+import { dailyCap, parseCap, spendGuard } from "../../src/spend.js"
+import { budgetRoot } from "../../src/skill-switches.js"
+
 import { projectsOf } from "../mission/index.js"
 import { kriyaHome } from "../../src/paths.js"
 import { record } from "../../src/runrecord.js"
@@ -12,10 +19,80 @@ export const name = "kriya-settings-panel"
 export const inject = []
 export const ROUTE = "/api/kriya.settings"
 
-export function settingsRoute({ env = process.env, home = kriyaHome(), projects = () => [] } = {}) {
+function budgetView(cwd, home, env, sessionId) {
+  const path = budgetRoot(cwd)
+  const { project: override, ...state } = resolveBudget(path, { home, env })
+  const file = ownFile(home)
+  let own
+  try {
+    own = readOwn(file,{strict:true})
+  } catch(e) {
+    if (!(e instanceof OwnModelsError)) throw e
+    state.damaged = true
+    state.error = state.error || e.message
+    own = {}
+  }
+  const globalCap = own.dailyCapMicroUsd ?? null
+  const projectCap = own.projectCaps?.[state.key] ?? null
+  const cap = dailyCap({ env, file, project: state.key })
+  const today = spendGuard({ file: join(home, "own-spend.json") }).today()
+  const revision = createHash("sha256").update(JSON.stringify([capRevision(home), state.savedRevision, state.key, state.global, override, globalCap, projectCap])).digest("hex")
+  return {
+    ...state, active:activeLimits(sessionId), revision, override, presets: PRESETS, variables: VARIABLES, off: env.KRIYA_BUDGET === "off",
+    project: { name: basename(path) || path, path },
+    spend: { ...cap, globalCap, projectCap, today },
+  }
+}
+
+async function budgetRequest(request, query, { env, home, projects, session, reply }) {
+  if (!["GET","POST"].includes(request.method)) return reply({ error: "Use GET or POST." }, 405)
+  if (!localBrowser(request) || request.headers.get("x-kriya-budget") !== "1")
+    return reply({ error: "Budget settings require the local signed-in browser." }, 403)
+  const bad = error => reply({ error }, 400)
+  if (query.get("budget") !== "1" || [...query.keys()].some(k => !["budget", "session", "project"].includes(k) || query.getAll(k).length > 1) ||
+      (query.has("project") && query.has("session"))) return bad("Choose one workspace.")
+  const cwd = query.has("session") ? await session(query.get("session"))
+    : query.has("project") ? projects().find(p => p.id === query.get("project"))?.directory : process.cwd()
+  if (!cwd) return bad("Open the project again before editing its limits.")
+  const snapshot = () => budgetView(cwd, home, env, query.get("session"))
+  if (request.method === "GET") return withBudgetLock(home, () => reply(snapshot()))
+  const raw = await request.text()
+  if (raw.length > 4096) return bad("Budget request too large.")
+  let body
+  try { body = JSON.parse(raw) } catch { return bad("Invalid budget request.") }
+  const reset = body?.action === "reset"
+  const capOnly = body?.action === "cap"
+  const allowed = ["action","scope","revision", ...(reset ? [] : capOnly ? ["cap"] : ["settings","cap"])]
+  if (!["global","project"].includes(body?.scope) || (capOnly ? !Object.hasOwn(body,"cap") : !reset && (body.action !== "save" || !validLimits(body.settings))) ||
+      Object.keys(body).some(k => !allowed.includes(k)) ||
+      typeof body.revision !== "string") return bad("Check the limits, scope and warning percentage.")
+  try {
+    return withBudgetLock(home, () => {
+      const view = snapshot()
+      if (view.damaged) return reply({ error: view.error }, 409)
+      if (view.revision !== body.revision) return reply({ error: "Limits changed elsewhere. Reload before saving." }, 409)
+      const key = body.scope === "project" ? view.key : null
+      const changeCap = Object.hasOwn(body, "cap") || (reset && key && view.spend.projectCap !== null)
+      const cap = body.cap == null ? null : parseCap(body.cap)
+      if (body.cap != null && (typeof body.cap !== "string" || cap === null)) return bad("Enter a positive USD amount up to 1000 with at most six decimal places.")
+      if (changeCap && view.spend.from === "shell") return bad("KRIYA_DAILY_CAP_USD controls the limit for this launch.")
+      if (key && cap && view.spend.globalCap && cap > view.spend.globalCap) return bad("A project can only tighten the global daily limit.")
+      const writeCap = changeCap ? ()=>setDailyCap(cap,ownFile(home),key) : undefined
+      if (capOnly) writeCap()
+      else commitBudget(home, key, reset ? null : body.settings, writeCap)
+      return reply(snapshot())
+    })
+  } catch (e) {
+    return reply({ error: e instanceof BudgetError ? e.message : "Could not save all limits. Reload to review the saved values." }, 409)
+  }
+}
+
+export function settingsRoute({ env = process.env, home = kriyaHome(), projects = () => [], session = () => null } = {}) {
   const reply = (body, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } })
   return async (request) => {
     try {
+      const query = new URL(request.url).searchParams
+      if (query.has("budget")) return await budgetRequest(request, query, { env, home, projects, session, reply })
       if (request.method === "POST") {
         const body = JSON.parse((await request.text()) || "{}")
         if (body.action === "save") return reply({ saved: saveSetting(String(body.switch ?? ""), body.on, home), note: "Saved for this computer: it applies the next time Kriya Harness starts." })
@@ -52,5 +129,10 @@ export function apply(ctx, env = process.env) {
     told.add(id)
     record(cwd, id, "engine", { engine: "settings-panel" })
   })
-  ctx.inject(["connection"], (web) => web.effect(() => web.connection.fetch.register({ path: ROUTE, methods: ["GET", "POST"], requestBody: "buffered", fetch: settingsRoute({ env, home, projects: () => projectsOf(ctx.get("workspaceRegistry")) }) })))
+  const session = async id => {
+    if (!/^[\w-]{1,128}$/.test(id)) return null
+    const header = ctx.get("sessions")?.get(id)?.header ?? (await ctx.get("sessionPersistence")?.stat(id))?.header
+    return header?.origin === "subagent" || header?.delegationDepth ? null : header?.cwd
+  }
+  ctx.inject(["connection"], (web) => web.effect(() => web.connection.fetch.register({ path: ROUTE, methods: ["GET", "POST"], requestBody: "buffered", fetch: settingsRoute({ env, home, session, projects: () => projectsOf(ctx.get("workspaceRegistry")) }) })))
 }

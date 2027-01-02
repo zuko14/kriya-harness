@@ -68,6 +68,6 @@ test("H4-02g: LIVE-13 on the real DSH: one refusal, the agent can't approve, the
   const second = tools([{ name: "kriya_verify", args: { step: "change the limit" } }], "Done.")
   const two = await spikeRun({ chat: second.chat, job: "I approved it", args: ["--loop"], dir, home, env })
   assert.equal(two.run.code, 0, two.run.stderr.slice(-800))
-  assert.match(second.seen.results[0], /passes: `npm test` exited 0\. Session verdict: verified with 1 expectation you approved\./)
+  assert.match(second.seen.results[0], /passes: `npm test` exited 0\. node: 1 passed, 0 failed, 0 skipped\. Session verdict: verified with 1 expectation you approved\./)
   assert.equal(second.seen.requests, 2, "one check, one answer")
 })

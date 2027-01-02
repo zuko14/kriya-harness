@@ -14,6 +14,9 @@ import { canonicalPath, projectRoot } from "./skill-switches.js"
 // compaction-basic row for headless kriya run. DSH's standard/ptc presets keep DSH's defaults. The focus
 // is live: it goes in as a verbatim note after DSH's checkpoint (Agent.inject), never inside DSH's summary.
 
+// The model policy in all three bundle rows uses fractions of the window's quarter.
+export const LARGE_WINDOW_NOTE = "With the context engine on, personal models with windows of at least 524,288 tokens default to compaction at about 240,000 tokens and retain about 64,000. Explicit threshold or retention settings override this policy."
+
 export class CompactError extends Error {}
 
 export const THRESHOLD = Object.freeze({ min: 0.4, max: 0.95 })

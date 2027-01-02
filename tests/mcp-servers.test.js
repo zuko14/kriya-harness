@@ -148,7 +148,7 @@ test("MS-05: the runtime registers tools live, asks before actions, refuses them
     effect: () => {},
     tools: { register: (def) => (registered.set(def.name, def), () => registered.delete(def.name)) },
     get: (name) =>
-      name === "approval" ? { request: async (r) => (asked.push(r.reason), approve ? "allowed-once" : "rejected") } : name === "sandboxPolicy" ? { resolve: () => ({ mode }) } : undefined,
+      name === "approval" ? { request: async (r) => (asked.push(r.reason), approve ? "allowed-once" : "rejected") } : name === "sandboxPolicy" ? { resolve: () => { if (mode === "broken") throw Error("policy offline"); return { mode } } } : undefined,
   }
   applyRuntime(ctx)
   await syncServers()
@@ -162,6 +162,10 @@ test("MS-05: the runtime registers tools live, asks before actions, refuses them
   assert.equal(look.content[0].text, UNTRUSTED)
   assert.match(look.content[1].text, /did look/)
   assert.equal(asked.length, 0)
+  mode = "broken"
+  await assert.rejects(_call("fake", "act", {}, exec), /policy/i)
+  assert.equal(asked.length, 0)
+  mode = "workspace-write"
   // An action asks; approved it runs, declined it doesn't
   assert.match((await _call("fake", "act", {}, exec)).content[1].text, /did act/)
   assert.equal(asked.length, 1)

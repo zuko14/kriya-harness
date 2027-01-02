@@ -19,6 +19,8 @@ import { pathToFileURL } from "node:url"
 import { dirname, join, relative, resolve } from "node:path"
 
 import { PACKAGE_ROOT, kriyaHome, writeAtomic } from "./paths.js"
+import { catalogIdentity } from "./catalog-identity.js"
+import { rankSkills } from "./intent.js"
 import { offFor, projectRoot, safeRealpath as realPath } from "./skill-switches.js"
 
 // `kriya skills`: local SKILL.md skills (superpowers, ponytail, ECC, your
@@ -34,6 +36,45 @@ export const skillsDir = () => join(kriyaHome(), "skills")
 // The catalog renders at most this much of each description (dsh-tool-skill's
 // catalogDescriptionMaxLength default), plus the name
 const CATALOG_DESCRIPTION = 500
+
+// Keep the durable source entries intact: DSH hashes them before publishing an update.
+// Only shorten the already escaped display lines, never a loaded skill or user message.
+export function catalogSnapshot() {
+  const last = new WeakMap()
+  return (session, messages) => {
+    if (!session) return messages
+    let previous = last.get(session)
+    return messages.map(message => {
+      const { kind, entries } = message.source ?? {}
+      if (kind !== "skill-catalog" || !Array.isArray(entries)) return message
+      const identity = catalogIdentity(entries)
+      const unchanged = previous === identity
+      previous = identity
+      last.set(session, identity)
+      if (!unchanged || !Array.isArray(message.content)) return message
+      return { ...message, content: message.content.map(part => part.type !== "text" ? part : {
+        ...part, text: part.text.replace("The available skill catalog changed", "The available skill catalog is unchanged"),
+      }) }
+    })
+  }
+}
+
+export function compactSkillCatalog(message, query) {
+  const entries = message.source?.entries
+  if (message.source?.kind !== "skill-catalog" || !Array.isArray(entries) || entries.length < 50) return message
+  const keep = new Set(rankSkills(String(query ?? "").slice(0, 4096), entries).slice(0, 10).map(r => r.name))
+  const names = new Set(entries.map(e => e.name))
+  const content = message.content.map(part => {
+    if (part.type !== "text") return part
+    const text = part.text.replace(/^- `([^`\n]+)`: (.+)$/gm, (line, name, description) => {
+      if (!names.has(name) || keep.has(name) || description.length <= 72) return line
+      const short = Array.from(description).slice(0, 72).join("").replace(/&[a-z]*$/i, "").trimEnd()
+      return "- `" + name + "`: " + short + "…"
+    })
+    return { ...part, text }
+  })
+  return { ...message, content }
+}
 /** DSH's root labels, as folders a person recognises. */
 export const SKILL_ROOTS = {
   "project-dsh": ".dsh/skills (this project)",

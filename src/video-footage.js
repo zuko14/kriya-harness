@@ -1,7 +1,7 @@
-import { execFile } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { closeSync, constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, writeSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
-import { basename, dirname, extname, join, relative, resolve, sep } from "node:path"
+import { basename, dirname, extname, join, relative, resolve, sep, toNamespacedPath } from "node:path"
 import { Readable } from "node:stream"
 
 import { chromeInstalled } from "./browser.js"
@@ -163,6 +163,7 @@ export function about(path, { env = process.env, run = execFile } = {}) {
               // Not JSON: it couldn't say
             }
             const out = info && Object.keys(info).length ? { state: "ready", info } : { state: "unread" }
+            if (out.state !== "ready" && known.get(key) === answer) known.delete(key)
             answer.now = out
             done(out)
           }
@@ -174,7 +175,7 @@ export function about(path, { env = process.env, run = execFile } = {}) {
           }
         })
     )
-    next()
+    queueMicrotask(next)
   })
   known.set(key, answer)
   if (known.size > 2000) known.delete(known.keys().next().value)
@@ -207,22 +208,33 @@ export function cleanName(name) {
   return stem && kindOf(last) ? `${RESERVED.test(last) ? "_" : ""}${stem}${ext}` : undefined
 }
 
+export const MAX_UPLOAD = 32 * 1024 ** 3
+const RESERVE = 512 * 1024 ** 2
+function available(dir) {
+  const { bavail, bsize } = statfsSync(dir)
+  const bytes = bavail * bsize - RESERVE
+  if (!Number.isFinite(bytes) || bytes <= 0) throw new VideoError("This disk doesn't have room for that file.")
+  return bytes
+}
+
 /** Whether a file may come. Asked before it is sent too: DSH drops the answer to a stream that is refused unread */
 export function mayReceive(folder, name, size) {
   const safe = cleanName(name)
   if (!safe) throw new VideoError("That isn't a video, sound or picture file Kriya knows.")
+  if (size === 0) throw new VideoError("That file is empty.")
+  if (size !== undefined && (!Number.isSafeInteger(size) || size < 0 || size > MAX_UPLOAD))
+    throw new VideoError("Invalid size or insufficient room. Upload at most 32 GiB.")
   const dir = join(folder, FOOTAGE)
   mkdirSync(dir, { recursive: true })
   if (lstatSync(dir).isSymbolicLink() && !safeRealpath(dir).startsWith(safeRealpath(folder) + sep)) throw new VideoError("footage/ is a link to another place. Copy the file there yourself.")
-  const free = Number(statfsSync(dir).bavail) * Number(statfsSync(dir).bsize)
-  if (size > free - 512 * 1024 * 1024) throw new VideoError("This disk doesn't have room for that file.")
-  if (size === 0) throw new VideoError("That file is empty.")
-  return { safe, dir }
+  const limit = Math.min(MAX_UPLOAD, available(dir))
+  if (size > limit) throw new VideoError("This disk doesn't have room for that file.")
+  return { safe, dir, limit }
 }
 
 /** Copies what arrives into footage/ under a free name. Nothing that is there is replaced; a copy that breaks off is taken away */
 export async function receive(folder, name, body, { size } = {}) {
-  const { safe, dir } = mayReceive(folder, name, size)
+  const { safe, dir, limit } = mayReceive(folder, name, size)
   const ext = extname(safe)
   let fd
   let path
@@ -238,15 +250,25 @@ export async function receive(folder, name, body, { size } = {}) {
   let got = 0
   try {
     for await (const chunk of body ?? []) {
-      got += chunk.length
-      for (let at = 0; at < chunk.length; ) at += writeSync(fd, chunk, at)
+      if (!(chunk instanceof Uint8Array)) throw new VideoError("Expected media bytes.")
+      got += chunk.byteLength
+      if (size !== undefined && got > size) throw new VideoError("The file exceeded its declared size.")
+      if (got > limit || chunk.byteLength > available(dir)) throw new VideoError("Upload limit reached or insufficient room.")
+      for (let at = 0; at < chunk.length; ) {
+        const written = writeSync(fd, chunk, at)
+        if (!written) throw new VideoError("The disk stopped accepting media.")
+        at += written
+      }
     }
     if (size !== undefined && got !== size) throw new VideoError("The file didn't arrive whole, so it was taken away again.")
     if (!got) throw new VideoError("That file is empty.")
     whole = true
   } finally {
-    closeSync(fd)
-    if (!whole) rmSync(path, { force: true })
+    try {
+      closeSync(fd)
+    } finally {
+      if (!whole) rmSync(path, { force: true })
+    }
   }
   return { file: `${FOOTAGE}/${basename(path)}`, size: got }
 }
@@ -431,3 +453,143 @@ export function changedSince(before) {
 }
 
 export const inside = (folder, path) => relative(real(folder), path).split(sep).join("/") || basename(dirname(path))
+
+// Private, local decoding. Limit demuxers too: a renamed playlist must not
+// turn a single approved file into a list of other files to open.
+export const mediaInput = (path) => [
+  "-protocol_whitelist",
+  "file",
+  "-format_whitelist",
+  "mov,matroska,webm,avi,mxf,mpegts,mpeg,wav,mp3,flac,ogg,aac",
+  "-i",
+  toNamespacedPath(resolve(path)),
+]
+export function mediaTool(name, args, { signal, limit = 128 * 1024 * 1024, consume, input, env = process.env } = {}) {
+  const tool = findOnPath([name], env.PATH ?? env.Path)
+  if (!tool) return Promise.reject(Error("Missing " + name))
+  return new Promise((resolve, reject) => {
+    const child = spawn(tool.path, args, { cwd: tmpdir(), env: safeEnv(env), signal, timeout: 900000, windowsHide: true })
+    const parts = []
+    let log = "",
+      size = 0
+    child.on("error", reject)
+    child.stdin.on("error", () => {})
+    child.stdin.end(input)
+    child.stderr.on("data", (chunk) => {
+      log = (log + chunk).slice(-65536)
+    })
+    child.stdout.on("data", (chunk) => {
+      if (consume) return consume(chunk)
+      size += chunk.length
+      if (size > limit) {
+        child.kill()
+        reject(Error("Media output limit"))
+        return
+      }
+      parts.push(chunk)
+    })
+    child.on("close", (code) => (code === 0 ? resolve({ data: Buffer.concat(parts), log }) : reject(Error("Media decode failed"))))
+  })
+}
+
+export async function probeFrames(path, { stream = 0, ...options } = {}) {
+  const probe = async (args) => {
+    const { data, log } = await mediaTool("ffprobe", ["-v", "error", ...args, ...mediaInput(path)], options)
+    if (log.trim()) throw Error("Unreadable stream")
+    return data
+  }
+  const { streams } = JSON.parse(await probe(["-show_streams", "-of", "json"]))
+  const v = streams.filter((s) => s.codec_type === "video" && !s.disposition?.attached_pic)[stream]
+  if (!v) throw Error("Missing video")
+  const timeBase = v.time_base.split("/").map(Number)
+  if (timeBase.length !== 2 || !timeBase.every((n) => Number.isSafeInteger(n) && n > 0)) throw Error("Invalid time base")
+  const data = await probe([
+    "-select_streams",
+    String(v.index),
+    "-show_frames",
+    "-show_entries",
+    "frame=pts,duration,pkt_duration",
+    "-of",
+    "compact=p=0",
+  ])
+  const pts = []
+  let duration
+  for (const line of data.toString().split("\n")) {
+    if (!line.startsWith("pts=")) continue
+    const n = Number(line.split("|", 1)[0].slice(4))
+    if (!Number.isSafeInteger(n) || n <= pts.at(-1)) throw Error("Ambiguous presentation time")
+    pts.push(n)
+    duration = Number(/(?:^|\|)(?:pkt_)?duration=(\d+)/.exec(line)?.[1])
+  }
+  const end = pts.at(-1) + duration
+  if (!pts.length || !Number.isSafeInteger(end) || duration <= 0) throw Error("Missing frame duration")
+  const rotation = Number(v.side_data_list?.find((d) => d.rotation !== undefined)?.rotation ?? v.tags?.rotate ?? 0)
+  const turned = Math.abs(rotation) % 180 === 90
+  const aspect = (v.sample_aspect_ratio || "1:1").split(":").map(Number)
+  return {
+    pts,
+    end,
+    stream: v.index,
+    timeBase,
+    rotation,
+    displaySize: turned ? [v.height, v.width] : [v.width, v.height],
+    pixelAspect: turned ? aspect.reverse() : aspect,
+    audio: streams
+      .filter((s) => s.codec_type === "audio")
+      .map(({ index, start_pts, time_base, channels, sample_rate }) => ({ index, start_pts, time_base, channels, sample_rate })),
+  }
+}
+
+// One decoder pass even for a long take. Backpressure bounds memory while a
+// completed shard and its contact sheet are verified and published.
+export async function* sampledFrames(path, stream, select, { signal, env = process.env } = {}) {
+  const tool = findOnPath(["ffmpeg"], env.PATH ?? env.Path)
+  if (!tool) throw Error("Missing decoder")
+  const child = spawn(
+    tool.path,
+    [
+      "-nostdin",
+      "-v",
+      "error",
+      "-xerror",
+      ...mediaInput(path),
+      "-map",
+      "0:" + stream,
+      "-vf",
+      "select=" + select + ",scale=160:-2",
+      "-fps_mode",
+      "passthrough",
+      "-f",
+      "image2pipe",
+      "-c:v",
+      "mjpeg",
+      "-q:v",
+      "3",
+      "-threads",
+      "1",
+      "-",
+    ],
+    { cwd: tmpdir(), env: safeEnv(env), signal, timeout: 900000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] },
+  )
+  const done = new Promise((resolve) => {
+    child.on("error", () => resolve(false))
+    child.on("close", (code) => resolve(code === 0))
+  })
+  let buffer = Buffer.alloc(0)
+  const end = Buffer.from([255, 217])
+  try {
+    for await (const chunk of child.stdout) {
+      buffer = Buffer.concat([buffer, chunk])
+      if (buffer.length > 2097152) throw Error("Oversize frame")
+      let i
+      while ((i = buffer.indexOf(end)) >= 0) {
+        if (buffer.readUInt16BE(0) !== 0xffd8) throw Error("Invalid frame")
+        yield buffer.subarray(0, i + 2)
+        buffer = buffer.subarray(i + 2)
+      }
+    }
+    if (!(await done) || buffer.length) throw Error("Incomplete decode")
+  } finally {
+    if (child.exitCode === null) child.kill()
+  }
+}

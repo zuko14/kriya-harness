@@ -138,15 +138,15 @@ test("LM-09: the relay sends only the local model's chat to the local server, wi
   }
 })
 
-test("LM-10: a local server that's down is a plain 502, never a Kriya request", async () => {
+test("LM-10: a local server that's down is a pause, never a Kriya request", async () => {
   const kriyaSeen = []
   const kriya = createServer((req, res) => (kriyaSeen.push(req.url), res.end("{}")))
   await new Promise((done) => kriya.listen(0, "127.0.0.1", done))
   const relay = await startGatewayProxy({ target: `http://127.0.0.1:${kriya.address().port}`, encode: false, local: { url: "http://127.0.0.1:9/v1", model: "m" } })
   try {
     const res = await fetch(`${relay.url}/api/harness/v1/chat/completions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "local", messages: [] }) })
-    assert.equal(res.status, 502)
-    assert.match((await res.json()).error.message, /local model server/)
+    assert.equal(res.status, 400)
+    assert.match((await res.json()).error.message, /Provider paused/)
     assert.deepEqual(kriyaSeen, [])
   } finally {
     await relay.close()

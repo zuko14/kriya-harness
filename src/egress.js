@@ -29,23 +29,30 @@ export const MAX_FILE_BYTES = 512 * 1024
 export const MAX_BYTES = 12 * 1024 * 1024
 
 /** The files of a project, git-ignored ones too: { path, rel, size, stamp }, in a fixed order */
-export function* projectFiles(root, max = MAX_FILES) {
+export function* projectFiles(root, max = MAX_FILES, missed = () => {}) {
   let left = max
   const walk = function* (dir, prefix, depth) {
     let entries = []
     try {
       entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))
     } catch {
-      // Unreadable here, so nothing of it was read by the agent either
+      missed("directory")
     }
     for (const e of entries) {
-      if (left <= 0) return
+      if (left <= 0) return missed("file count")
       const path = join(dir, e.name)
       if (e.isDirectory()) {
-        if (depth < 12 && !SKIP.has(e.name)) yield* walk(path, `${prefix}${e.name}/`, depth + 1)
+        if (SKIP.has(e.name)) continue
+        if (depth >= 12) missed("depth")
+        else yield* walk(path, `${prefix}${e.name}/`, depth + 1)
       } else if (e.isFile()) {
         left--
-        const st = statSync(path, { throwIfNoEntry: false })
+        let st
+        try {
+          st = statSync(path)
+        } catch {
+          missed("stat")
+        }
         if (st) yield { path, rel: `${prefix}${e.name}`, size: st.size, stamp: `${st.mtimeMs}:${st.size}` }
       }
     }
@@ -129,30 +136,36 @@ class ProjectText {
     this.marks = new Table()
     this.lines = new Table()
     this.next = 1
+    this.coverage = new Set()
     this.bytes = 0
   }
   refresh(skip) {
-    if (tooBroad(this.root)) return
+    this.retry = false
+    const missed = reason => {
+      this.coverage.add(reason)
+      if (["read", "stat", "directory"].includes(reason)) this.retry = true
+    }
+    if (tooBroad(this.root)) return missed("project scope")
     // The first look takes 12 MB; what changes during the session has as much room again
     const room = this.stamps.size ? MAX_BYTES * 2 : MAX_BYTES
-    let count = 0
-    for (const f of projectFiles(this.root)) {
-      if (++count === MAX_FILES) this.partial = true
+    for (const f of projectFiles(this.root, MAX_FILES, missed)) {
       if (this.stamps.get(f.rel) === f.stamp || f.size === 0 || skip(f.path)) continue
-      this.stamps.set(f.rel, f.stamp)
       if (f.size > MAX_FILE_BYTES || this.bytes + f.size > room) {
-        this.partial = true
+        missed(f.size > MAX_FILE_BYTES ? "file size" : "byte limit")
         continue
       }
       let data
       try {
         data = readFileSync(f.path)
       } catch {
+        missed("read")
         continue
       }
-      if (data.includes(0)) continue
-      this.bytes += data.length
-      this.add(f.rel, data)
+      if (!data.includes(0)) {
+        this.bytes += data.length
+        this.add(f.rel, data)
+      }
+      this.stamps.set(f.rel, f.stamp)
     }
   }
   add(rel, data) {
@@ -235,7 +248,8 @@ export function readSent(session, home = kriyaHome()) {
   if (!ID.test(session)) return empty(session)
   try {
     const value = JSON.parse(readFileSync(fileOf(session, home), "utf8"))
-    if (Array.isArray(value?.sent)) return value
+    if (Array.isArray(value?.sent) && value.sent.every(row => typeof row?.path === "string" && typeof row.to === "string") &&
+        (value.coverage === undefined || Array.isArray(value.coverage))) return value
   } catch (error) {
     // Nothing was sent yet
     if (error.code === "ENOENT") return empty(session)
@@ -346,10 +360,12 @@ export function createLedger({ home = kriyaHome(), env = process.env, headerOf =
     return [...found.values()]
   }
 
-  function note(session, to, items) {
+  function note(session, to, items, project) {
     const record = recordOf(session)
     const { value } = record
-    let changed = false
+    const coverage = [...new Set([...(value.coverage ?? []), ...project.coverage])]
+    let changed = coverage.length > (value.coverage?.length ?? 0)
+    if (changed) Object.assign(value, { partial: true, coverage })
     for (const item of items) {
       const old = value.sent.find((e) => e.to === to && e.path === item.path && e.sha256 === item.sha256)
       if (old && (old.how === "text" || item.how === "named")) continue
@@ -386,26 +402,26 @@ export function createLedger({ home = kriyaHome(), env = process.env, headerOf =
         const gone = done.get(to)
         const messages = Array.isArray(options.messages) ? options.messages : []
         const fresh = messages.some((m) => m && typeof m === "object" && !known.has(m))
-        if (fresh || options.system !== undefined) place.project.refresh(skip)
+        if (place.project.retry || fresh || options.system !== undefined) place.project.refresh(skip)
         const calls = new Map()
         const items = []
         for (const m of messages) {
           if (!m || typeof m !== "object") continue
           for (const b of Array.isArray(m.content) ? m.content : []) if (b?.type === "tool-call") calls.set(b.id, b.arguments)
           if (gone.has(m)) continue
-          gone.add(m)
+          if (!place.project.retry) gone.add(m)
           if (!known.has(m)) {
             const args = m.role === "tool" && !m.isError ? calls.get(m.toolCallId) : undefined
             known.set(m, evidence(m.content, place, typeof args === "string" ? (parsed(args) ?? args) : args))
           }
           items.push(...known.get(m))
+          if (place.project.retry) known.delete(m)
         }
         if (options.system !== undefined && gone.system !== JSON.stringify(options.system)) {
-          gone.system = JSON.stringify(options.system)
+          if (!place.project.retry) gone.system = JSON.stringify(options.system)
           items.push(...evidence(options.system, place))
         }
-        if (place.project.partial) recordOf(session).value.partial = true
-        note(session, to, items)
+        note(session, to, items, place.project)
       } catch {
         if (last) recordOf(last).value.unsaved = true
       }
@@ -418,7 +434,7 @@ export function createLedger({ home = kriyaHome(), env = process.env, headerOf =
         const cwd = exec?.agent?.session?.header?.cwd
         const place = placeOf(id)
         place.project.refresh(skip)
-        note(topOf(id), `connector ${name}`, evidence(args, cwd ? { ...place, cwd } : place, args))
+        note(topOf(id), `connector ${name}`, evidence(args, cwd ? { ...place, cwd } : place, args), place.project)
       } catch {
         if (last) recordOf(last).value.unsaved = true
       }
@@ -442,7 +458,7 @@ export function byPlace(record) {
   return [...places].map(([to, files]) => ({ to, files }))
 }
 export const gapText = (record) =>
-  [record.damaged && "An earlier part of this record is damaged and can't be read, so more may have been sent.", record.unsaved && "Part of this record couldn't be saved.", record.gap && "Part of this record is missing: it couldn't be saved at the time.", record.full && `Only the first ${MAX_ENTRIES} entries were kept.`, record.partial && "Some of this project's files are too big or too many to compare by text; those are here only when a tool call named them."].filter(Boolean).join(" ")
+  [record.damaged && "An earlier part of this record is damaged and can't be read, so more may have been sent.", record.unsaved && "Part of this record couldn't be saved.", record.gap && "Part of this record is missing: it couldn't be saved at the time.", record.full && `Only the first ${MAX_ENTRIES} entries were kept.`, record.coverage?.length && ("Incomplete text comparison (" + record.coverage.join(", ") + ")."), record.partial && !record.coverage?.length && "Some of this project's files are too big or too many to compare by text; those are here only when a tool call named them."].filter(Boolean).join(" ")
 
 export function sentText(record) {
   const lines = record.sent.length ? [`Project files that left this computer in session ${record.session}:`] : ["No project file is on record as sent."]

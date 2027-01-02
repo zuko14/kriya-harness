@@ -239,7 +239,7 @@ async function verified(files, change) {
   writeProgress(dir, "s", { plan: { ...PLAN, at: new Date().toISOString() }, runs: [] })
   put(dir, change)
   const test = Object.keys(files).find((f) => isTest(f))
-  const run = async () => ({ exitCode: readFileSync(join(dir, test), "utf8").includes("loose") ? 0 : 1, timedOut: false, output: "" })
+  const run = async (_, { workdir = dir } = {}) => ({ exitCode: readFileSync(join(workdir, test), "utf8").includes("loose") ? 0 : 1, timedOut: false, output: "" })
   writeFileSync(join(process.env.KRIYA_HOME, "verify.json"), JSON.stringify({ version: 1, projects: { [dir]: { command: "check" } } }))
   return { dir, ...(await verifyStep({ cwd: dir, sessionId: "s", step: "1 one", run, v2: { rules: [] }, strict: { full: false } })) }
 }
@@ -304,8 +304,8 @@ test("H4-30i: a real `go test`: the changed test passes, and with the committed 
     "pkg/a_test.go": 'package pkg\n\nimport "testing"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal("wrong")\n\t}\n}\n',
   }
   const dir = repo(files)
-  const run = async () => {
-    const r = spawnSync(go, ["test", "./..."], { cwd: dir, encoding: "utf8", env: { ...process.env, PATH: `${dirname(go)}${delimiter}${process.env.PATH}`, GOFLAGS: "-count=1", GOTOOLCHAIN: "local" } })
+  const run = async (_command, limits) => {
+    const r = spawnSync(go, ["test", "./..."], { cwd: limits?.workdir ?? dir, encoding: "utf8", env: { ...process.env, PATH: `${dirname(go)}${delimiter}${process.env.PATH}`, GOFLAGS: "-count=1", GOTOOLCHAIN: "local" } })
     return { exitCode: r.status, timedOut: false, output: `${r.stdout}${r.stderr}` }
   }
   assert.equal((await run()).exitCode, 0)

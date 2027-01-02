@@ -4,7 +4,7 @@ import { dirname, join } from "node:path"
 
 import { kriyaHome, writeAtomic } from "./paths.js"
 import { projectRoot } from "./skill-switches.js"
-import { weakenedTest } from "./strict.js"
+import { assertionReview, weakenedTest } from "./strict.js"
 import { testLines } from "./test-files.js"
 import { checkFiles, fileAt, gitRoot, readProgress, VerifyError, workTree } from "./verify.js"
 import { projectKey } from "./runrecord.js"
@@ -121,8 +121,16 @@ async function read(cwd, paths, base) {
   for (const path of paths) {
     const file = join(top, path)
     const stat = lstatSync(file, { throwIfNoEntry: false })
-    const entry = describe(path, await fileAt(top, base, path), stat?.isFile() ? readFileSync(file) : stat ? Buffer.alloc(0) : null, !stat || stat.isFile())
-    if (entry) found.push(entry)
+    const original = await fileAt(top, base, path)
+    const current = stat?.isFile() ? readFileSync(file) : stat ? Buffer.alloc(0) : null
+    const entry = describe(path, original, current, !stat || stat.isFile())
+    if (entry) {
+      if (entry.places && entry.kind !== "new") {
+        const review = assertionReview(path, original?.toString(), current?.toString())
+        if (review) entry.syntax = { ...review, disposition: "pending" }
+      }
+      found.push(entry)
+    }
   }
   return found
 }
@@ -137,6 +145,45 @@ function approvals(root) {
   } catch {
     return []
   }
+}
+
+// Read the review before the check, without
+// running the line-diff algorithm on every verification.
+export function assertionDisposition(previous = [], current, { changed, accepted = [], verified = false }) {
+  const rows = current.map(row => {
+    const prior = previous.find(p => p.file === row.file && p.disposition === "pending")
+    const retained = row.parseState === "unknown" && !row.unmatched.length && prior ? { unmatched: prior.unmatched, count: prior.count } : {}
+    return { ...row, ...retained, disposition: accepted.some(a => a.path === row.file) ? "approved" : "pending" }
+  })
+  for (const prior of previous) {
+    if (!prior.file || (prior.disposition && prior.disposition !== "pending") || rows.some(row => row.file === prior.file)) continue
+    const disposition = !changed ? "pending" : !changed.includes(prior.file) ? "restored" :
+      verified && !current.some(row => row.omitted) ? "resolved" : "pending"
+    rows.push({ ...prior, disposition })
+  }
+  return rows
+}
+
+export async function reviewAssertions(cwd, paths, base) {
+  const tests = paths.filter(path => /\.[cm]?[jt]sx?$/.test(path) && !SETTINGS.test(path))
+  if (!tests.length) return []
+  const root = await gitRoot(cwd)
+  if (!root) return []
+  const reviews = []
+  for (const path of tests.slice(0, 100)) {
+    try {
+      const file = join(root, path)
+      const stat = lstatSync(file, { throwIfNoEntry: false })
+      if (stat && (!stat.isFile() || stat.size > 1048576)) throw Error()
+      const original = await fileAt(root, base, path)
+      const review = assertionReview(path, original?.toString(), stat && readFileSync(file, "utf8"))
+      if (review) reviews.push({ ...review, unmatched: review.unmatched.slice(0, 32), count: review.unmatched.length })
+    } catch {
+      reviews.push({ file: path, parseState: "unknown", unmatched: [] })
+    }
+  }
+  if (tests.length > 100) reviews.push({ parseState: "unknown", omitted: tests.length - 100 })
+  return reviews
 }
 
 /**
@@ -161,7 +208,7 @@ export async function changedExpectations(cwd, sessionId) {
   const base = runs[at].base ?? "HEAD"
   const known = new Set(approvals(root).map((a) => a.hash))
   const entries = await read(cwd, checkFiles((await workTree(cwd, base))?.changed ?? []), base)
-  return entries.map((e) => ({ ...e, ...(known.has(e.hash) && { approved: true }) }))
+  return entries.map(e => known.has(e.hash) ? { ...e, approved: true, ...(e.syntax && { syntax: { ...e.syntax, disposition: "approved" } }) } : e)
 }
 
 /**

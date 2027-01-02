@@ -1,3 +1,4 @@
+import { digest } from "./local-transaction.js"
 import { existsSync, readdirSync } from "node:fs"
 import { posix, win32 } from "node:path"
 
@@ -210,3 +211,37 @@ export function serverFor(id, given = {}, look = findApp) {
 
 /** A starting point still has a blank in it */
 export const unfilled = (server) => [server?.command, ...(Array.isArray(server?.args) ? server.args : []), server?.url].find((v) => typeof v === "string" && FILL_IN.test(v))
+
+// Offline handoff checks are independent of connector availability.
+export { preflight, confirmImport } from "./video-preflight.js"
+export { normalizeOTIO, relink } from "./video-interchange.js"
+
+// A local review is evidence for simulation only. No metadata supplied by a
+// server (including readOnlyHint) can promote a tool to a free operation.
+export function capabilityKey({ server, endpoint, accountAlias, tool, version }) {
+  if (![server, endpoint, accountAlias, version, tool?.name].every((v) => typeof v === "string" && v.trim()))
+    throw Error("Incomplete connector identity")
+  return digest([server, endpoint, accountAlias, digest(tool), version])
+}
+export function reviewCapability(identity, review) {
+  const key = capabilityKey(identity)
+  const { unit, maximum, expires, source } = review
+  const priceEvidenced =
+    typeof maximum === "string" && /^(0|[1-9]\d*)$/.test(maximum) && source === "contract" && Number.isSafeInteger(expires) && expires > Date.now()
+  return {
+    key,
+    unit,
+    maximum,
+    expires,
+    source,
+    priceEvidenced,
+    lookup: review.lookup === true,
+    freeScope:
+      review.lookup === true && maximum === "0" && /^[a-f0-9]{64}$/.test(review.argsDigest) ? digest([key, review.argsDigest, expires]) : null,
+    connected: review.connected === true,
+    authenticated: review.authenticated === true,
+    permitted: review.permitted === true,
+    reachable: review.reachable === true,
+    outputVerified: review.outputVerified === true,
+  }
+}

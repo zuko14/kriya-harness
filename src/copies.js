@@ -1,3 +1,4 @@
+import { worktreeHome } from "./worktree-home.js"
 import { randomUUID } from "node:crypto"
 import { mkdirSync, rmSync } from "node:fs"
 import { join } from "node:path"
@@ -15,7 +16,7 @@ import { projectKey } from "./runrecord.js"
  * @param {{ home?: string, env?: NodeJS.ProcessEnv, signal?: AbortSignal }} [options]
  */
 export function copies(root, { home = kriyaHome(), env = process.env, signal } = {}) {
-  const dir = join(home, "agents-runs", projectKey(root), `look-${randomUUID().slice(0, 8)}`)
+  const dir = join(worktreeHome(home), "agents-runs", projectKey(root), `look-${randomUUID().slice(0, 8)}`)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   claimRunDir(dir)
   let n = 0

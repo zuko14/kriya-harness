@@ -237,12 +237,12 @@ test("HXR-307: compatible rejects exported functions and classes replaced by val
   assert.equal((await check()).state, "pass")
 })
 
-test("HXR-309: only free metadata reads skip approval on a spending server", async () => {
+test("HXR-309: metadata names do not waive approval on a spending server", async () => {
   const { mayRun } = await import("../src/my-mcp.js")
   let asks = 0
   const run = (name, options = {}) => mayRun({ server: { spends: "credits", trust: "allow" }, tool: { name, annotations: { readOnlyHint: true } }, ask: async () => (++asks, false), ...options })
-  for (const name of ["balance", "get_status", "list_models"]) assert.equal(await run(name), true)
-  assert.equal(asks, 0)
-  for (const name of ["search", "balance_search", "list_and_generate"]) assert.match(await run(name), /didn't approve/)
+  for (const name of ["balance", "get_status", "list_models"]) assert.match(await run(name), /didn't approve/)
   assert.equal(asks, 3)
+  for (const name of ["search", "balance_search", "list_and_generate"]) assert.match(await run(name), /didn't approve/)
+  assert.equal(asks, 6)
 })

@@ -12,6 +12,32 @@ import { SECRET_RULES } from "./gates/detectors.js"
 
 export const MAX_DEFECTS = 12
 export const CRITIC_MS = 90_000
+
+// Bound activation as well as completion. Disposal need not resolve result.
+export async function boundedReview(start, ms = CRITIC_MS) {
+  let active, timer, expired = false
+  const dispose = () => Promise.resolve().then(() => active?.dispose()).catch(() => {})
+  const answer = async () => {
+    active = await start()
+    if (expired) { dispose(); return }
+    return active.result
+  }
+  try {
+    return await Promise.race([answer(), new Promise(resolve => {
+      timer = setTimeout(() => {
+        expired = true
+        if (active) dispose()
+        resolve(undefined)
+      }, ms)
+    })])
+  } catch {
+    return undefined
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export const incompleteDiff = text => /more characters not shown|more files? changed; read them|diff unavailable or truncated/.test(text)
 // The change itself, in the critic's prompt, so it judges the work instead of spending its time
 // reading files: hunks only, secrets replaced by a hash, at most DIFF_CHARS in all
 export const DIFF_CHARS = 9000

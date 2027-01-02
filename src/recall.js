@@ -9,6 +9,7 @@
 // Harness 4.x H4-29: a search that finds nothing gets up to eight near words, taken from the project's own file and
 // symbol names: other forms of a searched word, and the names that hold one. DSH's index isn't touched.
 
+import { reviewPremises } from "./premises.js"
 import { basename, extname, join } from "node:path"
 
 import { isNever, readNever } from "./never-send.js"
@@ -91,7 +92,22 @@ function suggestion(exec, content) {
 export async function labelRecall(exec, result, next) {
   const decision = await next()
   if (!isRecallTool(exec?.name) || decision?.kind !== "accept") return decision
-  const content = decision.content ?? result?.content ?? []
+  let content = decision.content ?? result?.content ?? []
+  const cwd = exec.agent?.session?.header?.cwd
+  if (cwd) {
+    try {
+      const stale = reviewPremises(cwd).filter(r => r.reason)
+      const normalize = s => s.normalize("NFKC").replace(/\s+/g, " ").toLowerCase()
+      if (stale.length) content = content.map(block => {
+        if (block?.type !== "text") return block
+        const text = normalize(block.text)
+        return stale.some(r => [r.id, ...r.phrases].some(p => text.includes(normalize(p))))
+          ? { type: "text", text: "Withheld an earlier assertion pending human review." } : block
+      })
+    } catch {
+      content = [{ type: "text", text: "Review local evidence before recalling decisions." }]
+    }
+  }
   if (content.some((b) => b?.type === "text" && b.text.startsWith(RECALL_LABEL))) return decision
   const also = suggestion(exec, content)
   return { ...decision, content: [{ type: "text", text: RECALL_LABEL }, ...content, ...(also ? [{ type: "text", text: also }] : [])] }

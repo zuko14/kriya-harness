@@ -1,3 +1,4 @@
+import { bindPremise, reviewPremises, rankPremises, reference } from "./premises.js"
 import { randomUUID } from "node:crypto"
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -122,7 +123,7 @@ export function fold(events) {
   const map = new Map()
   for (const e of events) {
     if (e.op === "save" && typeof e.id === "string" && typeof e.content === "string") map.set(e.id, { id: e.id, content: e.content, scope: e.scope, session: e.session ?? null, untrusted: e.untrusted === true, confirmed: false, at: e.at, ...(e.about && { about: e.about }) })
-    else if (e.op === "confirm" && map.has(e.id)) map.get(e.id).confirmed = true
+    else if (e.op === "confirm" && map.has(e.id)) Object.assign(map.get(e.id), { confirmed: true }, e.premise && { premise: e.premise })
     else if (e.op === "always" && map.has(e.id)) {
       if (e.on) map.get(e.id).always = true
       else delete map.get(e.id).always
@@ -171,7 +172,8 @@ export function saveMemory({ cwd, content, session = null, scope = "project", ho
   const live = fold(readEvents(file))
   // Full: the oldest unconfirmed note goes first
   if (live.length >= MAX_ENTRIES) {
-    const old = live.find((e) => !e.confirmed) ?? live[0]
+    const old = live.find((e) => !e.confirmed) ?? live.find(e=>!e.premise)
+    if (!old) throw new MemoryError("Review bound notes before adding more")
     append(file, { op: "forget", id: old.id, at: new Date().toISOString(), reason: "full" })
   }
   const id = randomUUID().slice(0, 12)
@@ -194,10 +196,11 @@ const pick = (cwd, n, home) => {
 }
 
 /** The person confirms one note (CLI or the Memory page; no tool calls this) */
-export function confirmMemory(cwd, n, { home = kriyaHome(), untrusted: allowUntrusted = false } = {}) {
+export function confirmMemory(cwd, n, { home = kriyaHome(), premise, approvedFiles, untrusted: allowUntrusted = false } = {}) {
   const entry = pick(cwd, n, home)
   if (entry.untrusted && !allowUntrusted) throw new MemoryError(`Note ${n} was saved after content from the web, an MCP server, the browser or an earlier session; read it, then confirm it on its own (--untrusted).`)
-  append(fileOf(entry.scope, cwd, home), { op: "confirm", id: entry.id, at: new Date().toISOString() })
+  if (premise && entry.scope !== "project") throw new MemoryError("Facts belong to a project")
+  append(fileOf(entry.scope, cwd, home), { op: "confirm", ...(premise && { premise: bindPremise(cwd,home,premise,approvedFiles) }), id: entry.id, at: new Date().toISOString() })
   return entry
 }
 
@@ -211,7 +214,7 @@ export function editMemory(cwd, n, content, home = kriyaHome()) {
   const file = fileOf(entry.scope, cwd, home)
   const at = new Date().toISOString()
   append(file, { op: "save", id: entry.id, content: text, scope: entry.scope, session: entry.session, untrusted: entry.untrusted, at, ...aboutNote(entry.scope, cwd, text) })
-  if (entry.confirmed) append(file, { op: "confirm", id: entry.id, at })
+  if (entry.confirmed) append(file, { op: "confirm", premise: entry.premise, id: entry.id, at })
   if (entry.always) append(file, { op: "always", id: entry.id, on: true, at })
   return { ...entry, content: text }
 }
@@ -251,15 +254,28 @@ const ABOUT = 1 / 3
  * message is about, best first, then the rest, this project's and the newest first. The rest keep half of the room, so
  * a general rule that matches nothing isn't pushed out. Without a message, only that order.
  */
-export function promptNotes(cwd, home = kriyaHome(), { message = "" } = {}) {
-  const all = listMemory(cwd, home).filter((e) => e.confirmed)
+function checkedNotes(cwd, home, message, legacyOnly = false) {
+  const notes = listMemory(cwd, home)
+  if (legacyOnly || !notes.some(e => e.premise)) return notes.filter(e => !e.premise)
+  try {
+    const rows = reviewPremises(cwd, home, { memory: notes })
+    const scores = rankPremises(projectRoot(cwd), rows, message)
+    const live = new Map(rows.filter(r => !r.reason).map(r => [r.id, reference(r)]))
+    return notes.filter(e => !e.premise || live.has(e.id)).map(e => e.premise ? { ...e, content: live.get(e.id), priority: scores.get(e.id) } : e)
+  } catch {
+    return notes.filter(e => !e.premise)
+  }
+}
+
+export function promptNotes(cwd, home = kriyaHome(), { message = "", legacyOnly = false } = {}) {
+  const all = checkedNotes(cwd, home, message, legacyOnly).filter((e) => e.confirmed)
   const gone = goneFrom(all, projectRoot(cwd))
   const live = all.filter((e) => !gone.has(e.id))
   const first = fitting(live.filter((e) => e.always), PROMPT_CHARS)
   const others = live.filter((e) => !e.always)
   const about = relevance(others.map((e) => e.content), message)
   const best = Math.max(0, ...about)
-  const scored = others.map((e, i) => ({ e, score: about[i] }))
+  const scored = others.map((e, i) => ({ e, score: e.priority ? best + e.priority : about[i] }))
   const matched = scored.filter((x) => x.score > 0 && x.score >= best * ABOUT).sort((a, b) => b.score - a.score).map((x) => x.e)
   const rest = others.filter((e) => !matched.includes(e))
   const size = (notes) => notes.reduce((n, e) => n + sizeOf(e), 0)
@@ -277,6 +293,7 @@ export function memoryState(cwd, home = kriyaHome()) {
   const gone = goneFrom(notes, root)
   const rules = [...listRules(cwd).confirmed, ...personalRules()]
   return {
+    ...(notes.some(e => e.premise) && { review: reviewPremises(cwd, home).filter(r => r.reason).map(({ id, reason }) => ({ id, reason })) }),
     stale: notes.filter((e) => gone.has(e.id)).map((e) => ({ ...e, gone: gone.get(e.id) })),
     conflicts: disagreements([...notes.filter((e) => !gone.has(e.id)).map((e) => ({ id: e.id, text: e.content })), ...rules.map((text, i) => ({ id: `rule-${i + 1}`, text, rule: true }))], { packages: [...packagesOf(root)] }).filter((c) => !c.a.rule || !c.b.rule),
   }
@@ -292,10 +309,10 @@ export function memorySection(cwd, home = kriyaHome(), about = {}) {
 export function searchMemory({ cwd, query, session = null, limit = 8, home = kriyaHome() }) {
   const words = [...terms(query ?? "")].slice(0, 20)
   const n = Math.min(SEARCH_LIMIT, Math.max(1, Math.trunc(Number(limit) || 8)))
-  return listMemory(cwd, home)
+  return checkedNotes(cwd, home, query ?? "")
     .filter((e) => e.confirmed || (session && e.session === String(session)))
     .map((e) => ({ e, own: [...terms(e.content)] }))
-    .map(({ e, own }) => ({ e, score: words.filter((w) => own.some((o) => near(o, w))).length }))
+    .map(({ e, own }) => ({ e, score: (e.priority || 0) * 100 + words.filter((w) => own.some((o) => near(o, w))).length }))
     .filter(({ score }) => score > 0 || !words.length)
     .sort((a, b) => b.score - a.score)
     .slice(0, n)

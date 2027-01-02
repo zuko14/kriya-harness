@@ -113,7 +113,7 @@ test("a host error page during a deploy ends the run with one plain sentence, no
     const run = await kriya(["run", "Say hello"], { cwd: workspace })
     assert.equal(run.code, 1)
     assert.doesNotMatch(run.stderr, /<html|<!DOCTYPE|<svg/i)
-    assert.match(run.stderr, /kriya: Kriya didn't answer \(HTTP 502\); it may be restarting\./)
+    assert.match(run.stderr, /HTTP 502.*Provider paused/)
   } finally {
     await fake.close()
   }

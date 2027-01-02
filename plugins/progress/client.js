@@ -37,7 +37,7 @@ window.__ModuleLoader__.load({
 .kh-pg-check { margin-top: 6px; color: var(--dsw-alias-label-tertiary); }
 .kh-pg .kh-pg-refused { color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 72%, var(--dsw-alias-label-primary)); }
 .kh-pg-use { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.kh-pg-usebtn { min-height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-primary); cursor: pointer; font: inherit; font-size: 13px; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+.kh-pg-usebtn { min-width: 44px; min-height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-primary); cursor: pointer; font: inherit; font-size: 13px; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
 .kh-pg-usebtn:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .kh-pg-usebtn:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 1px; }
 .kh-pg-usebtn:disabled { opacity: .6; cursor: default; }
@@ -129,6 +129,8 @@ window.__ModuleLoader__.load({
     }
 
     function Verdict({ v }) {
+      if (!v.stale && v.status === "verified" && (["not_checked", "fail"].includes(v.gate) || ["unavailable", "incomplete"].includes(v.review)))
+        return h("span", { className: "kh-pg-verdict partial" }, "Partial")
       const cls = v.stale ? "stale" : v.status.replace(" ", "-")
       return h("span", { className: `kh-pg-verdict ${cls}` }, v.stale ? "Changed since the last pass" : v.status === "verified" && v.starter ? `Starter check: ${v.starter} behaviour${v.starter === 1 ? "" : "s"}` : v.status === "verified" && v.approved ? `Verified with ${v.approved} expectation${v.approved === 1 ? "" : "s"} you approved` : VERDICT[v.status] ?? v.status)
     }
@@ -511,6 +513,8 @@ window.__ModuleLoader__.load({
           h("h3", { className: "kh-pg-h" }, tracks()?.title[KIND] ?? "Progress", refresh),
           h(Flow, { data }),
           h(Verdict, { v: data.verdict }),
+          data.verdict.check && h("div", { className: "kh-pg-check" },
+            ["check", "gate", "review"].map(key => key[0].toUpperCase() + key.slice(1) + " " + String(data.verdict[key] ?? "off").replaceAll("_", " ")).join(" · ")),
           data.plan && h("p", { className: "kh-pg-goal" }, data.plan.goal),
           h(
             "div",

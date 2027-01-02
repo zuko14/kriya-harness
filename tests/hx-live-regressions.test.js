@@ -313,7 +313,7 @@ test("LIVE-21: an agent that commits its own changed test isn't verified by it; 
   const saved = process.env.KRIYA_AUTO_CHECK
   process.env.KRIYA_AUTO_CHECK = "on"
   try {
-    const check = (since) => verifyStep({ cwd: dir, sessionId: "s21", v2: {}, since, run: async (command) => { const r = spawnSync(command, { cwd: dir, shell: true, encoding: "utf8" }); return { exitCode: r.status, timedOut: false, output: r.stderr } } })
+    const check = (since) => verifyStep({ cwd: dir, sessionId: "s21", v2: {}, since, run: async (command, { workdir = dir } = {}) => { const r = spawnSync(command, { cwd: workdir, shell: true, encoding: "utf8" }); return { exitCode: r.status, timedOut: false, output: r.stderr } } })
     assert.equal((await check(git("rev-parse", "HEAD~1").stdout.trim())).status, "fail")
     assert.equal((await check(git("rev-parse", "HEAD").stdout.trim())).status, "pass")
     // Work the agent was asked to commit, and checked: still verified when asked again, not stale
@@ -415,8 +415,11 @@ test("LIVE-30: a milestone is done when its plan passes, also after the reposito
   savePlan(root, "s-ms", PLAN("first", "build one"))
   await bindPlan(root, "s-ms")
   assert.match(await recordBase(root, "s-ms"), /^[0-9a-f]{40}$/)
-  ranAll(root, "s-ms")
+  confirmCheck(root, "npm test")
+  const step = stepLabel(readProgress(root, "s-ms").plan, 1)
+  await verifyStep({ cwd: root, sessionId: "s-ms", step, run: async () => ({ exitCode: 0, output: "", timedOut: false }) })
   assert.deepEqual((await syncMilestones(root, "s-ms")).milestones.map((m) => m.status), ["done", "todo"])
+  assert.equal((await syncMilestones(root, "s-ms")).milestones[0].proof.runId, readProgress(root, "s-ms").runs.at(-1).runId)
   // Another plan is still another plan
   savePlan(root, "s-ms", PLAN("second", "build two"))
   ranAll(root, "s-ms")
@@ -491,8 +494,9 @@ test("LIVE-34: a worker whose provider fails before it changed anything is repla
     savePlan(dir, "s", PLAN("g", "one"))
     const tiers = []
     const spawn = async (_prompt, _label, live) => (tiers.push(live.tier), dies(live.tier, tiers.length) ? { output: [], stopReason: "error" } : { output: [{ type: "text", text: "built" }] })
-    const verify = (label) => verifyStep({ cwd: dir, sessionId: "s", step: label, tree: async () => undefined, run: async () => ({ exitCode: 0, timedOut: false, output: "" }) })
+    const verify = (label) => verifyStep({ cwd: dir, sessionId: "s", step: label, run: async () => ({ exitCode: 0, timedOut: false, output: "" }) })
     const result = await runStep({ cwd: dir, sessionId: "s", n: 1, spawn, verify, orchestra, guard: { snapshot: async () => tree(tiers.length), restore: async () => undefined } })
+    if (result.status === "pass") assert.match(readProgress(dir, "s").runs.at(-1).tree, /^[a-f0-9]{16}$/)
     return { result, tiers }
   }
   const saved = await step({ dies: (tier) => tier === "worker" })

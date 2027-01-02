@@ -251,7 +251,7 @@ test("SA-RUN-01: kriya run --standalone, no device.json: own orchestration + car
   assert.deepEqual(provider.builders, ["fake/worker-model", "fake/worker-model"], report)
   const receipt = await kriya(["receipt", "make"], dir)
   assert.equal(receipt.code, 0, receipt.stdout + receipt.stderr)
-  assert.match(receipt.stdout, /Receipt for session .*: verified/, receipt.stdout)
+  assert.match(receipt.stdout, /Receipt for session .*: check pass, gates not_checked, review off, 2 check run\(s\), chain sha256:[a-f0-9]{64}\./, receipt.stdout)
 })
 
 test("SA-RUN-02: a suspended Kriya (HTTP 503) and a refused port (ECONNREFUSED) degrade into Standalone Mode (real DSH)", { timeout: 400_000 }, async () => {

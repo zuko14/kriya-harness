@@ -1,3 +1,4 @@
+import { worktreeHome } from "../src/worktree-home.js"
 import assert from "node:assert/strict"
 import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -100,7 +101,7 @@ function clean({ root, home }) {
   assert.equal(worktrees(root), 1)
   assert.deepEqual(listLeases(home), [])
   assert.deepEqual([...databases.keys()], [])
-  for (const dir of ["swarm", "bon", "agents-runs", join("automations", "work")]) if (existsSync(join(home, dir))) assert.deepEqual(readdirSync(join(home, dir), { recursive: true, withFileTypes: true }).filter((e) => e.name === ".owner").map((e) => e.name), [], dir)
+  for (const dir of ["swarm", "bon", "agents-runs", join("automations", "work")]) if (existsSync(join(worktreeHome(home), dir))) assert.deepEqual(readdirSync(join(worktreeHome(home), dir), { recursive: true, withFileTypes: true }).filter((e) => e.name === ".owner").map((e) => e.name), [], dir)
 }
 
 for (const swarm2 of ["off", "on"])

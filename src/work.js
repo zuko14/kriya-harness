@@ -73,8 +73,8 @@ export const WORK_MODES = Object.freeze({
       "Work mode: Marathon: long work, delivered in proved milestones.",
       "1. If the goal leaves open a decision that changes what gets built, ask it once with ask_user_question (at most three questions); otherwise state your assumptions.",
       "2. Write the definition of done as checks a command can run.",
-      "3. Split the work with kriya_milestones; each milestone is one bounded kriya_plan whose steps pass the project's check. Finish a milestone before starting the next.",
-      "4. Report progress only from passed steps, and say what is left.",
+      "3. For multi-part coding use kriya_plan and kriya_step, not todo_write. Plan after required reading. Split by package. Pick roles by product code, even with tests. Leave detail to builders. For more than seven steps split the work with kriya_milestones; each milestone is one bounded kriya_plan whose steps pass the project's check. Finish a milestone before starting the next.",
+      "4. Reserve most steps for execution and final verification. After required reading, plan promptly. If capacity is tight, finish and verify a smaller milestone. Report each requested task with its proof or explicitly mark it unresolved.",
     ].join("\n"),
   },
   swarm: {
@@ -194,6 +194,17 @@ const GO_ON = /^\s*(?:ok(?:ay)?|yes|yep|yeah|sure|go(?: ahead| on)?|continue|pro
 /** Lines that read as a list item (numbered or bulleted) */
 const listItems = (text) => (String(text).match(/^\s*(?:[-*•]|\d+[.)])\s+\S/gm) ?? []).length
 
+function roadmapBuild(text) {
+  // A named set of deliverables or a numbered implementation plan.
+  // Commands like "pnpm build" in the verification section are not requests.
+  const plain = text.replace(/[*_`]/g, "").trim()
+  if (/^\s*(?:please )?(?:review|explain|investigate|audit|why|how|(?:write|add|implement|fix|repair) (?:the |more )?(?:(?:integration|unit|acceptance|e2e|regression) )?tests?)\b/i.test(plain)) return false
+  if (/\b(?:execute|complete|implement|finish|build)\s+(?:the |next )*(?:[2-9]\d*|1\d+|two|three|four|five|multiple|several) (?:roadmap )?tasks\b/i.test(plain)) return true
+  const ids = new Set((plain.match(/\bP\d+-T\d+\b/gi) ?? []).map(id => id.toUpperCase()))
+  const actions = plain.match(/^\s*(?:[-•]|\d+[.)])\s+(?:implement|build|add|wire|finish|create|update|fix)\b/gim) ?? []
+  return (ids.size > 1 || actions.length >= 2) && /\b(?:implement|finish|execute|complete|resume)\b|^(?:please )?build\b/i.test(plain)
+}
+
 /**
  * The mode for one request, by code. Deterministic: the same text gives the same mode.
  * @returns {"quick" | "boost" | "investigate" | "marathon"}
@@ -201,6 +212,7 @@ const listItems = (text) => (String(text).match(/^\s*(?:[-*•]|\d+[.)])\s+\S/gm
 export function pickWork(request) {
   const text = String(request ?? "").trim()
   if (!text) return "quick"
+  if (roadmapBuild(text)) return "marathon"
   const changes = CHANGE.test(text)
   if (!changes && (RESEARCH.test(text) || (ASK.test(text) && HARD.test(text)))) return "investigate"
   if (changes && (BIG.test(text) || text.length > 1500 || listItems(text) >= 5)) return "marathon"
@@ -250,8 +262,10 @@ export function workForMessage(agent, text, env = process.env) {
   const launch = env.KRIYA_WORK
   // A go-ahead ("ok, continue") carries on the task in hand: it keeps that task's mode unless it asks for more
   const before = agent ? current.get(agent)?.mode : undefined
-  // With modes3, the nine new modes' signals first (MODES §7); uncertain → today's rules
-  const picked = (modes3On(env) && pickWork3(text)) || pickWork(text)
+  // A test signal can come from the verification checklist of a larger build.
+  // Keep explicit read-only and other specialized intents ahead of that fallback.
+  const specialized = modes3On(env) && pickWork3(text)
+  const picked = specialized === "test" && roadmapBuild(String(text ?? "")) ? "marathon" : specialized || pickWork(text)
   // A custom command's mode holds for its own message only (MODES §8)
   const once = agent ? oneMessage.get(agent) : undefined
   if (once) oneMessage.delete(agent)
@@ -286,7 +300,13 @@ export function workAllows(agent, engine, env = process.env) {
 /** The tools this turn's mode hides, from the names the agent has */
 export function workDeny(agent, names, env = process.env, where = {}) {
   const mode = workModesOn(env) ? workOf(agent) : undefined
-  return mode ? (modeOf(mode, env, agent)?.deny(names, where) ?? []) : []
+  const deny = mode ? (modeOf(mode, env, agent)?.deny(names, where) ?? []) : []
+  const text = current.get(agent)?.request ?? ""
+  const multiPart = roadmapBuild(text) || (CHANGE.test(text) && (listItems(text) >= 2 || BIG.test(text)))
+  if (modes3On(env) && ["marathon", "boost"].includes(mode) && multiPart &&
+      ["todo_write", "kriya_plan", "kriya_step"].every(n => names.includes(n) && !deny.includes(n)))
+    return [...deny, "todo_write"]
+  return deny
 }
 
 /** The mode's effort for this turn, when the person picked none; undefined to leave it to the caller */
@@ -304,6 +324,13 @@ const SWARM2_GUIDANCE = WORK_MODES.swarm.guidance
   .replace(/^3\..*$/m, "3. A part that needs another's result names it in after and starts from the project as that part left it. A failed part is retried once; what still failed goes to a later kriya_swarm or kriya_plan.")
 
 /** The guidance section for the agent's current mode; "" with none */
+// Advisory only. Spend at most a quarter of a bounded turn on pre-plan discovery.
+export function planningCapacity({ mode, request, planned, steps, maxSteps }) {
+  if (mode !== "marathon" || planned || !Number.isInteger(maxSteps) || maxSteps < 12 ||
+      steps < Math.ceil(maxSteps / 4) || !/\b(?:and|then|phases|milestones|migration|multi-part)\b|\n\s*[-*\d]/i.test(request)) return
+  return { prePlanSteps: steps, remaining: Math.max(0, maxSteps - steps), finalVerification: 2 }
+}
+
 export function workGuidance(agent, env = process.env) {
   const mode = workModesOn(env) ? workOf(agent) : undefined
   if (mode === "swarm" && env.KRIYA_SWARM2 === "on") return SWARM2_GUIDANCE

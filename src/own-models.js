@@ -38,9 +38,14 @@ export const ownFile = (home = kriyaHome()) => join(home, "own-models.json")
 const empty = () => ({ version: 1, keys: {}, models: [], orchestra: null })
 
 /** The stored setup; an empty one when the file is missing or broken */
-export function readOwn(file = ownFile()) {
+export function readOwn(file = ownFile(), { strict = false } = {}) {
   try {
     const v = JSON.parse(readFileSync(file, "utf8"))
+    if (strict && (v?.version !== 1 || !v.keys || typeof v.keys !== "object" || Array.isArray(v.keys) || !Array.isArray(v.models) ||
+        ("dailyCapMicroUsd" in v && !isCap(v.dailyCapMicroUsd)) ||
+        ("projectCaps" in v && (!v.projectCaps || typeof v.projectCaps !== "object" || Array.isArray(v.projectCaps) ||
+          Object.entries(v.projectCaps).some(([key,amount]) => !/^[a-f0-9]{16}$/.test(key) || !isCap(amount))))))
+      throw new OwnModelsError("Invalid model settings.")
     const keys = v.keys && typeof v.keys === "object" ? Object.fromEntries(Object.entries(v.keys).filter(([p, k]) => PROVIDERS.some((x) => x.id === p) && typeof k?.key === "string" && KEY.test(k.key))) : {}
     return {
       version: 1,
@@ -51,9 +56,13 @@ export function readOwn(file = ownFile()) {
               ...(typeof v.orchestra.coder === "string" &&
                 v.orchestra.coder && { coder: v.orchestra.coder }),
             } : null,
+      ...(v.projectCaps && typeof v.projectCaps === "object" && { projectCaps: Object.fromEntries(
+        Object.entries(v.projectCaps).filter(([k,n]) => /^[a-f0-9]{16}$/.test(k) && isCap(n))
+      ) }),
       ...(isCap(v.dailyCapMicroUsd) && { dailyCapMicroUsd: v.dailyCapMicroUsd }),
     }
-  } catch {
+  } catch (e) {
+    if (strict && e.code !== "ENOENT") throw new OwnModelsError("Cannot read own-models.json safely. Repair the file before changing daily limits.")
     return empty()
   }
 }
@@ -89,8 +98,19 @@ export function saveKey(provider, key, url, file = ownFile()) {
 }
 
 /** The person's daily limit on their own paid models (src/spend.js), in micro-USD; null takes it away */
-export function setDailyCap(microUsd, file = ownFile()) {
-  const { dailyCapMicroUsd, ...state } = readOwn(file)
+export function setDailyCap(microUsd, file = ownFile(), project = null) {
+  const existing = readOwn(file, {strict:true})
+  if (project !== null) {
+    if (!/^[a-f0-9]{16}$/.test(project) || (microUsd !== null && !isCap(microUsd))) throw new OwnModelsError("Invalid project limit.")
+    const state = existing
+    const caps = state.projectCaps ?? {}
+    if (microUsd === null) delete caps[project]
+    else caps[project] = microUsd
+    if (Object.keys(caps).length) state.projectCaps = caps
+    else delete state.projectCaps
+    return write(state, file)
+  }
+  const { dailyCapMicroUsd, ...state } = existing
   if (microUsd === null) return write(state, file)
   if (!isCap(microUsd)) throw new OwnModelsError("A daily limit is an amount in US dollars, up to 1000, e.g. 2 or 0.50.")
   return write({ ...state, dailyCapMicroUsd: microUsd }, file)

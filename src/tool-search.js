@@ -13,6 +13,8 @@ export const MAX_CHARS = 8000
 export const MAX_RESULTS = 5
 export const TOOL_NAME = "tool_search"
 /** Set by plugins/my-mcp while it runs: loads a deferred tool called by name before it was found (src/tool-repair.js asks) */
+// Built-ins stay registered. Only the lead's smart-lean visibility mask can change.
+export const hiddenByLead = new WeakMap()
 export const waiting = { load: undefined }
 
 /** Characters a tool's schema costs on every request */
@@ -71,7 +73,7 @@ export function searchDescription(catalog) {
 export function searchTool(host) {
   return defineTool({
     name: TOOL_NAME,
-    description: searchDescription(host.catalog()),
+    description: host.description ?? searchDescription(host.catalog()),
     parameters: {
       query: { type: "string", required: true, description: "What the tool should do, or its name." },
     },
@@ -80,9 +82,17 @@ export function searchTool(host) {
       render: (_args, value) => [{ type: "text", text: value.report }],
     },
     execute: async (args, exec) => {
-      const found = searchTools(host.catalog(), args.query)
+      const belt = hiddenByLead.get(exec?.agent)
+      const found = searchTools([...host.catalog(), ...(belt?.tools ?? [])], args.query)
       if (!found.length) return { report: `No tool matches "${String(args.query).slice(0, 80)}". The tools not loaded yet are listed in this tool's description.` }
-      const added = await host.expose(found.map((t) => t.name), exec)
+      const local = found.filter(t => belt?.tools.includes(t))
+      const remote = found.filter(t => !local.includes(t))
+      const added = remote.length ? await host.expose(remote.map(t => t.name), exec) : []
+      if (local.length) {
+        const shown = belt.reveal(local.map(t => t.name))
+        if (local.some(t => !shown.includes(t.name))) return { report: "The current work mode or policy still hides this tool." }
+        added.push(...local.map(t => t.name))
+      }
       const lines = found.map((t) => `${t.name}${added.includes(t.name) ? "" : " (already callable)"}\n${String(t.description ?? "").slice(0, 2000)}\nParameters: ${JSON.stringify(t.inputSchema ?? { type: "object" })}`)
       return { report: `Callable from your next step:\n\n${lines.join("\n\n")}` }
     },

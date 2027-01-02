@@ -1,7 +1,7 @@
-import { existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, symlinkSync, unlinkSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 
-import { kriyaHome, PACKAGE_ROOT } from "./paths.js"
+import { kriyaHome, PACKAGE_ROOT, writeAtomic } from "./paths.js"
 import { ensureHome } from "./store.js"
 
 // The Kriya profiles under the Kriya home (DSH_HOME). Each is a DSH profile
@@ -110,7 +110,13 @@ function link(dir, name, target) {
   // unlinkSync for a link: Node 24.9's rmSync refuses one that points at a folder
   if (current === "not-a-link") rmSync(path, { force: true, recursive: true })
   else if (current !== null) unlinkSync(path)
-  symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir")
+  try {
+    symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir")
+  } catch (error) {
+    // Concurrent campaign sessions can install the same profile together.
+    if (error.code !== "EEXIST" || !lstatSync(path).isSymbolicLink() ||
+        resolve(dirname(path), readlinkSync(path)) !== resolve(target)) throw error
+  }
 }
 
 /** Creates or repairs one profile; returns its directory. Idempotent. */
@@ -121,7 +127,7 @@ export function ensureProfile(name) {
   const dir = join(kriyaHome(), "profiles", name)
   mkdirSync(dir, { recursive: true })
   // Rewritten each time: the bundle list is this package's, not the person's
-  writeFileSync(join(dir, "package.json"), manifest(name, bundles))
+  writeAtomic(join(dir, "package.json"), manifest(name, bundles))
   for (const [packageName, target] of Object.entries(LINKED)) link(dir, packageName, target)
   return dir
 }

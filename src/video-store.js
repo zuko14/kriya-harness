@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto"
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, fstatSync, lstatSync, unlinkSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, isAbsolute, join, resolve, sep } from "node:path"
 
@@ -100,23 +100,34 @@ export function readKind(kind, home = kriyaHome()) {
 export function locked(home, work) {
   mkdirSync(videoDir(home), { recursive: true, mode: 0o700 })
   const lock = join(videoDir(home), ".lock")
-  const until = Date.now() + LOCK_MS
+  // A suspended writer is indistinguishable from a dead one by age. Never
+  // steal, even across reboot. Reconcile abandoned locks with all writers stopped.
+  const until = performance.now() + LOCK_MS
+  const owner = JSON.stringify({ pid: process.pid, token: randomBytes(24).toString("hex") })
+  let fd
   for (;;) {
     try {
-      closeSync(openSync(lock, "wx", 0o600))
+      fd = openSync(lock, "wx", 0o600)
       break
     } catch (error) {
       if (error.code !== "EEXIST" && !(process.platform === "win32" && ["EPERM", "EACCES"].includes(error.code))) throw error
-      // shortcut: a lock older than 10 s is a dead process's (every change here takes milliseconds); if one is ever slower, keep its pid
-      if (Date.now() - (statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > 10_000) rmSync(lock, { force: true })
-      if (Date.now() > until) throw new VideoError("Another Kriya window is changing Video. Try again in a moment.")
+      if (performance.now() >= until) throw new VideoError("Another Kriya window is changing Video. Retry or reconcile the lock with all windows stopped.")
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
     }
   }
   try {
-    return work()
+    writeFileSync(fd, owner)
+    const owned = fstatSync(fd, { bigint: true })
+    try {
+      return work()
+    } finally {
+      const current = lstatSync(lock, { bigint: true, throwIfNoEntry: false })
+      if (!current?.isFile() || current.dev !== owned.dev || current.ino !== owned.ino || current.size !== BigInt(owner.length) ||
+          readFileSync(lock, "utf8") !== owner) throw new VideoError("Video writer lost ownership. Reconcile the lock.")
+      unlinkSync(lock)
+    }
   } finally {
-    rmSync(lock, { force: true })
+    closeSync(fd)
   }
 }
 
@@ -193,7 +204,10 @@ export function editProject(wanted, given, home = kriyaHome()) {
     if (name !== undefined) p.name = name
     if (given.format !== undefined) p.format = given.format
     if (given.styles) p.styles = [...new Set(given.styles)].filter((s) => known.has(s)).slice(0, 20)
-    if (given.campaign) p.campaigns = [given.campaign, ...p.campaigns].slice(0, 50)
+    if (given.campaign && !p.campaigns.includes(given.campaign)) {
+      p.campaigns = [given.campaign, ...p.campaigns].slice(0, 50)
+      if (p.kitHash) (p.campaignKits ??= {})[given.campaign] = { hash: p.kitHash, epoch: 1 }
+    }
     return p
   })
 }
@@ -357,3 +371,8 @@ export function readAll(home = kriyaHome()) {
 }
 
 export const hasVideo = (home = kriyaHome()) => existsSync(videoDir(home))
+
+// Internal compare-and-swap for confirmed kit revisions. Project edits from the page cannot set pins.
+export function updateKitPin(project, home, update) {
+  return change("projects", home, (items) => update(find(items, "projects", project)))
+}

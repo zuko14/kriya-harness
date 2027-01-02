@@ -17,6 +17,7 @@ export function apply(ctx, _config, env = process.env) {
     autoSafetyGuard({
       isAuto: (agent) => ctx.permissionPresets.current(agent.session) === AUTO,
       cwdOf,
+      policyOf: agent => [ctx.permissionPresets.current(agent.session), ctx.get("sandboxPolicy")?.resolve?.({ session: agent.session })],
       words: (agent) => personWords(agent, ctx.agents, env),
       judge: (exec, about) => judge(ctx.get("llm"), exec.agent, about, exec.signal),
       // DSH takes a question only from the session the person is in, never from a helper

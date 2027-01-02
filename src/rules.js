@@ -1,7 +1,8 @@
 import { mkdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
-import { signature } from "./failure.js"
+import { serialized } from "./budget-settings.js"
+import { causalCheck, followsFailure, signature } from "./failure.js"
 import { kriyaHome, writeAtomic } from "./paths.js"
 import { projectRoot } from "./skill-switches.js"
 import { projectKey } from "./runrecord.js"
@@ -21,22 +22,41 @@ export const PROMPT_LIMIT = 2000
 
 export class RulesError extends Error {}
 
-const fileFor = (root) => join(kriyaHome(), "rules", `${projectKey(root)}.json`)
+export const RULES_DIR = "rules"
+const fileFor = (root) => join(kriyaHome(), RULES_DIR, `${projectKey(root)}.json`)
+
+// Compare inside the shared writer lock. A stale proposal must never replace a confirmation.
+const revisions = new WeakMap()
+function loaded(value) {
+  revisions.set(value, JSON.stringify(value))
+  return value
+}
+
+const validRules = rows => Array.isArray(rows) && rows.every(row => typeof row?.text === "string")
 
 function load(root) {
   try {
     const value = JSON.parse(readFileSync(fileFor(root), "utf8"))
-    if (value && Array.isArray(value.proposed) && Array.isArray(value.confirmed)) return { seen: {}, dismissed: [], ...value }
-  } catch {
-    // None yet
+    const seen = value?.seen
+    const validHistory = seen === undefined || (seen && typeof seen === "object" && !Array.isArray(seen) &&
+      Object.values(seen).every(row => Number.isSafeInteger(row?.count) && row.count > 0 && typeof row.at === "string"))
+    if (validRules(value?.proposed) && validRules(value.confirmed) && validHistory &&
+        (value.dismissed === undefined || (Array.isArray(value.dismissed) && value.dismissed.every(sig => typeof sig === "string"))))
+      return loaded({ seen: {}, dismissed: [], ...value })
+    throw new RulesError("Invalid rules")
+  } catch (error) {
+    if (error.code !== "ENOENT") throw new RulesError("Cannot read project rules. Repair the preserved rules file before saving.", { cause: error })
   }
-  return { version: 1, root, seen: {}, proposed: [], confirmed: [], dismissed: [] }
+  return loaded({ version: 1, root, seen: {}, proposed: [], confirmed: [], dismissed: [] })
 }
 
 function store(root, value) {
   const file = fileFor(root)
-  mkdirSync(dirname(file), { recursive: true })
-  writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`)
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  serialized(file, () => {
+    if (revisions.get(value) !== JSON.stringify(load(root))) throw new RulesError("Project rules changed. Re-read them before saving.")
+    writeAtomic(file, JSON.stringify(value, null, 2) + "\n")
+  })
 }
 
 const ADVICE = {
@@ -61,8 +81,17 @@ export function ruleText(command, failure) {
  * @returns {undefined | { text: string }} the new proposal, if this made one
  */
 export function noteFailure(root, command, failure, now = () => new Date()) {
+  // Raw manual rule observations have no run. Verify supplies the full run for automatic learning.
+  if (failure.onOriginals || failure.approved?.length || failure.weakened || (failure.status && !causalCheck(failure))) return
   const key = projectRoot(root)
-  const value = load(key)
+  let value
+  try {
+    value = load(key)
+  } catch (error) {
+    if (!(error instanceof RulesError)) throw error
+    process.emitWarning(error.message)
+    return
+  }
   const sig = signature(command, failure)
   const count = (value.seen[sig]?.count ?? 0) + 1
   value.seen[sig] = { count, at: now().toISOString() }
@@ -74,7 +103,13 @@ export function noteFailure(root, command, failure, now = () => new Date()) {
     made = { sig, kind: failure.kind, text: ruleText(command, failure), at: now().toISOString() }
     value.proposed.push(made)
   }
-  store(key, value)
+  try {
+    store(key, value)
+  } catch (error) {
+    if (!(error instanceof RulesError)) throw error
+    process.emitWarning(error.message)
+    return
+  }
   return made && { text: made.text }
 }
 
@@ -168,12 +203,15 @@ export const MAX_PROMPT_RULES = 12
 export const REVIEW_DAYS = 60
 const RECENT_DAYS = 30
 
-const personalFile = () => join(kriyaHome(), "rules", "personal.json")
+const personalFile = () => join(kriyaHome(), RULES_DIR, "personal.json")
 function loadPersonal() {
   try {
     const value = JSON.parse(readFileSync(personalFile(), "utf8"))
-    if (Array.isArray(value?.confirmed)) return value
-  } catch {}
+    if (validRules(value?.confirmed)) return value
+    throw new RulesError("Invalid rules")
+  } catch (error) {
+    if (error.code !== "ENOENT") throw new RulesError("Cannot read personal rules. Repair the preserved rules file before saving.", { cause: error })
+  }
   return { version: 2, confirmed: [] }
 }
 function storePersonal(value) {
@@ -198,10 +236,15 @@ export function proposeFromProgress(root, progress, now = () => new Date()) {
   const made = []
   const failed = new Map()
   for (const run of progress?.runs ?? []) {
+    if (!causalCheck(run)) {
+      failed.delete(run.step)
+      continue
+    }
     if (run.status === "fail") failed.set(run.step, run)
     else if (run.status === "pass" && failed.has(run.step)) {
       const f = failed.get(run.step)
       failed.delete(run.step)
+      if (f.command !== run.command || !followsFailure(f, run)) continue
       const sig = `fix\0${f.command}\0${f.kind ?? "unknown"}\0${run.step}`
       if ([...value.proposed, ...value.confirmed].some((r) => r.sig === sig) || value.dismissed.includes(sig)) continue
       const rule = { sig, kind: f.kind ?? "unknown", from: "fix", text: fixText({ command: f.command, kind: f.kind, step: run.step, files: run.touched ?? [] }), at: now().toISOString() }

@@ -3,6 +3,8 @@ import { createHash } from "node:crypto"
 import { accessSync, constants, existsSync, readFileSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
 
+import { executionProof, writerAt } from "./execution-proof.js"
+import { readNever } from "./never-send.js"
 import { gitEnv, PACKAGE_ROOT } from "./paths.js"
 
 // The one place Kriya starts Git (Harness 4.x F4-01, HXD-31; tests/hx-r4-next1-git.test.js holds every other file to
@@ -181,10 +183,21 @@ function driveSync(steps) {
   return next.value
 }
 
-function* prepared(args, { cwd = process.cwd(), env: more, base, hooks, encoding = "utf8", maxBuffer = 64 * 1024 * 1024, ...rest }) {
+// Read-only object/history lookups also serve never-send itself. Commands
+// that can start a filter or credential helper cannot use that exception.
+const OBJECT_READS = new Set(["log","ls-tree","ls-files","cat-file","show-ref","for-each-ref"])
+function ensureIsolated(cwd, writerState, command) {
+  if (writerState === undefined && !writerAt(cwd) && (OBJECT_READS.has(command) || !readNever().length)) return
+  const proof = executionProof({ root: cwd, operationClass: "git", writerState })
+  if (proof.state !== "pass") throw new Failed({ code: 128, stderr: proof.reason, missing: false, proof })
+}
+
+function* prepared(args, { cwd = process.cwd(), env: more, base, hooks, writerState, encoding = "utf8", maxBuffer = 64 * 1024 * 1024, ...rest }) {
   const env = gitEnv(more, base)
   const said = read(args, cwd)
+  if (!PLAIN.has(said.command)) ensureIsolated(said.cwd, writerState, said.command)
   const pins = said.command === undefined ? ALWAYS : yield* pinsFor({ ...said, env, hooks })
+  if (!PLAIN.has(said.command)) ensureIsolated(said.cwd, writerState, said.command)
   const at = said.at + 1
   // Kriya reads text: no external diff and no conversion, whoever set it
   const full = DIFFS.has(said.command) ? [...args.slice(0, at), "--no-ext-diff", "--no-textconv", ...args.slice(at)] : args
@@ -222,6 +235,7 @@ export function gitSync(args, options = {}) {
 
 /** The environment for a program that starts Git itself in `cwd` (gh, a deploy CLI, Semgrep) */
 export async function toolEnv(cwd = process.cwd(), base = process.env) {
+  ensureIsolated(cwd)
   const env = gitEnv({}, base)
   try {
     return withSettings(env, await drive(pinsFor({ where: [], cwd, env })))

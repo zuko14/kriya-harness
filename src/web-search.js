@@ -31,7 +31,7 @@ const file = (home = kriyaHome()) => join(home, "web-search.json")
 export function readSearchKey(home = kriyaHome()) {
   try {
     const v = JSON.parse(readFileSync(file(home), "utf8"))
-    return SEARCH_PROVIDERS[v?.provider] && typeof v.key === "string" && KEY.test(v.key) ? { provider: v.provider, key: v.key } : null
+    return Object.hasOwn(SEARCH_PROVIDERS, v?.provider) && typeof v.key === "string" && KEY.test(v.key) ? { provider: v.provider, key: v.key } : null
   } catch {
     return null
   }
@@ -44,7 +44,7 @@ export function searchStatus(home = kriyaHome()) {
 }
 
 export function saveSearchKey(provider, key, home = kriyaHome()) {
-  if (!SEARCH_PROVIDERS[provider]) throw new SearchError("Choose Brave Search or Tavily.")
+  if (!Object.hasOwn(SEARCH_PROVIDERS, provider)) throw new SearchError("Choose Brave Search or Tavily.")
   const k = typeof key === "string" ? key.trim() : ""
   if (!KEY.test(k)) throw new SearchError("That doesn't look like an API key.")
   const path = file(home)
@@ -54,6 +54,8 @@ export function saveSearchKey(provider, key, home = kriyaHome()) {
 }
 
 export const clearSearchKey = (home = kriyaHome()) => rmSync(file(home), { force: true })
+
+export const searchReady = (home) => Boolean(readSearchKey(home))
 
 const NO_KEY =
   "Web search has no key yet. Tell the person: add a Brave Search or Tavily API key on the MCP page of Kriya Harness (both have free tiers). Until then, read pages you know with web_fetch, or search through the Playwright browser if it is added there."

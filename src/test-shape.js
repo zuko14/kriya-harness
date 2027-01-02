@@ -37,6 +37,27 @@ export function detectRunner(command, output) {
   return undefined
 }
 
+// Success receipts never retain stdout. A package count isn't a test count.
+export function passingTests(command, output) {
+  const text = String(output ?? "").slice(-128_000).replace(ANSI, "")
+  const runner = detectRunner(command, text) ?? "unknown"
+  const noCases = /^(?:=+\s*)?(?:collected 0 items|no tests (?:ran|found)|no test files found|(?:ℹ|#) tests 0\b|Tests:?\s+0 total)/im.test(text)
+  const summary = ["pytest", "jest", "vitest"].includes(runner) && text.split("\n").findLast(line => runner === "pytest" ? /\d+ (?:passed|failed|skipped).* in [\d.]+s/.test(line) : /^\s*Tests:?\s+\d/.test(line))
+  const parsed = parseFailures(runner, summary || text)
+  const passed = parsed.passed
+  const failed = num(/(\d+) failed/, summary ?? "") ?? parsed.failed
+  const packages = runner === "go" ? (text.match(/^ok\s+\S+/gm) ?? []).length : 0
+  const skipped = runner === "go" ? (text.match(/^\s*--- SKIP: /gm) ?? []).length :
+    runner === "node" ? num(/^(?:ℹ|#) skipped (\d+)/m, text) : num(/(\d+) skipped/, summary ?? "")
+  const empty = noCases || (passed === 0 && !skipped && !failed) ||
+    (runner === "go" && !passed && !failed && !skipped && /\[no (?:test files|tests to run)\]/.test(text) &&
+      !text.split("\n").some(line => /^ok\s+/.test(line) && !line.includes("[no tests to run]")))
+  const known = empty || passed != null || failed > 0 || skipped > 0
+  const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null
+  return { runner, passed: count(passed ?? (known ? 0 : null)), failed: count(known || packages ? failed ?? 0 : null),
+    skipped: count(known ? skipped ?? 0 : null), ...(packages && { packages }), ...(empty && { warning: "Zero tests collected" }) }
+}
+
 const firstLoc = (lines) => {
   for (const l of lines) {
     const m = LOC.exec(l.replace(/file:\/\//, "").replace(/:line (\d+)/, ":$1"))
@@ -194,7 +215,9 @@ export function firstFailure(command, output) {
 
 /** The next log path for a session's full output: ~/.kriya/out/<session>/<n>.log */
 export function saveFull(session, output, home = kriyaHome()) {
-  const dir = join(home, "out", String(session).replace(/[^\w.-]/g, "_").slice(0, 80))
+  const name = String(session).replace(/[^\w.-]/g, "_").slice(0, 80)
+  if (!name || name === "." || name === "..") throw new Error("Invalid output session")
+  const dir = join(home, "out", name)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   let n = 1
   try {
@@ -202,9 +225,15 @@ export function saveFull(session, output, home = kriyaHome()) {
   } catch {
     // A fresh folder
   }
-  const path = join(dir, `${n}.log`)
-  writeFileSync(path, output, { mode: 0o600 })
-  return path
+  for (;;) {
+    const path = join(dir, `${n++}.log`)
+    try {
+      writeFileSync(path, output, { mode: 0o600, flag: "wx" })
+      return path
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error
+    }
+  }
 }
 
 /**

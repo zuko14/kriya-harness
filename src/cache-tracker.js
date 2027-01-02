@@ -32,7 +32,7 @@ function why(s, options, { system, changed, at }) {
   const before = s.sent
   const compactions = messages.filter((m) => m?.source?.kind === "compact-checkpoint").map((m) => String(m.source.compactionId ?? "")).join()
   // A tool that is only loaded on demand isn't in the prompt
-  const tools = hash((options?.tools ?? []).filter((t) => !t?.deferLoading).map((t) => [t?.name, t?.description, t?.parameters]))
+  const tools = hash((options?.tools ?? []).filter((t) => !t?.deferLoading).map((t) => [t?.name, t?.description, t?.parameters ?? t?.inputSchema]))
   s.sent = { model: options?.model, compactions, tools, system: hash(system), count: messages.length, digest: all, at }
   if (!before) return undefined
   if (before.model !== s.sent.model) return "model"
@@ -40,7 +40,9 @@ function why(s, options, { system, changed, at }) {
   if (before.system !== s.sent.system) return `section:${changed ?? "system prompt"}`
   if (before.tools !== tools) return "tools"
   if (head !== before.digest) return "history"
-  return at - before.at > PAUSE_MS ? "pause" : undefined
+  if (at - before.at > PAUSE_MS) return "pause"
+  // Appended history with an intact observed prefix. The provider does not report eviction vs routing vs TTL.
+  return messages.length > before.count ? "provider" : undefined
 }
 
 /** Records the latest text of each named system-prompt section in a bounded Map */

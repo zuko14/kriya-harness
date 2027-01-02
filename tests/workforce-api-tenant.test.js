@@ -258,7 +258,7 @@ test("WT-PLAN-05: a spec step passes only red for the right reason", async () =>
   // Fails because of the new test, passes without it: red, a pass
   let dir = redRepo()
   writeFileSync(join(dir, "src/cart.test.js"), "test('AC-1', () => expect(total([2])).toBe(2))\n")
-  let r = await verifyRed(dir, async () => (existsSync(join(dir, "src/cart.test.js")) ? { exitCode: 1, timedOut: false, output: "AssertionError: expected 0 to be 2\n  at src/cart.test.js:1" } : PASS))
+  let r = await verifyRed(dir, async (_, { workdir = dir } = {}) => (existsSync(join(workdir, "src/cart.test.js")) ? { exitCode: 1, timedOut: false, output: "AssertionError: expected 0 to be 2\n  at src/cart.test.js:1" } : PASS))
   assert.equal(r.status, "pass", JSON.stringify(r))
   assert.equal(readProgress(dir, "s").runs.at(-1).red, true)
   assert.ok(existsSync(join(dir, "src/cart.test.js")), "the new test is put back")

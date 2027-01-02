@@ -1,3 +1,4 @@
+import { worktreeHome } from "../src/worktree-home.js"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
@@ -155,7 +156,7 @@ test("HXT-AG-07: the docs agent runs in a worktree; its paths are checked by cod
     assert.equal(result.status, expect)
     assert.equal(readFileSync(join(root, "docs", "a.md"), "utf8"), expect === "applied" ? "new\n" : "old\n")
     assert.equal(readFileSync(join(root, "app.js"), "utf8"), "1\n")
-    assert.ok(!existsSync(join(home, "agents-runs")) || readdirSync(join(home, "agents-runs"), { recursive: true }).length <= 1)
+    assert.ok(!existsSync(join(worktreeHome(home), "agents-runs")) || readdirSync(join(worktreeHome(home), "agents-runs"), { recursive: true }).length <= 1)
     assert.equal(execFileSync("git", ["worktree", "list"], { cwd: root }).toString().trim().split("\n").length, 1)
   }
 })

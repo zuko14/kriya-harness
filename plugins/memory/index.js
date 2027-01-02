@@ -1,5 +1,6 @@
+import { lateText, premisesAllowed } from "../../src/late-text.js"
 import { projectsOf } from "../mission/index.js"
-import { alwaysMemory, confirmAll, confirmMemory, editMemory, forgetMemory, listMemory, memorySection, memoryState, MemoryError, promptNotes } from "../../src/memory-local.js"
+import { PROMPT_CHARS, alwaysMemory, confirmAll, confirmMemory, editMemory, forgetMemory, listMemory, memorySection, memoryState, MemoryError, promptNotes } from "../../src/memory-local.js"
 import { mergedOn } from "../../src/modes.js"
 import { labelRecall, RECALL_GUIDANCE, RECALL_TOOLS } from "../../src/recall.js"
 import { confirmRule, dismissRule, listRules, proposeFromProgress, reviewRules, RulesError } from "../../src/rules.js"
@@ -49,7 +50,7 @@ export function memoryRoute({ projects = () => [], eligible = new Map(), env = p
           return reply({ draft: file })
         }
         const dir = dirOf(String(body.project ?? ""))
-        if (a === "confirm") return reply({ confirmed: confirmMemory(dir, body.n, { untrusted: body.untrusted === true }).id })
+        if (a === "confirm") return reply({ confirmed: confirmMemory(dir, body.n, { untrusted: body.untrusted === true, premise: body.premise, approvedFiles: body.approvedFiles }).id })
         // Only the notes the person was looking at: one saved since then waits for its own review
         if (a === "confirm-all") return reply({ confirmed: confirmAll(dir, undefined, Array.isArray(body.ids) ? body.ids.map(String) : []).length })
         if (a === "edit") return reply({ edited: editMemory(dir, body.n, body.text).id })
@@ -83,6 +84,7 @@ export function memoryRoute({ projects = () => [], eligible = new Map(), env = p
         // H4-27: about things that are gone, and pairs that can't both hold; only the person settles either
         stale: state.stale.map(({ id, gone }) => ({ id, gone })),
         conflicts: state.conflicts,
+        review: state.review,
         rules: dir ? { ...listRules(dir), review: reviewRules(dir) } : { proposed: [], confirmed: [], review: [] },
         drafts: listDrafts(),
         offers: pendingOffers(),
@@ -140,10 +142,16 @@ export function apply(ctx, env = process.env) {
         const id = scope?.session?.id
         const cwd = scope?.session?.header?.cwd
         if (!id || !cwd) return ""
-        const had = fixed.get(id)
+        const previous = fixed.get(id)
+        // A person may bind an existing note after we cached its prose.
+        const had = previous && !listMemory(cwd).some(e => e.premise && previous.ids.has(e.id)) ? previous : undefined
         // Put together before anyone said anything, it is ranked by the first message; from then on it stays
         const message = had?.ranked ? undefined : (asked.get(id) ?? firstOf(scope.session))
-        const section = had && !message ? had : { text: memorySection(cwd, undefined, { message }), ranked: Boolean(message) }
+        const section = had && !message ? had : {
+          text: memorySection(cwd, undefined, { message, legacyOnly: true }),
+          ids: new Set(listMemory(cwd).filter(e => !e.premise).map(e => e.id)),
+          ranked: Boolean(message),
+        }
         // Least recently used first out past 500 sessions: a live session keeps its section (and its cached prefix)
         fixed.delete(id)
         fixed.set(id, section)
@@ -151,6 +159,16 @@ export function apply(ctx, env = process.env) {
         return section.text
       },
     })
+    lateText(ctx, {
+      name: "kriya:premises", order: 10265,
+      text: ({ scope }) => {
+        const cwd = scope?.session?.header?.cwd
+        if (!cwd || !premisesAllowed(scope.session)) return ""
+        const id = scope.session.id
+        let room = PROMPT_CHARS - (fixed.get(id)?.text.length ?? memorySection(cwd, undefined, { legacyOnly: true }).length)
+        return promptNotes(cwd, undefined, { message: asked.get(id) }).filter(e => e.premise && (room -= e.content.length + 1) >= 0).map(e => e.content).join("\n")
+      },
+    }, env)
   }
   if (on(env, "KRIYA_RECALL")) {
     ctx.on("tools/post-execute", labelRecall)

@@ -24,7 +24,7 @@ before(async () => {
   const dir = mkdtempSync(join(tmpdir(), "kriya-head-"))
   archive = dir
   symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"), "junction")
-  execFileSync("sh", ["-c", `git archive HEAD src contract package.json | tar -x -C "${dir}"`], { cwd: ROOT })
+  execFileSync("sh", ["-c", `git archive 2eda633a851520d5caaa73d536200262d7aa0981 src contract package.json | tar -x -C "${dir}"`], { cwd: ROOT })
   head = { dir, verify: await import(pathToFileURL(join(dir, "src", "verify.js")).href) }
 })
 
@@ -165,7 +165,7 @@ const CHECKED = (dir) => {
   return dir
 }
 
-test("WT-REG-03: without gates, verifyStep is byte for byte the code at HEAD (pass and fail)", async () => {
+test("WT-REG-03: without gates, verifyStep preserves every 4.0.1 baseline field and binds new evidence (pass and fail)", async () => {
   freshHome()
   for (const outcome of [PASS, { exitCode: 1, timedOut: false, output: "AssertionError: x\n  at a.js:1" }]) {
     for (const extra of [{}, { guard: true }, { v2: { readOnly: false } }]) {
@@ -174,8 +174,15 @@ test("WT-REG-03: without gates, verifyStep is byte for byte the code at HEAD (pa
       const fixed = () => new Date("2026-11-23T00:00:00Z")
       const now = await verifyStep({ cwd: a, sessionId: "s", step: "1 x", run: async () => outcome, now: fixed, ...extra })
       const before = await head.verify.verifyStep({ cwd: b, sessionId: "s", step: "1 x", run: async () => outcome, now: fixed, ...extra })
-      assert.deepEqual(now, before, JSON.stringify({ outcome, extra }))
-      assert.deepEqual(readProgress(a, "s").runs, head.verify.readProgress(b, "s").runs)
+      const summary = outcome.exitCode ? {} : { tests: { runner: "unknown", passed: null, failed: null, skipped: null } }
+      assert.deepEqual(now, { ...before, ...summary }, JSON.stringify({ outcome, extra }))
+      const progress = readProgress(a, "s")
+      const [{ runId, receipt }] = progress.runs
+      assert.match(runId, /^[0-9a-f-]{36}$/)
+      assert.match(receipt, /^[0-9a-f]{64}$/)
+      assert.equal(receipt, progress.receipt)
+      const [prior] = head.verify.readProgress(b, "s").runs
+      assert.deepEqual(progress.runs, [{ ...prior, ...summary, runId, receipt }])
     }
   }
 })

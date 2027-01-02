@@ -30,8 +30,8 @@ function repo() {
   return { dir, git }
 }
 // The check, run for real in the fixture
-const runIn = (dir) => async (command) => {
-  const r = spawnSync("sh", ["-c", command], { cwd: dir, encoding: "utf8" })
+const runIn = (dir) => async (command, { workdir = dir } = {}) => {
+  const r = spawnSync("sh", ["-c", command], { cwd: workdir, encoding: "utf8" })
   return { exitCode: r.status, timedOut: false, output: `${r.stdout}${r.stderr}` }
 }
 
@@ -266,7 +266,7 @@ test("KV2-TG-02: a real fix with added tests passes on the originals; deleted an
   // Deleting the failing test "passes" the check; on the originals it fails, and the folder it deleted goes again
   writeFileSync(join(dir, "sum.js"), "module.exports = (a, b) => a - b\n")
   rmSync(join(dir, "test"), { recursive: true })
-  const gone = await verifyStep({ cwd: dir, sessionId: "t4", step: "1 sum", run: async (c) => runIn(dir)(c.replace("node test/sum.test.js", "(test ! -f test/sum.test.js || node test/sum.test.js)")), v2: {} })
+  const gone = await verifyStep({ cwd: dir, sessionId: "t4", step: "1 sum", run: async (c, opts) => runIn(dir)(c.replace("node test/sum.test.js", "(test ! -f test/sum.test.js || node test/sum.test.js)"), opts), v2: {} })
   assert.equal(gone.failure, "tests changed")
   assert.equal(existsSync(join(dir, "test")), false)
 })
@@ -452,4 +452,25 @@ test("a missing package manager in a confirmed workspace chain stops after one b
   })
   assert.equal(result.builders.length, 1)
   assert.match(result.stalled, /pnpm.*PATH/)
+})
+
+test("a runtime preflight failure stalls on the first builder without rolling back work", async () => {
+  freshHome()
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "kriya-runtime-stall-")))
+  confirmCheck(dir, "pnpm run typecheck && pnpm run lint && pnpm run test")
+  savePlan(dir, "s", { goal: "g", steps: [{ title: "Build feature", done_when: "tests pass" }] }, undefined, { v2: true })
+  const restored = []
+  const msg = 'pnpm is missing from the launch PATH (Node 24.22.0). The project pins Node 22, which is older than Kriya needs (24.9+). Keep Kriya on Node 24.22.0, check fnm exec --using=22 -- pnpm --version, then update this project\'s check with kriya verify use "fnm exec --using=22 -- pnpm run typecheck && fnm exec --using=22 -- pnpm run lint && fnm exec --using=22 -- pnpm run test".'
+  let attempts = 0
+  const result = await runStep({
+    cwd: dir, sessionId: "s", n: 1, guard: true,
+    spawn: async () => ({ output: [] }),
+    verify: async () => ({ status: "fail", command: "pnpm run typecheck && pnpm run lint && pnpm run test", exitCode: null, timedOut: false, failure: "runtime", attempts: ++attempts, output: msg, signature: "sig-runtime" }),
+    v2: { snapshot: async (label) => label, restore: async (tree, why) => restored.push({ tree, why }) },
+  })
+  assert.equal(result.status, "blocked")
+  assert.equal(result.builders.length, 1)
+  assert.equal(result.rolledBack, undefined)
+  assert.deepEqual(restored, [])
+  assert.equal(result.stalled, msg)
 })

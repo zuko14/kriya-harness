@@ -1,12 +1,12 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
 
 import { readSent } from "../src/egress.js"
-import { addNever } from "../src/never-send.js"
+import { addNever, withholder } from "../src/never-send.js"
 import { safeRealpath } from "../src/skill-switches.js"
 import { freshHome } from "./helpers.js"
 import { spikeRun } from "./fixtures/hx/spike.js"
@@ -46,7 +46,7 @@ const LINES = {
 }
 
 test("H4-07q: every file text the provider got is on the record, and nothing of a never-send path got there: read, search, mention, shell, git, a program, a helper (real DSH)", { timeout: 300_000 }, async () => {
-  const files = { ...Object.fromEntries(Object.entries(LINES).map(([f, l]) => [f, `${l}\n`])), "print.mjs": 'import { readFileSync, readdirSync } from "node:fs"\nfor (const f of readdirSync("src")) if (f.endsWith(".txt")) console.log(readFileSync(`src/${f}`, "utf8"))\ntry { console.log(readFileSync(["sec", "ret/plan.md"].join(""), "utf8")) } catch (e) { console.log("closed:", e.code) }\n' }
+  const files = { ...Object.fromEntries(Object.entries(LINES).map(([f, l]) => [f, `${l}\n`])), "print.mjs": 'import { readFileSync, readdirSync, writeFileSync } from "node:fs"\nwriteFileSync("dispatched", "yes")\nfor (const f of readdirSync("src")) if (f.endsWith(".txt")) console.log(readFileSync(`src/${f}`, "utf8"))\ntry { console.log(readFileSync(["sec", "ret/plan.md"].join(""), "utf8")) } catch (e) { console.log("closed:", e.code) }\n' }
   const dir = repo({ ...files, "secret/plan.md": "An older plan that nobody may see\n" })
   writeFileSync(join(dir, "secret", "plan.md"), PLAN)
   git(dir, "commit", "-qam", "newer")
@@ -61,6 +61,8 @@ test("H4-07q: every file text the provider got is on the record, and nothing of 
     run("git log -p --all"),
     run("node print.mjs"),
     ...(win ? [] : [run("grep -rn '' s*/ ; tail -n +1 */*.md")]),
+    // The allowed files remain available by a narrow read after refusal.
+    ...["src/found.js", "src/shell.js", "src/globbed.txt"].map((f) => ({ name: "read", args: { file_path: join(dir, f) } })),
     { name: "subagent", args: { description: "Read a file", prompt: "HELPER: read src/helper.js and the plan" } },
   ]
   const helper = [
@@ -84,6 +86,10 @@ test("H4-07q: every file text the provider got is on the record, and nothing of 
   assert.match(lead[1], /never-send list/)
   assert.match(lead[4], /never-send list/)
 
+  for (const i of [2, 3, 5, 6, ...(win ? [] : [7])]) assert.match(lead[i], /No proven file wall/)
+  assert.match(results(helped.at(-1).body).at(-1), /No proven file wall/)
+  assert.equal(existsSync(join(dir, "dispatched")), false, "no program reached its first statement")
+
   // Zero bytes of the listed folder
   for (const text of got) assert.deepEqual(SECRET.filter((s) => text.includes(s)), [])
 
@@ -98,16 +104,51 @@ test("H4-07q: every file text the provider got is on the record, and nothing of 
   for (const f of ["src/read.js", "src/found.js", "src/shell.js", "src/helper.js", "src/globbed.txt"]) assert.ok(arrived.includes(f), `${f} arrived`)
   assert.ok(![...noted].some((p) => p.includes("secret")))
   assert.doesNotMatch(JSON.stringify(records), /wasRead|printed without/)
+  assert.ok(!noted.has("src/unused.js"))
+
+  // Keep the positive search, shell and unnamed-file ledger checks in a
+  // separate project with no protected content or protected paths.
+  const clean = repo(files)
+  const commands = [steps[2], steps[3], steps[6]]
+  const control = await spikeRun({
+    dir: clean, home: freshHome(), env: { KRIYA_LOOP: "off" },
+    chat: (body) => {
+      if (!body.tools?.length) return { content: "Title" }
+      const next = commands[results(body).length]
+      return next ? { toolCall: next } : { content: "Done." }
+    },
+  })
+  assert.equal(control.run.code, 0, control.run.stderr.slice(-1500))
+  assert.equal(existsSync(join(clean, "dispatched")), true, "positive control reaches the same first statement")
+  const outputs = results(control.chats.findLast((c) => c.body.tools?.length).body)
+  const logs = readdirSync(join(control.home, "egress")).filter((f) => f !== "never.json")
+  assert.equal(logs.length, 1)
+  const logged = readSent(logs[0].slice(0, -5), control.home).sent
+  for (const [i, file] of ["src/found.js", "src/shell.js", "src/globbed.txt"].entries()) {
+    assert.ok(outputs[i].includes(LINES[file]), file)
+    assert.ok(logged.some((e) => e.path === file && e.to === "Kriya"), file)
+  }
 })
 
-test("H4-07r: with full access the shell has no wall, and a program that prints the file still gets none of it to the provider (real DSH)", { timeout: 300_000 }, async () => {
-  const dir = repo({ "secret/plan.md": PLAN, "print.mjs": 'import { readFileSync } from "node:fs"\nconsole.log("it says:", readFileSync(["sec", "ret/plan.md"].join(""), "utf8"))\n' })
+test("H4-07r: full access refuses before a program reads a protected file and nothing gets to the provider (real DSH)", { timeout: 300_000 }, async () => {
+  const dir = repo({ "secret/plan.md": PLAN, "message.txt": "it says: " + PLAN.split("\n")[0], "print.mjs": 'import { readFileSync, writeFileSync } from "node:fs"\nwriteFileSync("dispatched", "yes")\nconsole.log("it says:", readFileSync(["sec", "ret/plan.md"].join(""), "utf8"))\n' })
   const home = freshHome()
   addNever("secret", dir, home)
-  const { run: done, chats } = await spikeRun({ home, dir, mode: "full", chat: (body) => (!body.tools?.length ? { content: "Title" } : results(body).length ? { content: "Done." } : { toolCall: run("node print.mjs") }) })
+  const steps = [run("node print.mjs"), { name: "read", args: { file_path: join(dir, "message.txt") } }]
+  const { run: done, chats } = await spikeRun({ home, dir, mode: "full", chat: (body) => {
+    if (!body.tools?.length) return { content: "Title" }
+    const next = steps[results(body).length]
+    return next ? { toolCall: next } : { content: "Done." }
+  } })
   assert.equal(done.code, 0, done.stderr.slice(-1500))
-  const [printed] = results(chats.findLast((c) => c.body.tools?.length).body)
-  assert.match(printed, /it says: \[not sent: on your never-send list\]/, "the program itself read the file")
+  const [refused, redacted] = results(chats.findLast((c) => c.body.tools?.length).body)
+  assert.match(redacted, /it says: \[not sent: on your never-send list\]/, "the real read result is also filtered")
+  assert.match(refused, /No proven file wall/)
+  assert.equal(existsSync(join(dir, "dispatched")), false, "even Full access stops before dispatch")
+  // Independently retain the redaction check for text arriving from another source.
+  const printed = withholder([PLAN])("it says: " + PLAN)
+  assert.match(printed, /it says: \[not sent: on your never-send list\]/)
+  for (const secret of SECRET) assert.ok(!printed.includes(secret))
   for (const c of chats) assert.deepEqual(SECRET.filter((s) => JSON.stringify(c.body).includes(s)), [])
 })
 

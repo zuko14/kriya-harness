@@ -1,7 +1,10 @@
+import { localBytes } from "./evidence.js"
+import { syntaxEvidence } from "./syntax-evidence.js"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs"
-import { dirname, join, relative } from "node:path"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { dirname, join, relative, sep } from "node:path"
 
+import { executionProof } from "./execution-proof.js"
 import { localUrl } from "./browser.js"
 import { DETECTORS, findSecrets } from "./gates/detectors.js"
 import { judgeA11y, judgeUi, uiReports } from "./gates/ui.js"
@@ -110,31 +113,37 @@ export const readRelease = (cwd) => readJson(releaseFile(), {})[projectRoot(cwd)
 /* ───────────────────────────── G-RELEASE ───────────────────────────── */
 
 const line = (id, status, detail) => ({ id, status, ...(detail && { detail: String(detail).slice(0, 1500) }) })
-export const SOURCE = /\.(m?[jt]sx?|cjs|py|svelte|vue|astro)$/
+export const SOURCE = /\.([cm]?[jt]sx?|py|svelte|vue|astro)$/
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "out", "coverage", ".venv", "venv", "__pycache__"])
 export const ENV_READ = [/process\.env\.([A-Z][A-Z0-9_]*)/g, /process\.env\[["']([A-Z][A-Z0-9_]*)["']\]/g, /import\.meta\.env\.([A-Z][A-Z0-9_]*)/g, /os\.environ\[["']([A-Z][A-Z0-9_]*)["']\]/g, /os\.environ\.get\(["']([A-Z][A-Z0-9_]*)["']/g, /os\.getenv\(["']([A-Z][A-Z0-9_]*)["']/g]
 // Set by platforms and runtimes themselves, never by the person's deployment
 const PLATFORM_ENV = new Set(["NODE_ENV", "CI", "PORT", "HOME", "PATH", "PWD", "TZ", "LANG", "VERCEL", "VERCEL_ENV", "VERCEL_URL"])
 
-function walk(root, dir = root, out = [], limit = 3000) {
-  for (const name of (() => {
+// A partial traversal is not evidence of absence. Do not follow links,
+// open special files, or recurse indefinitely into nested directories.
+function walk(root, limit, unresolved) {
+  const out = []
+  const pending = [root]
+  let remaining = limit
+  while (pending.length) {
+    const dir = pending.pop()
     try {
-      return readdirSync(dir)
+      if (!lstatSync(dir).isDirectory()) throw Error()
+      for (const name of readdirSync(dir)) {
+        if (SKIP_DIRS.has(name) || name.startsWith(".")) continue
+        if (--remaining < 0) {
+          unresolved.push("scan limit")
+          return out
+        }
+        const full = join(dir, name)
+        const st = lstatSync(full, { throwIfNoEntry: false })
+        if (st?.isDirectory()) pending.push(full)
+        else if (st?.isFile()) out.push(relative(root, full))
+        else unresolved.push(relative(root, full))
+      }
     } catch {
-      return []
+      unresolved.push(relative(root, dir) || ".")
     }
-  })()) {
-    if (out.length >= limit) break
-    if (SKIP_DIRS.has(name) || name.startsWith(".")) continue
-    const full = join(dir, name)
-    let st
-    try {
-      st = statSync(full)
-    } catch {
-      continue
-    }
-    if (st.isDirectory()) walk(root, full, out, limit)
-    else out.push(relative(root, full))
   }
   return out
 }
@@ -142,19 +151,33 @@ function walk(root, dir = root, out = [], limit = 3000) {
 /** REL-ENV: every variable the source reads is named in .env.example (names only, never values). */
 export function envCompleteness(root) {
   const read = new Set()
-  for (const rel of walk(root).filter((f) => SOURCE.test(f))) {
-    let text
+  const unresolved = []
+  for (const rel of walk(root, 3000, unresolved).filter((f) => SOURCE.test(f))) {
     try {
-      text = readFileSync(join(root, rel), "utf8")
+      const text = new TextDecoder("utf8", { fatal: true }).decode(localBytes(root, rel.split(sep).join("/")))
+      if (rel.endsWith(".py")) {
+        for (const re of ENV_READ.slice(3)) for (const m of text.matchAll(re)) if (!PLATFORM_ENV.has(m[1])) read.add(m[1])
+      } else {
+        const evidence = syntaxEvidence(rel, text, { environmentOnly: true })
+        for (const { envName } of evidence.reads) if (!PLATFORM_ENV.has(envName)) read.add(envName)
+        if (evidence.parseState === "unknown") unresolved.push(rel)
+      }
     } catch {
-      continue
+      unresolved.push(rel)
     }
-    if (text.length > 1024 * 1024) continue
-    for (const re of ENV_READ) for (const m of text.matchAll(re)) if (!PLATFORM_ENV.has(m[1])) read.add(m[1])
   }
-  const example = existsSync(join(root, ".env.example")) ? readFileSync(join(root, ".env.example"), "utf8") : ""
+  let example
+  try {
+    example = localBytes(root, ".env.example", true)?.toString("utf8") ?? ""
+  } catch {
+    return line("REL-ENV", "not_checked", "Cannot safely inspect .env.example")
+  }
   const named = new Set([...example.matchAll(/^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=/gm)].map((m) => m[1]))
   const missing = [...read].filter((v) => !named.has(v)).sort()
+  if (unresolved.length) {
+    const detail = missing.length ? "Missing names: " + missing.join(", ") + ". " : ""
+    return line("REL-ENV", missing.length ? "fail" : "not_checked", detail + "Unknown environment reads in " + unresolved.join(", "))
+  }
   if (!read.size) return line("REL-ENV", "pass", "the source reads no environment variables")
   return missing.length ? line("REL-ENV", "fail", `Read in the source but not in .env.example: ${missing.join(", ")}. A deployment wouldn't know to set them.`) : line("REL-ENV", "pass")
 }
@@ -165,8 +188,10 @@ export function bundleBudget(root, release) {
   const out = join(root, release.out ?? "dist")
   if (!existsSync(out)) return line("BUNDLE", "not_checked", `no build output at ${release.out ?? "dist"}`)
   let total = 0
-  for (const rel of walk(out, out, [], 20_000)) if (/\.(m?js|css)$/.test(rel)) total += statSync(join(out, rel)).size
+  const unresolved = []
+  for (const rel of walk(out, 20_000, unresolved)) if (/\.(m?js|css)$/.test(rel)) total += statSync(join(out, rel)).size
   const kb = Math.ceil(total / 1024)
+  if (unresolved.length && kb <= release.budgetKb) return line("BUNDLE", "not_checked", "Incomplete build output scan")
   return kb > release.budgetKb ? line("BUNDLE", "fail", `${kb} KB of JS and CSS, over the ${release.budgetKb} KB budget`) : line("BUNDLE", "pass", `${kb} KB of ${release.budgetKb} KB`)
 }
 
@@ -218,6 +243,8 @@ export function diffChecks(files) {
  * against the production server.
  */
 export async function gRelease(cwd, host) {
+  const proof = executionProof({ root: cwd, operationClass: "release", writerState: host.writerState })
+  if (proof.state !== "pass") throw new ReleaseError(proof.reason)
   const root = projectRoot(cwd)
   const release = readRelease(root)
   if (!release) throw new ReleaseError('No release is confirmed for this project. The person runs kriya release use --build "<command>" --app http://localhost:<port> once.')
@@ -305,10 +332,12 @@ export function forPerson(root, command, why) {
 }
 
 // What a check may start: never one of the person's own commands, whatever a check asks for
-const reader = (root, { run, resolve }) => ({
+const reader = (root, { run, resolve, writerState }) => ({
   resolve,
   run: async (file, args) => {
     if (personsOnly([file, ...args].join(" "))) throw new ReleaseError("Kriya never runs one of your steps.")
+    const proof = executionProof({ root, operationClass: "release", writerState })
+    if (proof.state !== "pass") throw new ReleaseError(proof.reason)
     return run(file, args, root)
   },
 })

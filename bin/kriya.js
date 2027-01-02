@@ -341,6 +341,8 @@ Your own modes (part of --modes3): .kriya/modes/<id>.md
   ($ARGUMENTS, $1…$9, optional mode:). kriya commands lists them;
   kriya commands import --from .claude/commands shows, then --yes copies.
   kriya agents [import --from .claude/agents [--yes]]  named agents (--agents).
+  kriya rollout <fixture.json> --confirm-and-close    rehearse synthetic SQLite clients and print a JSON receipt.
+  kriya outage [list | wait <id> <revision> | retry <id> <revision> --reconciled]   review a provider pause.
   kriya governor [set rpm=54 remote=4 maxSessions=3]   the request pace (--governor).
   kriya mission                                        recent sessions (--mission).
   kriya diagnostics [use|off]                          this project's checkers after edits (--diagnostics).
@@ -673,6 +675,33 @@ async function main(given) {
       for (const a of agents.values()) console.log(`  @${a.name.padEnd(14)} ${a.description} [${a.tools.join(", ")}] (${a.builtIn ? "built-in" : a.scope})${a.dropped?.length ? ` dropped: ${a.dropped.join(", ")}` : ""}`)
       for (const s of skipped) console.log(`  refused ${s.file}: ${s.reason}`)
       return skipped.length ? 1 : 0
+    }
+    case "rollout": {
+      try {
+        personOnly("kriya rollout")
+        if (args.length !== 2 || args[1] !== "--confirm-and-close") throw Error("Use kriya rollout <fixture.json> --confirm-and-close")
+        const { lstatSync } = await import("node:fs")
+        const st = lstatSync(args[0])
+        if (!st.isFile() || st.size > 256 * 1024) throw Error("Choose a regular synthetic fixture up to 256 KiB.")
+        const { rolloutExit } = await import("../src/exit-checks.js")
+        const result = await rolloutExit(JSON.parse(readFileSync(args[0], "utf8")))
+        say(JSON.stringify(result))
+        return result.state === "pass" ? 0 : 1
+      } catch (error) {
+        say(JSON.stringify({ name: "rollout", state: "not checked", why: error.message }))
+        return 1
+      }
+    }
+    case "outage": {
+      try {
+        personOnly("kriya outage")
+        const { outageCommand } = await import("../src/governor.js")
+        console.log(JSON.stringify(outageCommand(args)))
+        return 0
+      } catch (error) {
+        console.error(JSON.stringify({ error: error.message, code: error.code }))
+        return 1
+      }
     }
     case "governor": {
       // Harness 3.0 HX9 (AGENTS §6.1): the pace a running host keeps, and the person's settings

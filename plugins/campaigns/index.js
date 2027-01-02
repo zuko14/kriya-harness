@@ -1,3 +1,4 @@
+import { worktreeHome } from "../../src/worktree-home.js"
 import { join, sep } from "node:path"
 
 import { automationsBlocked } from "../../src/automations.js"
@@ -126,7 +127,7 @@ export async function tidySessions(host, home = kriyaHome()) {
   const already = new Set(host.archived())
   let n = 0
   for (const { header } of await host.list()) {
-    if (already.has(header.id) || !header.cwd || !under(join(home, "phases"), header.cwd) || running.some((dir) => under(dir, header.cwd))) continue
+    if (already.has(header.id) || !header.cwd || !(under(join(home, "phases"), header.cwd) || under(join(worktreeHome(home), "phases"), header.cwd)) || running.some((dir) => under(dir, header.cwd))) continue
     await host.archive(header.id)
     n++
   }

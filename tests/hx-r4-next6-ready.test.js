@@ -1,3 +1,4 @@
+import { worktreeHome } from "../src/worktree-home.js"
 import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
 import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs"
@@ -109,7 +110,7 @@ test("F4-10b: with a confirmed recipe each version has its own, both pass, and t
   assert.match(comparison(result), /copy set up by the worktree recipe\. Files git ignores aren't in a copy\./)
   assert.equal(git("worktree", "list").trim().split("\n").length, 1)
   assert.deepEqual(listLeases(home), [])
-  assert.deepEqual(readdirSync(join(home, "agents-runs")).flatMap((d) => readdirSync(join(home, "agents-runs", d))), [])
+  assert.deepEqual(readdirSync(join(worktreeHome(home), "agents-runs")).flatMap((d) => readdirSync(join(worktreeHome(home), "agents-runs", d))), [])
   assert.equal(git("status", "--porcelain").includes("package.json"), true, "the person's folder is as it was")
 })
 

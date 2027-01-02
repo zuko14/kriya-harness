@@ -1,3 +1,4 @@
+import { worktreeHome } from "./worktree-home.js"
 import { spawn as spawnProcess } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
@@ -364,10 +365,14 @@ export async function sweepRunDirs(home = kriyaHome(), { alive = pidAlive, now =
       return []
     }
   }
-  const automations = join(home, "automations", "work")
+  // Include abandoned runs created by earlier releases.
+  const groups = [home, worktreeHome(home, false)].filter(Boolean).flatMap(base => {
+    const automations = join(base, "automations", "work")
+    return [...subdirs(join(base, "swarm")), ...subdirs(join(base, "bon")), ...subdirs(join(base, "agents-runs")), ...(existsSync(automations) ? [automations] : [])]
+  })
   // A set-up copy whose cleanup is still to do goes after it (src/ready.js sweepLeases)
   const held = heldDirs(home)
-  for (const group of [...subdirs(join(home, "swarm")), ...subdirs(join(home, "bon")), ...subdirs(join(home, "agents-runs")), ...(existsSync(automations) ? [automations] : [])]) {
+  for (const group of groups) {
     for (const run of subdirs(group)) {
       let owner = null
       try {
@@ -462,7 +467,7 @@ export async function runSwarm({ root, parts: input, run = runChild, signal, hom
   const parts = validateParts(input, root)
   const { head, base, untracked } = await worktreeBase(root)
   const id = randomUUID().slice(0, 8)
-  const dir = join(home, "swarm", projectKey(root), id)
+  const dir = join(worktreeHome(home), "swarm", projectKey(root), id)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   claimRunDir(dir)
   const trees = []
@@ -598,7 +603,7 @@ async function runSwarm2({ root, parts: input, run, signal, home, env, local, on
   const first = await worktreeBase(root)
   const { parts, waves: order } = validateParts2(input, root, first.untracked)
   const id = randomUUID().slice(0, 8)
-  const dir = join(home, "swarm", projectKey(root), id)
+  const dir = join(worktreeHome(home), "swarm", projectKey(root), id)
   mkdirSync(readCacheDir(dir), { recursive: true, mode: 0o700 })
   claimRunDir(dir)
   const partEnv = { ...env, KRIYA_READ_CACHE: readCacheDir(dir) }

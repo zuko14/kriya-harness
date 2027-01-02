@@ -1,3 +1,9 @@
+import { inspectMotion, inspectSequence, previewMotion } from "../../src/video-motion.js"
+import { deliveryActions } from "../../src/video-delivery.js"
+import { readKit } from "../../src/video-kit.js"
+import { excludePremises } from "../../src/late-text.js"
+import { videoIndex } from "../../src/video-index.js"
+import { videoRights } from "../../src/video-rights.js"
 import { join, resolve } from "node:path"
 
 import { defineTool } from "@deepseek-ai/dsh-tools"
@@ -168,6 +174,7 @@ export function videoSessions(ctx, { home, env = process.env } = {}) {
     const { ctx: own } = agent
     // With a record nobody can read it isn't known which connectors were chosen, so it gets none (H4-43 D10)
     const undo = [joinVideo(agent, binding.damaged ? { only: [] } : { only: binding.connectors, limit: binding.limit })]
+    undo.push(excludePremises(agent.session))
     const text = binding.damaged ? DAMAGED(binding.damaged) : binding.text
     // The coding notes' section, by its name: in this session's layer there is nothing in it
     undo.push(own.systemPrompt.section({ name: "kriya:memory", order: 10239, interpolate: false, text: () => "" }))
@@ -285,6 +292,7 @@ const answer = async (work, log) => {
     const out = await work()
     return out instanceof Response ? out : reply(out)
   } catch (error) {
+    if (error.code === "UNSUPPORTED_PLATFORM") return reply({ code: error.code, error: error.message }, 422)
     if (KNOWN.some((K) => error instanceof K)) return reply({ error: error.message }, 400)
     log(error)
     return reply({ error: "Kriya couldn't do that; see the terminal for details." }, 500)
@@ -429,7 +437,46 @@ export function videoRoute({ sessions, board = () => [], home, env = process.env
   }
   const synced = async () => (Promise.resolve(sync()).catch(() => {}), { connectors: await connectors() })
 
+  // The page supplies data only. Neither launch options nor host paths are
+  // accepted from the request, and a changed kit invalidates the review.
+  function motionJob(project, job) {
+    const p = one("projects", project, home)
+    if (!job || !Array.isArray(job.fontHashes) || (job.kitHash && job.kitHash !== p.kitHash)) throw new VideoError("Check the component and its current kit.")
+    if (p.kitHash) {
+      const kit = readKit(p.kitHash, home)
+      const fonts = Object.values(kit.fontHashes ?? {})
+      if (kit.project !== project || (fonts.length && (!fonts.every(h => job.fontHashes.includes(h)) || !job.fontHashes.every(h => fonts.includes(h)))))
+        throw new VideoError("Check this project's kit and fonts.")
+    }
+    return { ...job, ...(p.kitHash && { kitHash: p.kitHash }) }
+  }
+
+  let previewing = false
   const ACTIONS = {
+    ...deliveryActions(home),
+    "motion.inspect": ({ project, job }) => inspectMotion(motionJob(project, job)),
+    "motion.sequence": ({ sequence }) => inspectSequence(sequence),
+    "motion.preview": async ({ project, job, reviewed, approval, sample, master, baseline }) => {
+      if (reviewed !== true) throw new VideoError("Review the component and its licence first.")
+      const input = motionJob(project, job)
+      const path = master ? mediaPath(one("projects", project, home).folder, master).path : undefined
+      if (previewing) throw new VideoError("A motion preview is already running.")
+      previewing = true
+      try {
+        const result = await previewMotion(input, approval, { sample, master: path, baseline })
+        if (one("projects", project, home).kitHash !== input.kitHash) throw new VideoError("Kit changed. Review this component again.")
+        return result
+      } finally {
+        previewing = false
+      }
+    },
+    ...Object.fromEntries(["inspect", "preview", "build", "search", "expand", "cancel", "delete"].map(action => [
+      `index.${action}`, ({ project, file, every, cues, authorized, resume, preview, query, handles, adjacent, images, bytes, text }) =>
+        videoIndex(one("projects", project, home), { action, file, every, cues, authorized, resume, preview, query, handles, adjacent, images, bytes, text }, home),
+    ])),
+    ...Object.fromEntries(["import", "search", "approve", "pack", "delete"].map(action => [
+      `rights.${action}`, b => videoRights({ ...b, action }, home),
+    ])),
     "project.add": (b) => ({ project: addProject({ folder: b.folder, name: b.name, format: b.format ?? null, create: b.create === true }, home) }),
     "project.edit": (b) => ({ project: editProject(b.id, { name: b.name, format: b.format, styles: b.styles }, home) }),
     "project.remove": (b) => (removeProject(b.id, home), {}),
@@ -488,7 +535,7 @@ export function videoRoute({ sessions, board = () => [], home, env = process.env
       noteCampaign(p.id, id, home)
       return { campaign: id }
     },
-    "footage.may": (b) => (mayReceive(one("projects", b.project, home).folder, b.name, Number.isSafeInteger(b.size) ? b.size : undefined), {}),
+    "footage.may": (b) => (mayReceive(one("projects", b.project, home).folder, b.name, b.size), {}),
     "tools.look": async (b) => ({ tools: await readiness({ env, fresh: true, ...(b.project && { folder: one("projects", b.project, home).folder }) }) }),
   }
 
@@ -507,8 +554,9 @@ export function videoRoute({ sessions, board = () => [], home, env = process.env
     footage: (request) =>
       answer(async () => {
         const q = new URL(request.url, "http://local").searchParams
-        const size = Number(request.headers.get("x-file-size"))
-        const got = await receive(one("projects", q.get("project"), home).folder, q.get("name"), request.body, { ...(Number.isSafeInteger(size) && size > 0 && { size }) })
+        const raw = request.headers.get("x-file-size") ?? request.headers.get("content-length")
+        const size = raw === null ? undefined : /^\d+$/.test(raw) ? Number(raw) : NaN
+        const got = await receive(one("projects", q.get("project"), home).folder, q.get("name"), request.body, { size })
         strips.delete(q.get("project"))
         return got
       }, log),

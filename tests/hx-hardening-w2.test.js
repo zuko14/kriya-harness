@@ -200,7 +200,7 @@ test("W2-05b: read_image under a model without image input says why, once per ca
   assert.deepEqual(await hook(false)({ ...exec, name: "read" }, { value: {} }, async () => ({ kind: "accept" })), { kind: "accept" })
 })
 
-test("W2-06a: the relay tells the governor every 429 it retries, and keeps a 402's own headers", async () => {
+test("W2-06a: the relay tells the governor about a 429 before pausing, and keeps a 402's own headers", async () => {
   let calls = 0
   const provider = await listen(async (req, res) => {
     for await (const _ of req);
@@ -216,9 +216,11 @@ test("W2-06a: the relay tells the governor every 429 it retries, and keeps a 402
   const send = (model) => fetch(`${relay.url}/api/harness/v1/chat/completions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, messages: [] }) })
   try {
     const ok = await send("own-1")
-    assert.equal(ok.status, 200)
-    await ok.text()
-    assert.deepEqual(seen, [429, 429, 200])
+    assert.equal(ok.status, 400)
+    assert.match(await ok.text(), /Provider paused/)
+    assert.deepEqual(seen, [429])
+    assert.equal(calls,1)
+    relay.outage.resume({choice:"retry",confirmed:true})
     const broke = await send("own-2")
     assert.equal(broke.status, 402)
     assert.equal(broke.headers.get("x-request-id"), "req-123")

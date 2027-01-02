@@ -1,10 +1,13 @@
+import { resolveBudget } from "./budget-settings.js"
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 
+import { runtimeProof } from "./check-runtime.js"
+import { current } from "./evidence.js"
 import { RANK } from "./failure.js"
 import { checkPremortem } from "./sentinel.js"
 import { PLAN_LIMITS, taskKind, TASK_KINDS } from "./strict.js"
-import { confirmCheck, confirmedCheck, markStalled, MAX_ATTEMPTS, protects, readProgress, stepLabel, trimOutput, verdict, VerifyError, writeProgress } from "./verify.js"
+import { confirmCheck, confirmedCheck, markStalled, MAX_ATTEMPTS, protects, readProgress, stepLabel, trimOutput, verdict, verdictText, VerifyError, writeProgress } from "./verify.js"
 import { headCantHelp } from "./orchestra.js"
 import { projectRoot } from "./skill-switches.js"
 import { stepsProof } from "./proof.js"
@@ -46,13 +49,9 @@ const ADVICE_SNIPPET = 220
 // screenshots and contrast audits while the parent showed one pending call.
 // Near the limit the builder is told once to wrap up; at the limit its next
 // step is refused and the harness's check runs on what it left.
-const whole = (value, fallback) => {
-  const n = Number(value)
-  return Number.isSafeInteger(n) && n > 0 ? n : fallback
-}
-/** One builder's limits, from the launch environment; defaults when unset or unusable. */
-export function builderLimits(env = process.env) {
-  return { maxSteps: whole(env.KRIYA_BUILDER_STEPS, 40), maxMinutes: whole(env.KRIYA_BUILDER_MINUTES, 15) }
+export function builderLimits(env = process.env, cwd) {
+  const { builderSteps, builderMinutes } = resolveBudget(cwd, { env }).effective
+  return { maxSteps: builderSteps, maxMinutes: builderMinutes }
 }
 
 // Builds in progress, for the Progress tab: session id → the live record
@@ -278,6 +277,14 @@ export function planStatus(cwd, sessionId) {
   const progress = readProgress(projectRoot(cwd), sessionId)
   if (!progress.plan) return undefined
   const { steps } = verdict(progress)
+  const check = confirmedCheck(cwd, { discover: false })
+  if (check?.runtime) {
+    const proof = runtimeProof({ ...check, cwd })
+    for (const step of steps) {
+      const last = progress.runs.findLast(r => r.step === step.step)
+      if (step.status === "pass" && !current(last.runtime, proof)) step.status = "fail"
+    }
+  }
   const live = building.get(sessionId)
   const rows = []
   progress.plan.steps.forEach((step, i) => {
@@ -286,14 +293,16 @@ export function planStatus(cwd, sessionId) {
     // Built by kriya_step with no check confirmed: done for ordering, never a pass
     const built = !found && progress.built?.some((b) => b.step === label)
     // v2: a step that needs a blocked or skipped step is skipped; one pass in plan order suffices, since deps point back (one that points nowhere can't be met either)
-    const stuck = !found && step.after?.some((d) => ["blocked", "skipped"].includes(rows[d - 1]?.status ?? "skipped"))
+    const stuck = !found && (step.after
+      ? step.after.some((d) => ["blocked", "skipped"].includes(rows[d - 1]?.status ?? "skipped"))
+      : rows.some(r => r.status === "blocked"))
     rows.push({
       n: i + 1,
       title: step.title,
       status: stuck ? "skipped" : (found?.status ?? (built ? "built" : "not started")),
       attempts: found?.attempts ?? 0,
       ...(step.after && { after: step.after }),
-      ...(live?.n === i + 1 && { building: { attempt: live.attempt, steps: live.steps, startedAt: live.startedAt, ...(live.last && { last: live.last }) } }),
+      ...(live?.n === i + 1 && { building: { attempt: live.attempt, steps: live.entered ?? live.steps, startedAt: live.startedAt, ...(live.last && { last: live.last }) } }),
     })
   })
   return rows
@@ -321,7 +330,7 @@ export function loopStateText(cwd, sessionId) {
   if (!progress.plan) return ""
   const rows = planStatus(cwd, sessionId)
   const STATE = { pass: "passed", fail: "failing", blocked: "blocked", skipped: "skipped", built: "built, not checked (no check confirmed)", "not started": "not started" }
-  const next = rows.find((r) => r.status === "not started" || r.status === "fail")
+  const next = nextStep(rows)
   const last = progress.runs.at(-1)
   const lines = [
     "Where this task stands, kept by Kriya Harness from its own check runs (it outranks any summary of the conversation):",
@@ -368,7 +377,9 @@ export function builderPrompt(plan, n, previous, rules = [], { limits = builderL
     "Read the code you need, make the change, and keep it small. Don't change other steps' work unless your step needs it.",
     "Don't call kriya_plan or kriya_step: you are the step. You may call kriya_verify to test your change before you finish.",
     "When you finish, the harness runs the project's check; that result, not your summary, decides whether the step passes. End with two or three sentences on what you changed.",
-    `You have at most ${limits.maxSteps} steps and ${limits.maxMinutes} minutes. At the limit you are stopped and the check runs on what you left, so make the step's core change first and polish after.`,
+    limits.maxSteps === null || limits.maxMinutes === null
+      ? `Builder budget: ${limits.maxSteps === null ? "no step limit" : limits.maxSteps + " steps"}, ${limits.maxMinutes === null ? "no time limit" : limits.maxMinutes + " minutes"}. Stop on completion, manual Stop, the repeat brake or a daily cost cap.`
+      : `You have at most ${limits.maxSteps} steps and ${limits.maxMinutes} minutes. At the limit you are stopped and the check runs on what you left, so make the step's core change first and polish after.`,
     "Don't leave servers or browsers running: start one only with run_in_background, and stop it before you finish."
   )
   if (!checked)
@@ -424,6 +435,19 @@ const failedGates = (run) => (run?.gates ?? []).filter((g) => g.status === "fail
 /** Whether a run's failure is one the same command didn't have on the same files (H4-32) */
 const flaked = (run) => run?.flaky?.now === "fail"
 
+const truncated = result => ["max-tokens","length"].includes(result.stopReason?.kind ?? result.stopReason)
+
+async function salvage({n,title,builders,start,tree,verify,label}) {
+  const writes = tree == null || start == null ? "unknown" : start === tree ? "none" : "partial"
+  const note = writes === "none" ? "No file changes detected." : writes === "partial" ? "Partial changes retained." : "File changes unknown."
+  const check = writes === "none" ? null : await verify(label)
+  return {
+    status:"truncated", step:n, title, builders, writes, stopReason:"max-tokens",
+    ...(check && {check:check.status,attempts:check.attempts,command:check.command,output:check.output ?? "",verdict:check.verdict}),
+    note:"Builder reached max-tokens. "+note+(check ? " Check result: "+check.status+"." : " No check ran.")+" Review before retrying in a smaller step.",
+  }
+}
+
 const textOf = (blocks) =>
   (Array.isArray(blocks) ? blocks : [])
     .filter((b) => b?.type === "text" && typeof b.text === "string")
@@ -454,7 +478,7 @@ const textOf = (blocks) =>
  * undo --list`. Nothing but Kriya's own restore touches the person's git.
  * @param {{ cwd: string, sessionId: string, n: number, spawn: (prompt: string, label: string, live: { n: number, attempt: number, startedAt: number, steps: number, last?: string, stopped?: string }) => Promise<{ output: any[], stopReason?: string }>, verify: (label: string) => Promise<any>, v2?: { snapshot?: (label: string) => Promise<string | undefined>, restore?: (tree: string, label: string) => Promise<unknown>, rules?: string[] }, guard?: { snapshot?: (label: string) => Promise<string | undefined>, restore?: (tree: string, label: string) => Promise<unknown>, briefing?: (step: any) => Promise<string[]> }, hasCheck?: boolean, limits?: { maxSteps: number, maxMinutes: number }, now?: () => number }} input
  */
-export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, hasCheck = true, limits = builderLimits(), now = Date.now, pickCheck, cartridge: cartridgeFor, orchestra, slices: slicesFor, polish, explore }) {
+export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, hasCheck = true, limits = builderLimits(process.env, cwd), now = Date.now, pickCheck, cartridge: cartridgeFor, orchestra, slices: slicesFor, polish, explore }) {
   const plan = readPlan(cwd, sessionId)
   if (!plan) throw new VerifyError("There's no plan yet: call kriya_plan first.")
   if (!Number.isInteger(n) || n < 1 || n > plan.steps.length) throw new VerifyError(`The plan has steps 1 to ${plan.steps.length}.`)
@@ -468,6 +492,8 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
     const open = deps.map((d) => status[d - 1]).find((s) => s.status !== "pass" && s.status !== "built")
     if (open) throw new VerifyError(`Step ${n} needs step ${open.n} (${open.title}) first, and it hasn't passed yet.`)
   } else {
+    const blocked = status.find(s => s.n < n && s.status === "blocked")
+    if (blocked) return { status: "skipped", step: n, title: plan.steps[n - 1].title, builders: [], note: `Step ${blocked.n} is blocked. Nothing was built.` }
     const open = status.find((s) => s.n < n && !["pass", "blocked", "built"].includes(s.status))
     if (open) throw new VerifyError(`Steps run in order: step ${open.n} (${open.title}) isn't finished yet.`)
   }
@@ -489,7 +515,7 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
     : undefined
   let best
   // The files the next builder starts from
-  let start = guard ? await save?.(`before step ${n}`) : undefined
+  let start = await save?.(`before step ${n}`)
   const base = start
   const briefing = (await guard?.briefing?.(plan.steps[n - 1])) ?? []
   // Harness 2.0: one cartridge for every attempt of this step (undefined: the prompt as before)
@@ -550,9 +576,10 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
     } finally {
       if (building.get(sessionId) === live) building.delete(sessionId)
     }
-    builders.push({ stopReason: built.stopReason ?? "completed", summary: textOf(built.output).slice(-600), steps: live.steps, ...(live.stopped && { limit: live.stopped }) })
-    noteBuilder(root, sessionId, { step: label, stopReason: builders.at(-1).stopReason, steps: live.steps, ms: now() - live.startedAt, ...(live.tokens && { tokens: live.tokens }), ...(live.stopped && { limit: live.stopped }), ...(cartridge && { cartridge: `${cartridge.id}@${cartridge.version}` }), ...(live.tier && { tier: live.tier }), ...(live.advice && { advice: live.advice }) })
+    builders.push({ stopReason: truncated(built) ? "max-tokens" : built.stopReason ?? "completed", summary: textOf(built.output).slice(-600), steps: live.entered ?? live.steps, ...(live.stopped && { limit: live.stopped }) })
+    noteBuilder(root, sessionId, { step: label, stopReason: builders.at(-1).stopReason, steps: live.entered ?? live.steps, ms: now() - live.startedAt, ...(live.tokens && { tokens: live.tokens }), ...(live.stopped && { limit: live.stopped }), ...(cartridge && { cartridge: `${cartridge.id}@${cartridge.version}` }), ...(live.tier && { tier: live.tier }), ...(live.advice && { advice: live.advice }) })
     const tree = await save?.(`attempt ${builders.length} of step ${n}`)
+    if (truncated(built)) return salvage({n,title:plan.steps[n-1].title,builders,start,tree,verify,label})
     const untouched = tree !== undefined && tree === start
     // The worker's provider failed it (a rate limit, an outage): the head builds, instead of the same worker again (LIVE-34)
     if (guard && built.stopReason === "error" && untouched && tier && tier !== orchestra.head && !orchestra.localLead && !headCantHelp(previous, plan.steps[n - 1].role) && !builders.some((b) => b.replaced)) {
@@ -596,7 +623,15 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
       const advisory = failures + 1 >= MAX_ATTEMPTS
       // The passing files, saved first: the diff the critic reads, and what a broken polish goes back to
       const passing = await polish.snapshot(`step ${n} passed, before review`).catch(() => undefined)
-      const found = (await polish.critique(plan.steps[n - 1], n, { ...(base && { from: base }), ...(passing && { to: passing }), ...(advisory && { advisory: true }) }).catch(() => [])) ?? []
+      const previousCount = readProgress(root, sessionId).critiques?.length ?? 0
+      const answer = await polish.critique(plan.steps[n - 1], n, { ...(base && { from: base }), ...(passing && { to: passing }), ...(advisory && { advisory: true }) }).catch(() => undefined)
+      const progress = readProgress(root, sessionId)
+      if (!answer && (progress.critiques?.length ?? 0) === previousCount) {
+        progress.critiques = [...(progress.critiques ?? []), { step: label, unavailable: true, major: 0, minor: 0 }]
+        writeProgress(root, sessionId, progress)
+      }
+      if (progress.critiques?.length) checked.verdict = verdictText(verdict(progress))
+      const found = answer ?? []
       const defects = advisory ? [] : found.filter((d) => d.severity === "major")
       if (advisory && found.length) review = { advisory: true, major: found.filter((d) => d.severity === "major").length, minor: found.filter((d) => d.severity === "minor").length, defects: found.slice(0, 6) }
       if (defects.length && passing) {
@@ -610,8 +645,17 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
         } finally {
           if (building.get(sessionId) === live) building.delete(sessionId)
         }
-        builders.push({ stopReason: built.stopReason ?? "completed", summary: textOf(built.output).slice(-600), steps: live.steps, polish: true })
-        noteBuilder(root, sessionId, { step: label, stopReason: builders.at(-1).stopReason, steps: live.steps, ms: now() - live.startedAt, polish: defects.length, ...(live.tokens && { tokens: live.tokens }), ...(live.tier && { tier: live.tier }), ...(cartridge && { cartridge: `${cartridge.id}@${cartridge.version}` }) })
+        builders.push({ stopReason: truncated(built) ? "max-tokens" : built.stopReason ?? "completed", summary: textOf(built.output).slice(-600), steps: live.entered ?? live.steps, polish: true })
+        noteBuilder(root, sessionId, { step: label, stopReason: builders.at(-1).stopReason, steps: live.entered ?? live.steps, ms: now() - live.startedAt, polish: defects.length, ...(live.tokens && { tokens: live.tokens }), ...(live.tier && { tier: live.tier }), ...(cartridge && { cartridge: `${cartridge.id}@${cartridge.version}` }) })
+        if (truncated(built)) {
+          const tree = await polish.snapshot("truncated polish").catch(()=>undefined)
+          const writes = tree == null ? "unknown" : tree === passing ? "none" : "partial"
+          await polish.restore(passing,"polish reached max-tokens")
+          const again = await verify(label)
+          return {status:again.status,step:n,title:plan.steps[n-1].title,builders,attempts:again.attempts,
+            command:again.command,output:again.output ?? "",verdict:again.verdict,polishReverted:true,
+            polishOutcome:"truncated",writes,note:"Polish reached max-tokens (writes: "+writes+"). Restored and rechecked the passing files."}
+        }
         const after = await verify(label)
         if (after.status === "pass") return { status: "pass", step: n, title: plan.steps[n - 1].title, attempts: after.attempts, builders, command: after.command, output: "", verdict: after.verdict, polished: defects.length }
         await polish.restore(passing, `polish of step ${n} broke a check`)
@@ -630,6 +674,12 @@ export async function runStep({ cwd, sessionId, n, spawn, verify, v2, guard, has
     if (orchestra && live.personOnly && untouched) previous.personOnly = true
     const cantHelp = previous.kind !== "environment" && headCantHelp(previous, plan.steps[n - 1].role)
     const repeated = guard && checked.signature && earlier?.sig === checked.signature
+    // Preflight refused before running the check (exitCode null, kind "runtime"): stall at once without retrying or rolling back valid work
+    if (checked.failure === "runtime") {
+      const reason = trimOutput(checked.output || "The check's runtime isn't ready on this machine.", 500)
+      const after = markStalled(root, sessionId, reason)
+      return { status: "blocked", step: n, title: plan.steps[n - 1].title, attempts: checked.attempts, builders, command: checked.command, output: checked.output ?? "", verdict: after.status, stalled: reason }
+    }
     // A builder that died on an error says nothing about the code; its attempts just run out
     // Only exit 126/127 proves the command can't run; ENOENT or a missing module can be the code's own bug
     const cantRun = checked.exitCode === 126 || checked.exitCode === 127
@@ -722,9 +772,10 @@ async function exploreTakes({ plan, n, label, takes, root, cwd, sessionId, spawn
     } finally {
       if (building.get(sessionId) === live) building.delete(sessionId)
     }
-    builders.push({ stopReason: built.stopReason ?? "completed", summary: textOf(built.output).slice(-600), steps: live.steps, take: v })
-    noteBuilder(root, sessionId, { step: label, stopReason: builders.at(-1).stopReason, steps: live.steps, ms: now() - live.startedAt, take: v, direction: hint.id, ...(live.tokens && { tokens: live.tokens }), ...(live.tier && { tier: live.tier }), ...(cartridge && { cartridge: `${cartridge.id}@${cartridge.version}` }) })
+    builders.push({ stopReason: truncated(built) ? "max-tokens" : built.stopReason ?? "completed", summary: textOf(built.output).slice(-600), steps: live.entered ?? live.steps, take: v })
+    noteBuilder(root, sessionId, { step: label, stopReason: builders.at(-1).stopReason, steps: live.entered ?? live.steps, ms: now() - live.startedAt, take: v, direction: hint.id, ...(live.tokens && { tokens: live.tokens }), ...(live.tier && { tier: live.tier }), ...(cartridge && { cartridge: `${cartridge.id}@${cartridge.version}` }) })
     const tree = await explore.snapshot(`explore take ${v} of step ${n}: ${hint.id}`)
+    if (truncated(built)) return {result:await salvage({n,title:step.title,builders,start:base,tree,verify,label})}
     // The dev server must serve this take before any gate looks at it
     const reload = served !== undefined && explore.reloaded ? await explore.reloaded(served) : { ok: true }
     if (!reload.ok) {

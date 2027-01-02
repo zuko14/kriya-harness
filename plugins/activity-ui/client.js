@@ -170,13 +170,19 @@ window.__ModuleLoader__.load({
     }
 
     const CSS = `
+/* The composer is the later sibling. Never raise the dock above its overlay anchor. */
+[class*="_card"]:has(button[aria-label="Add files or run commands"]) [role="option"],
+button[aria-label="Add files or run commands"], button[aria-label^="Work mode:"] {
+  min-height: 44px;
+  min-width: 44px;
+}
+.kh-ac-notice { padding: 6px 12px; overflow-wrap: anywhere; max-height: 15vh; overflow: auto; }
 .kh-ac-dock {
   box-sizing: border-box;
   width: calc(100% - var(--dsh-composer-side-clearance, 16px) * 2 - var(--dsh-composer-dock-inset, 8px) * 2);
   max-width: calc(var(--dsh-composer-card-max-width, 780px) - var(--dsh-composer-dock-inset, 8px) * 2);
   margin: 0 auto 12px;
   position: relative;
-  z-index: 1;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -864,7 +870,7 @@ window.__ModuleLoader__.load({
             : "default"
       const telParts = []
       if (data?.telemetry?.tools > 0) telParts.push(`${data.telemetry.tools} tool${data.telemetry.tools === 1 ? "" : "s"}${data.telemetry.failed ? ` (${data.telemetry.failed} failed)` : ""}`)
-      if (data?.telemetry?.tokensLabel) telParts.push(data.telemetry.tokensLabel)
+      if (data?.telemetry?.tokensLabel) telParts.push("Lead "+data.telemetry.leadLabel+" · Total including subagents "+data.telemetry.tokensLabel)
       if (typeof data?.telemetry?.cacheHitPct === "number") telParts.push(`${data.telemetry.cacheHitPct}% cache`)
       const subText = subagentSummary(data?.subagents)
 
@@ -957,7 +963,7 @@ window.__ModuleLoader__.load({
                     const expanded = Boolean(openRows[item.id])
                     const rowDetailId = `${drawerId}-${item.id}`
                     const rowInner = [
-                      h(StatusIcon, { key: "i", status: item.status === "running" ? "running" : item.status === "error" ? "error" : "done", size: 14 }),
+                      h(StatusIcon, { key: "i", status: item.status === "stopped" ? "pending" : item.status === "running" ? "running" : item.status === "error" ? "error" : "done", size: 14 }),
                       h("span", { key: "c", className: "kh-ac-cat" }, item.category),
                       h("span", { key: "l", className: "kh-ac-step-title", title: item.label }, item.label),
                       h(
@@ -1023,7 +1029,7 @@ window.__ModuleLoader__.load({
             .map((t, i) => ({
               n: i + 1,
               title: t.content.slice(0, 96),
-              status: t.status === "completed" ? "done" : t.status === "in_progress" ? "in_progress" : "pending",
+              status: t.status === "completed" ? "done" : (data?.running ?? runningHint) && t.status === "in_progress" ? "in_progress" : "pending",
               verified: false,
               attempts: 0,
               maxAttempts: 4,
@@ -1088,7 +1094,7 @@ window.__ModuleLoader__.load({
         else if (merged.status === "done") setAnnounced(`${merged.label || "Done"}.`)
       }, [merged?.status, merged?.stepCounts?.done, merged?.stepCounts?.total, merged?.attention?.kind])
 
-      const hasDock = Boolean(sessionId && merged?.hasContent && ((merged.steps?.length ?? 0) > 0 || merged.running || (merged.activities?.length ?? 0) > 0 || merged.attention || (merged.subagents?.length ?? 0) > 0 || merged.status === "done"))
+      const hasDock = Boolean(sessionId && merged?.hasContent && (merged.stopNotice || (merged.steps?.length ?? 0) > 0 || merged.running || (merged.activities?.length ?? 0) > 0 || merged.attention || (merged.subagents?.length ?? 0) > 0 || merged.status === "done"))
 
       // Option 1A: hide duplicate active-turn process rows and running banner inside this
       // conversation pane while quiet mode is active (default). Survives Chat <-> Trajectory
@@ -1136,6 +1142,7 @@ window.__ModuleLoader__.load({
         "section",
         { ref: dockRef, className: "kh-ac-dock", "aria-label": "Execution progress" },
         h("div", { className: "kh-ac-sr", role: "status", "aria-live": "polite" }, announced),
+        merged.stopNotice && h("div", { className: "kh-ac-notice", role: "status" }, merged.stopNotice),
         showChecklist && h(StepChecklist, { steps: merged.steps, stepCounts: merged.stepCounts, verdict: merged.verdict, onOpenProof }),
         showBar && h(ActivityBar, { data: merged, runningHint, showRaw, onToggleRaw: toggleRaw, onOpenProof }),
       )

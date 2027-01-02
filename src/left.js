@@ -1,3 +1,4 @@
+import { reviewPremises, reference } from "./premises.js"
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { dirname, join } from "node:path"
 
@@ -65,10 +66,19 @@ export async function leftOff(cwd, { session, now = Date.now() } = {}) {
     return { path, state: was === undefined || was === is ? "same" : is === null ? "gone" : "changed" }
   })
   const tree = (await workTree(cwd))?.fingerprint
+  const decisions = notes.entries.filter(e => e.kind === "decision" && !e.replacedBy && !e.withdrawn)
+  let facts = []
+  if (decisions.some(e => e.bound)) {
+    try { facts = reviewPremises(cwd, undefined, { now }) } catch {}
+  }
   return {
     ...{ session: last.id, key: `${last.id}:${run.at}`, at: run.at, goal: progress.plan?.goal, steps, files },
     ...(bad && { failing: { step: bad.step, command: redact(bad.command ?? ""), test: firstFailure(bad.command, bad.excerpt)?.name } }),
-    decisions: notes.entries.filter((e) => e.kind === "decision" && !e.replacedBy).map(({ what, why }) => ({ what, why })).reverse(),
+    decisions: decisions.flatMap(e => {
+      if (!e.bound) return [{ what: e.what, why: e.why }]
+      const fact = facts.find(r => r.id === e.bound)
+      return fact && !fact.reason ? [{ what: reference(fact), why: "Confirmed evidence" }] : []
+    }).reverse(),
     moved: Boolean(run.tree && tree && run.tree !== tree),
     untrusted: sessionUntrusted(last.id),
   }

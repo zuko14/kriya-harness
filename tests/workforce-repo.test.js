@@ -290,7 +290,7 @@ test("WT-REPO-15: with a recorded base, a committed weakened test is still compa
   assert.deepEqual((await workTree(dir)).changed, [])
   assert.deepEqual((await workTree(dir, base)).changed, ["sum.test.js"])
   let seen
-  await onOriginals(dir, ["sum.test.js"], async () => (seen = readFileSync(join(dir, "sum.test.js"), "utf8")), base)
+  await onOriginals(dir, ["sum.test.js"], async copy => (seen = readFileSync(join(copy, "sum.test.js"), "utf8")), base)
   assert.match(seen, /sum\(1, 2\) === 3/)
   assert.equal(readFileSync(join(dir, "sum.test.js"), "utf8"), "assert(true)\n")
 })

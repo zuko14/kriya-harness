@@ -41,10 +41,10 @@ function repo(files = {}) {
 /** The project's check: every test file that is there must expect what limit.js holds; test/other.test.js wants 100 */
 const checkOf = (dir) => {
   const seen = []
-  const run = async (command) => {
+  const run = async (command, { workdir = dir } = {}) => {
     if (command !== "npm test") return { exitCode: 0, timedOut: false, output: "" }
-    const limit = readFileSync(join(dir, "limit.js"), "utf8").trim()
-    const text = (rel) => (existsSync(join(dir, rel)) ? readFileSync(join(dir, rel), "utf8") : "")
+    const limit = readFileSync(join(workdir, "limit.js"), "utf8").trim()
+    const text = (rel) => (existsSync(join(workdir, rel)) ? readFileSync(join(workdir, rel), "utf8") : "")
     const wrong = /LIMIT, (\d+)/.exec(text("test/limit.test.js"))?.[1] !== limit || (/other wants (\d+)/.exec(text("test/other.test.js"))?.[1] ?? limit) !== limit
     seen.push(limit)
     return { exitCode: wrong ? 1 : 0, timedOut: false, output: wrong ? "AssertionError: expected another limit" : "" }
@@ -81,12 +81,14 @@ test("H4-02b: approved, that exact change passes under a label of its own; one m
   const refused = await verify(dir)
   assert.deepEqual([refused.status, refused.failure, refused.weakened], ["fail", "tests changed", ["test/limit.test.js"]])
   const waiting = await one(dir)
+  assert.equal(refused.syntax[0].disposition, "pending")
   assert.deepEqual([waiting.kind, waiting.n, waiting.approved], ["changed", 1, undefined])
   assert.deepEqual(waiting.places[0], { at: 3, old: ['test("the free limit is 100", () => {', "  assert.equal(LIMIT, 100)"], now: ['test("the free limit is 50", () => {', "  assert.equal(LIMIT, 50)"] })
 
   await approveExpectations(dir, "s", [waiting.hash])
   assert.equal((await one(dir)).approved, true)
   const passed = await verify(dir)
+  assert.equal(passed.syntax[0].disposition, "approved")
   assert.deepEqual([passed.status, passed.verdict, passed.approved], ["pass", "verified with 1 expectation you approved", ["test/limit.test.js"]])
   assert.deepEqual(await changedExpectations(dir, "s"), [], "nothing waits once it passed")
 
@@ -179,7 +181,7 @@ test("H4-02c: approving the changed test never covers a deleted one: that one is
 
 test("H4-02c: a new helper the changed test needs is shown, and counts only once it is approved too", async () => {
   const dir = repo()
-  const check = async () => ({ exitCode: readFileSync(join(dir, "test/limit.test.js"), "utf8") === NEW && existsSync(join(dir, "test/helper.js")) ? 0 : 1, timedOut: false, output: "" })
+  const check = async (_, { workdir = dir } = {}) => ({ exitCode: readFileSync(join(workdir, "test/limit.test.js"), "utf8") === NEW && existsSync(join(workdir, "test/helper.js")) ? 0 : 1, timedOut: false, output: "" })
   put(dir, { "limit.js": "50\n", "test/limit.test.js": NEW, "test/helper.js": "export const fifty = 50\n" })
   await verify(dir, { run: check })
   await approveExpectations(dir, "s", [(await one(dir)).hash])

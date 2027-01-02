@@ -1,3 +1,4 @@
+import { readKit } from "./video-kit.js"
 import { randomUUID } from "node:crypto"
 import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
@@ -133,6 +134,8 @@ export function sectionOf({ project, styles = [], notes = [], tools = [], packs 
       "- Say the plan in a few lines before a long render: what stays, what goes, how long it will be.",
       "- Try a short, small version first. Run a render of more than a few minutes in the background, and look at it again.",
       "- Check what you made with a tool before you say it is done: its length, frame and sound with ffprobe, its loudness with ffmpeg's ebur128 filter. Say what you didn't check.",
+      "- Video’s Search footage uses local samples. Cite original stream, half-open PTS range, time base and coverage. Have the person check the source frames and uncertain speech. Keep audio and pictures local without approval for that destination and budget. Text-only models get timing and coverage.",
+      "- For handoff, ask the person to run otio.preflight to compare cuts-only OTIO and the decoded master to the approved manifest. Report omissions. Media promotion needs otio.confirm from the person after checking the receiving build, before planning the pack. Use pack.cleanup to preview abandoned copies and confirm the exact preview to remove them.",
       "- Never make up a quote, a number, a person's face or a voice.",
       "- When the person tells you how they like their videos, offer to keep it: kriya_video_note for one thing, kriya_video_style for a whole look. They confirm it in Video.",
     ].join("\n"),
@@ -173,11 +176,14 @@ function stylesFor(ids, home) {
 export async function bind({ project: wanted, styles, title = "", session = `session-${randomUUID()}`, campaign, tools, model, mode, connectors, limit } = {}, home = kriyaHome()) {
   if (!SESSION.test(session)) throw new VideoError("That isn't a session.")
   const project = one("projects", wanted, home)
-  const chosen = stylesFor(styles ?? project.styles, home)
+  const pin = campaign ? project.campaignKits?.[campaign.split("/")[0]] : { hash: project.kitHash, epoch: 0 }
+  const kit = pin?.hash && readKit(pin.hash, home)
+  if (kit && (kit.project !== project.id || (styles && JSON.stringify(styles) !== JSON.stringify(kit.styles)))) throw new VideoError("Review the bound kit before changing styles.")
+  const chosen = kit ? kit.sources : stylesFor(styles ?? project.styles, home)
   const notes = notesFor(project, readKind("notes", home))
   const packs = readKind("guides", home)
-  const text = sectionOf({ project, styles: chosen, notes, packs, tools: tools ?? (await readiness({ folder: project.folder })), phase: Boolean(campaign) })
-  return write({ v: VERSION, session, project: project.id, name: project.name, folder: project.folder, format: project.format, styles: chosen.map((s) => ({ id: s.id, name: s.name })), notes: notes.length, guides: project.format ? FORMATS[project.format].guides : ["story", "review"], title: String(title).replace(/\s+/g, " ").trim().slice(0, 120), ...(campaign && { campaign }), ...(model && { model }), ...(mode && { mode }), ...(connectors && { connectors }), ...(limit && { limit }), text, at: Date.now() }, home)
+  const text = sectionOf({ project, styles: chosen, notes, packs, tools: tools ?? (await readiness({ folder: project.folder })), phase: Boolean(campaign) }) + (kit ? `\nApproved kit ${kit.kit} revision ${kit.revision} (${kit.hash}). Owner targets override inherited text. ${JSON.stringify(kit.targets)}` : "")
+  return write({ v: VERSION, session, ...(kit && { kitHash: kit.hash, kitEpoch: pin.epoch }), project: project.id, name: project.name, folder: project.folder, format: project.format, styles: chosen.map((s) => ({ id: s.id, name: s.name })), notes: notes.length, guides: project.format ? FORMATS[project.format].guides : ["story", "review"], title: String(title).replace(/\s+/g, " ").trim().slice(0, 120), ...(campaign && { campaign }), ...(model && { model }), ...(mode && { mode }), ...(connectors && { connectors }), ...(limit && { limit }), text, at: Date.now() }, home)
 }
 
 /** A fork goes on as Video's, with the same words */
@@ -204,7 +210,7 @@ const STEPS = [
 ]
 
 /** The draft for a long video: words the person reads and changes before anything starts */
-export function campaignText(project, goal) {
+export function campaignText(project, goal, variants = []) {
   const what = String(goal ?? "").trim()
   if (!what) throw new VideoError("Say what the video should be first.")
   if (what.length > 4000) throw new VideoError("Say it in at most 4,000 characters.")
@@ -212,6 +218,7 @@ export function campaignText(project, goal) {
     `# ${project.name}: ${what.split("\n")[0].slice(0, 80)}`,
     what,
     `The footage is in ${project.folder} and is only read. These phases prepare the edit as text; the person makes the final render in a Video session.`,
+    ...variants.map(({ variant, target, requiredFiles }) => `Prepare and check ${variant} (${target}): ${requiredFiles.map((f) => f.path).join(", ")}. Leave reframing, quote meaning, titles and final render to the person in Video.`),
     ...STEPS.map(([title, field, words], i) => `## Phase ${i + 1}: ${title}\n${i ? `After: ${i}\n` : ""}${field}\n${words}`),
   ].join("\n\n")
 }

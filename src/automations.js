@@ -1,3 +1,4 @@
+import { worktreeHome } from "./worktree-home.js"
 import { spawn as spawnProcess } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -208,7 +209,7 @@ export async function runAutomation(def, { home = kriyaHome(), env = process.env
   checkAutomation(def)
   const { head } = await worktreeBase(def.project, "An automation", { changes: false })
   const id = entryId(def)
-  const dir = join(home, "automations", "work", id)
+  const dir = join(worktreeHome(home), "automations", "work", id)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   claimRunDir(dir)
   const tree = join(dir, "tree")
@@ -367,7 +368,7 @@ export async function applyEntry(id, { home = kriyaHome() } = {}) {
   if (applying.has(id)) throw new AutomationError(`Entry ${id} is being applied.`)
   applying.add(id)
   const branch = `kriya/auto-${id}`
-  const dir = join(home, "automations", "work", `apply-${id}`)
+  const dir = join(worktreeHome(home), "automations", "work", `apply-${id}`)
   const tree = join(dir, "tree")
   let made = false
   try {

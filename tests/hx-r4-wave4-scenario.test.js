@@ -1,3 +1,4 @@
+import { worktreeHome } from "../src/worktree-home.js"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -80,7 +81,7 @@ test("H4-18b: fails before, works after, fails again when the change is taken ba
   for (const side of ["before", "after"]) assert.deepEqual([...readFileSync(worked[side].picture).subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47])
   assert.equal(git(dir, "status", "--porcelain"), "M booking.js")
   assert.deepEqual(git(dir, "worktree", "list").split("\n").length, 1)
-  assert.deepEqual(readdirSync(join(home, "swarm")).flatMap((d) => readdirSync(join(home, "swarm", d))), [])
+  assert.deepEqual(readdirSync(join(worktreeHome(home), "swarm")).flatMap((d) => readdirSync(join(worktreeHome(home), "swarm", d))), [])
 
   writeFileSync(join(dir, "booking.js"), first)
   const back = await beforeAndAfter(dir, scenario, { ...host, before: "HEAD" })

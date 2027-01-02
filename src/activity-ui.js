@@ -1,3 +1,4 @@
+import { sessionStops, stopNotice } from "./continue.js"
 import { redact, recordedPath } from "./runrecord.js"
 
 // Pure state, redaction, grouping and formatting for the Kriya Harness live step
@@ -323,7 +324,7 @@ export function groupActivities(items) {
  * - When no plan exists, `todoFallback` (from `todo/write`) is rendered honestly
  *   with `verified: false` and `status: "done"` (never green verified `pass`).
  */
-export function deriveSteps({ planRows, plan, progressRuns = [], todoFallback = [], running = false, summarize = fallbackSummarizeFailure, labelForStep } = {}) {
+export function deriveSteps({ planRows, plan, progressRuns = [], todoFallback = [], running, summarize = fallbackSummarizeFailure, labelForStep } = {}) {
   const runs = Array.isArray(progressRuns) ? progressRuns : []
   if (Array.isArray(planRows) && planRows.length > 0) {
     const firstOpen = planRows.find((r) => !["pass", "blocked", "skipped", "built"].includes(r.status))
@@ -341,7 +342,7 @@ export function deriveSteps({ planRows, plan, progressRuns = [], todoFallback = 
       else if (ledgerStatus === "fail") status = "fail"
       else if (ledgerStatus === "skipped") status = "skipped"
       else if (ledgerStatus === "built") status = "built"
-      else if (row.building) status = "in_progress"
+      else if (running && row.building) status = "in_progress"
       else if (running && row === firstOpen) status = "in_progress"
       else status = "pending"
 
@@ -381,7 +382,7 @@ export function deriveSteps({ planRows, plan, progressRuns = [], todoFallback = 
       .map((t, idx) => ({
         n: idx + 1,
         title: safeSummary(t.content, MAX_LABEL_CHARS),
-        status: t.status === "completed" ? "done" : t.status === "in_progress" ? "in_progress" : "pending",
+        status: t.status === "completed" ? "done" : running !== false && t.status === "in_progress" ? "in_progress" : "pending",
         verified: false,
         attempts: 0,
         maxAttempts: MAX_ATTEMPTS,
@@ -410,13 +411,15 @@ export function telemetrySummary(state) {
   const input = Number.isFinite(state?.tokensIn) ? Math.max(0, state.tokensIn) : 0
   const output = Number.isFinite(state?.tokensOut) ? Math.max(0, state.tokensOut) : 0
   const total = input + output
-  const failed = (state?.activities ?? []).filter((a) => a.status === "error" && a.turn === state.turn).length
+  const failed = state?.failedCount ?? (state?.activities ?? []).filter((a) => a.status === "error" && a.turn === state.turn).length
   const cacheReported = Boolean(state?.cacheReported) && state?.cacheInput > 0
   const cacheHitPct = cacheReported ? Math.round((state.cacheRead / state.cacheInput) * 1000) / 10 : null
   return {
-    tools: toolCount,
+    tools: Math.max(toolCount, state?.resultCount ?? 0),
     ...(failed && { failed }),
     totalTokens: total,
+    leadTokens: total - (state?.helperTokens ?? 0),
+    leadLabel: formatTokens(total - (state?.helperTokens ?? 0)),
     tokensLabel: formatTokens(total),
     cacheHitPct,
   }
@@ -443,6 +446,9 @@ export function buildActivitySnapshot(sessionId, state, { planRows, plan, progre
   }
 
   const activities = groupActivities(s.activities ?? [])
+  if (!running) for (const item of activities) {
+    if (item.status === "running") item.status = "stopped"
+  }
   const latestActive = [...activities].reverse().find((a) => a.status === "running")
   const latestAny = activities.at(-1)
   const subagents = [...(s.subagents?.values?.() ?? [])].slice(-MAX_SUBAGENTS).map((sub) => ({
@@ -487,7 +493,7 @@ export function buildActivitySnapshot(sessionId, state, { planRows, plan, progre
   else if (running) status = "running"
   else if (stepCounts.blocked > 0) status = "blocked"
   else if (stepCounts.failed > 0 || stoppedByError) status = "failed"
-  else if (activities.length > 0 || steps.length > 0) status = "done"
+  else if (s.resultCount || activities.length > 0 || steps.length > 0) status = "done"
 
   const startedAt = s.turnStartedAt ?? s.startedAt ?? null
   const endedAt = running ? null : (s.turnEndedAt ?? null)
@@ -510,7 +516,7 @@ export function buildActivitySnapshot(sessionId, state, { planRows, plan, progre
     label = f ? `Failed · step ${f.n}` : "Stopped with error"
   } else if (status === "done") {
     const noun = steps[0]?.source === "plan" ? "steps" : "to-dos"
-    const stopped = s.endReason === "aborted"
+    const stopped = ["aborted", "blocked", "stopped"].includes(s.endReason)
     const landed = parts.filter((p) => p.status === "applied").length
     if (!stepCounts.total) label = stopped ? "Stopped" : landed < parts.length ? `Finished · ${landed} of ${parts.length} parts applied` : "Done"
     else if (stepCounts.done === stepCounts.total) label = `Done · ${stepCounts.done} of ${stepCounts.total} ${noun}`
@@ -518,12 +524,19 @@ export function buildActivitySnapshot(sessionId, state, { planRows, plan, progre
     else label = `${stopped ? "Stopped" : "Paused"} · ${stepCounts.done} of ${stepCounts.total} ${noun} done`
   }
 
-  const hasContent = steps.length > 0 || activities.length > 0 || running || Boolean(attention) || subagents.length > 0
+  const truncated = !running && s.endReason === "max-tokens"
+  if (truncated && status !== "needs_you") {
+    status = "blocked"
+    label = "Answer cut off"
+  }
+  const notice = truncated ? "Generation stopped at max-tokens. Check any partial changes before continuing in a smaller step." : !running && s.stopReason ? stopNotice(s.stopReason, steps) : undefined
+  const hasContent = Boolean(notice || s.resultCount) || steps.length > 0 || activities.length > 0 || running || Boolean(attention) || subagents.length > 0
   return {
     sessionId,
     status,
     running,
     label,
+    ...(notice && { stopNotice: notice }),
     turn: s.turn ?? 0,
     startedAt,
     endedAt,
@@ -540,6 +553,13 @@ export function buildActivitySnapshot(sessionId, state, { planRows, plan, progre
   }
 }
 
+function countFailure(s, key) {
+  if (key && s.failedCalls.has(key)) return
+  s.failedCount++
+  if (key) s.failedCalls.add(key)
+  if (s.failedCalls.size > 1024) s.failedCalls.delete(s.failedCalls.values().next().value)
+}
+
 function emptyState(now) {
   return {
     leadId: null,
@@ -553,6 +573,11 @@ function emptyState(now) {
     endReason: null,
     endError: "",
     toolCount: 0,
+    resultCount: 0,
+    resultIds: new Set(),
+    helperTokens: 0,
+    failedCount: 0,
+    failedCalls: new Set(),
     tokensIn: 0,
     tokensOut: 0,
     cacheRead: 0,
@@ -668,7 +693,7 @@ export function createActivityStore({
         }
         return
       }
-      const nextRunning = status !== "idle"
+      const nextRunning = !["idle", "blocked", "stopped", "error"].includes(status)
       if (nextRunning && !s.running) {
         s.running = true
         if (!s.turnStartedAt || s.turnEndedAt) {
@@ -682,7 +707,7 @@ export function createActivityStore({
         s.turnEndedAt = t
         for (const a of s.activities) {
           if (a.status === "running") {
-            a.status = "done"
+            a.status = "stopped"
             a.endedAt = t
             a.durationMs = Math.max(0, t - a.startedAt)
           }
@@ -808,9 +833,10 @@ export function createActivityStore({
       let entry = callKey ? s.openTools.get(callKey) : undefined
       if (callKey) s.openTools.delete(callKey)
       if (!entry) entry = [...s.activities].reverse().find((a) => a.status === "running" && a.toolName === String(exec.name ?? ""))
-      if (!entry) return
       const value = result?.value && typeof result.value === "object" ? result.value : {}
       const failed = result?.isError === true || value.status === "fail" || value.status === "blocked"
+      if (failed && (entry || callKey)) countFailure(s, callKey)
+      if (!entry) return
       entry.status = failed ? "error" : "done"
       entry.endedAt = t
       entry.durationMs = Math.max(0, t - entry.startedAt)
@@ -829,6 +855,7 @@ export function createActivityStore({
       if (!s) return
       const n = (v) => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0)
       const input = n(usage.inputTokens) + n(usage.cacheReadTokens) + n(usage.cacheWriteTokens)
+      if (lead) s.helperTokens += input + n(usage.outputTokens)
       s.tokensIn += input
       s.tokensOut += n(usage.outputTokens)
       if (Object.hasOwn(usage, "cacheReadTokens")) {
@@ -843,9 +870,21 @@ export function createActivityStore({
       const sid = String(session.id)
       const s = getOrCreate(sid, session.header?.cwd)
       if (!s) return
-      if (event.type === "todo/write") {
+      if (event.type === "tool/result") {
+        const id = event.data?.message?.toolCallId ?? event.data?.toolCallId
+        if (id != null && s.resultIds.has(String(id))) return
+        if (id != null) s.resultIds.add(String(id))
+        s.resultCount++
+        if (!event.data?.message?.isError) return
+        const key = event.data.message.toolCallId
+        if (key != null) countFailure(s, String(key))
+      } else if (event.type === "todo/write") {
         s.todos = sanitizeTodos(event.data?.todos)
       } else if (event.type === "turn/start") {
+        s.stopReason = undefined
+        s.resultIds.clear()
+        s.failedCalls.clear()
+        s.failedCount = s.toolCount = s.resultCount = 0
         s.turn = Number.isInteger(event.data?.turn) ? event.data.turn : s.turn + 1
         s.turnStartedAt = typeof event.time === "number" ? event.time : now()
         s.turnEndedAt = null
@@ -858,6 +897,9 @@ export function createActivityStore({
         s.thinking = false
         s.activeThinkId = null
         s.endReason = event.data?.reason?.kind ?? null
+        s.openTools.clear()
+        s.stopReason = sessionStops.get(session)
+        sessionStops.delete(session)
         s.endError = s.endReason === "error" ? safeSummary(turnError(event.data.reason.error?.message), MAX_FAILURE_CHARS) : ""
       }
     },

@@ -46,7 +46,14 @@ async function session(dir, work, list, { env = {}, check, signedIn = false } = 
     const { sessionId } = await web.call("session/create", { cwd: dir, agentPreset: "kriya-standard" })
     assert.equal((await web.command(sessionId, `/work ${work}`))?.result?.kind, "success")
     await web.say(sessionId, "Do the task")
-    const idle = () => i >= list.length && recordedEvents(home).filter((e) => e.kind === "agent:idle").length > 0
+    const idle = () => {
+      if (i < list.length) return false
+      const events = recordedEvents(home)
+      const idleAt = events.findLastIndex((e) => e.kind === "agent:idle")
+      const toolCount = events.filter((e) => e.kind === "tool").length
+      const expectedTools = list.filter((x) => typeof x !== "string").length
+      return idleAt >= 0 && idleAt === events.length - 1 && toolCount >= expectedTools
+    }
     await web.until(idle, "the turn didn't reach its last step")
     const events = recordedEvents(home)
     const file = readdirSync(join(home, "progress"), { recursive: true }).find((f) => String(f).endsWith(`${sessionId}.json`))
@@ -102,6 +109,7 @@ test("M4-06r: Migrate asks for every package that moved, on the real tool", { ti
   const dir = repo({ "package.json": manifest("^1.0.0") })
   const path = join(dir, "package.json")
   const local = await session(dir, "migrate", [read(path), write(path, manifest("^2.0.0")), "Upgraded both."], { check: "node -e 0" })
+  assert.ok(!local.tools.includes("api_changes"))
   assert.deepEqual([local.end.exits, local.end.problems], [["cited: not checked"], 0])
   assert.match(local.exits.results[0].why, /api_changes isn't offered here/)
 })

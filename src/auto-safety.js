@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { canonicalPath } from "./skill-switches.js"
 import { relative, resolve } from "node:path"
 
 // Auto's safety check (Session 1A, switch auto-safety, plugins/auto-safety). Auto runs without asking, so a
@@ -237,7 +238,7 @@ const stopText = (reason) => `Auto's safety check stopped this call. ${reason} D
  * The tools/pre-execute listener, registered first so it wraps every other guard: they decide, and only a call
  * they all allow is checked. It returns their decision or a refusal, nothing else.
  */
-export function autoSafetyGuard({ isAuto, cwdOf, words, judge: judged, ask, note = () => {} }) {
+export function autoSafetyGuard({ isAuto, cwdOf, policyOf = agent => agent.session?.header?.sandboxPolicy, words, judge: judged, ask, note = () => {} }) {
   const settled = new WeakMap()
   return async (exec, next) => {
     const decision = await next()
@@ -255,7 +256,14 @@ export function autoSafetyGuard({ isAuto, cwdOf, words, judge: judged, ask, note
     // The same call after the same words gets the same answer; a new message from the person looks again
     const known = settled.get(exec.agent) ?? new Map()
     settled.set(exec.agent, known)
-    const key = createHash("sha256").update(JSON.stringify([said ?? null, call])).digest("hex")
+    let scope
+    try {
+      const base = canonicalPath(cwd ?? process.cwd())
+      scope = [base, canonicalPath(resolve(base, exec.arguments?.workdir ?? ".")), exec.agent.session?.id, policyOf(exec.agent)]
+    } catch {
+      return { kind: "deny", reason: "Cannot establish the safety policy for this folder." }
+    }
+    const key = createHash("sha256").update(JSON.stringify([said ?? null, call, scope])).digest("hex")
     const before = known.get(key)
     if (before) return before.reason === undefined ? decision : { kind: "deny", reason: before.reason }
     const settle = (reason) => {

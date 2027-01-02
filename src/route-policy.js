@@ -175,3 +175,32 @@ export function writeStats(stats, file = statsFile()) {
     return false
   }
 }
+
+// Shadow only. The ratio stays rational, including for sub-micro averages.
+// A repeated key with different evidence removes both versions from totals.
+export function cohort(rows) {
+  const unique = new Map(),
+    quarantine = new Set(),
+    delivered = new Set(),
+    totals = new Map()
+  let complete = true
+  for (const r of rows) {
+    const { task, attempt, parent, request, provider, model, usageSchema, kind, coverage, unit, micros, verdictHash } = r
+    if (![task, attempt, request, provider, model, usageSchema].every((v) => typeof v === "string" && v && v !== "unknown")) complete = false
+    const key = JSON.stringify([provider, request])
+    const signature = JSON.stringify([task, attempt, parent, model, usageSchema, kind, coverage, unit, micros, verdictHash])
+    if (unique.has(key) && unique.get(key).signature !== signature) quarantine.add(key)
+    else unique.set(key, { signature, r })
+  }
+  for (const [key, { r }] of unique) {
+    if (quarantine.has(key)) continue
+    const valid = typeof r.micros === "string" && /^(0|[1-9]\d*)$/.test(r.micros) && typeof r.unit === "string" && r.unit
+    const kind = r.coverage === "fee-only" ? "fee-only" : r.kind
+    if (kind !== "reported" || r.coverage !== "total" || !valid) complete = false
+    const bucket = JSON.stringify([kind, r.unit])
+    if (valid && ["reported", "estimated", "fee-only"].includes(kind)) totals.set(bucket, (totals.get(bucket) ?? 0n) + BigInt(r.micros))
+    if (typeof r.verdictHash === "string" && r.verdictHash) delivered.add(r.task)
+  }
+  const ratio = complete && !quarantine.size && totals.size === 1 && delivered.size ? [String(totals.values().next().value), delivered.size] : null
+  return { ratio, collisions: quarantine.size, totals: Object.fromEntries([...totals].map(([k, v]) => [k, String(v)])) }
+}

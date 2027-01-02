@@ -1,3 +1,4 @@
+import { isTest } from "./test-files.js"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -57,7 +58,16 @@ export function selectCartridge(step, cartridges, { prefer, tuned = process.env.
     const named = cartridges.find((c) => c.cartridge.role === step.role)
     if (named) return named
   }
-  const files = (step.files ?? []).map((f) => f.replace(/\\/g, "/").replace(/^\.\//, ""))
+  const testingStep = step.specTests || /^(?:run (?:full )?verification|(?:(?:write|add|fix|repair|implement|create|extend) (?:the |more )?)?(?:(?:unit|integration|acceptance|property|regression|e2e) )?tests?(?! (?:harness|framework|infrastructure|fixtures?)))\b/i.test(step.title)
+  if (testingStep) {
+    const qa = cartridges.find(c => c.cartridge.role === "qa")
+    if (qa) return qa
+  }
+  const paths = [...new Set((step.files ?? []).map((f) => f.replace(/\\/g, "/").replace(/^\.\//, "")))]
+  // A sibling test may also match a product glob (e.g. api/**). Score the
+  // production paths alone when both are present, keeping test-only routing.
+  const product = paths.filter(f => !isTest(f) && !/(^|\/)(package\.json|tsconfig(?:\.[^/]+)?\.json|(?:vitest|jest|playwright)\.config\.[^/]+)$/.test(f))
+  const files = product.length ? product : paths
   if (files.length) {
     const scored = cartridges
       .map((c) => {
@@ -84,7 +94,7 @@ export function selectCartridge(step, cartridges, { prefer, tuned = process.env.
   const security = cartridges.find((c) => c.cartridge.role === "security")
   if (security && classify(step.title, tuned).some((i) => i.id === "security")) return security
   // The words people write for each discipline, in the title: most distinct hits wins, ties in ROLE_WORDS order
-  const said = String(step.title ?? "").toLowerCase()
+  const said = String(step.title ?? "").toLowerCase().replace(/\bwith (?:acceptance|integration|e2e|unit|property|regression) tests?\b/g, " ")
   const hits = Object.entries(tuned ? ROLE_WORDS_3 : ROLE_WORDS)
     .map(([role, words]) => ({ role, n: words.filter((w) => wordRe(w).test(said)).length }))
     .filter((r) => r.n > 0)
@@ -92,6 +102,10 @@ export function selectCartridge(step, cartridges, { prefer, tuned = process.env.
   for (const { role } of hits) {
     const c = cartridges.find((x) => x.cartridge.role === role)
     if (c) return c
+  }
+  if (product.some(f => /(?:^|\/)src\/.*\.[cm]?ts$/.test(f))) {
+    const backend = cartridges.find(c => c.cartridge.role === "backend")
+    if (backend) return backend
   }
   const title = String(step.title ?? "").replace(tuned ? GENERIC_3 : GENERIC, " ")
   const [best] = rankSkills(title, docs).filter((r) => r.matched >= 2)
@@ -252,6 +266,7 @@ export function cartridgeSource({ device = deviceFromEnv, request = call, env = 
         const response = await request(d.url, "GET", `/skills/${c.id}/${c.version}`, { token: d.token, raw: true })
         if (!response.ok) return shipped()
         const text = (await response.text()).slice(0, 6000)
+        if (!text.trim()) return shipped()
         bodies.set(key, text)
         return text
       } catch {

@@ -1,3 +1,4 @@
+import { worktreeHome } from "../src/worktree-home.js"
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
@@ -109,7 +110,7 @@ test("H4-33e: what a killed bisect left is swept, and nothing is left after a fi
   const { dir, shas } = history({ count: 4, breaks: 2 })
   const home = process.env.KRIYA_HOME
   const left = () => {
-    const runs = join(home, "agents-runs")
+    const runs = join(worktreeHome(home), "agents-runs")
     return existsSync(runs) ? readdirSync(runs).flatMap((g) => readdirSync(join(runs, g))) : []
   }
   await look(dir, shas)

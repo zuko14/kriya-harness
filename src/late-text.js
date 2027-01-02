@@ -9,6 +9,15 @@
 // conversation until a compaction. What the model was sent is known from the snapshots DSH committed to that agent's
 // session, not from what was assembled: an assembly can be dropped, and a text counted as sent would then be lost.
 
+// A section override does not cover runtime context. Keep coding facts out
+// of every Video agent, including helpers and damaged bindings.
+const withoutFacts = new WeakSet()
+export function excludePremises(session) {
+  withoutFacts.add(session)
+  return () => withoutFacts.delete(session)
+}
+export const premisesAllowed = (session) => !withoutFacts.has(session)
+
 const LONG = 400
 
 /** One line for a text the conversation already has. DSH sends no names, so it is known by how it begins */
@@ -25,10 +34,17 @@ const passes = new WeakMap()
 function follow(session, event) {
   const last = committed.get(session)
   // Condensed or cleared away: DSH forgets its own snapshot by the same field
-  if ((event?.type === "compaction/end" && !event.data?.error) || (last && event?.sourceEventSeqs?.some((seq) => last.seqs.has(seq)))) committed.delete(session)
+  if ((event?.type === "compaction/end" && !event.data?.error) || (last && event?.sourceEventSeqs?.some((seq) => last.seqs.has(seq)))) {
+    committed.delete(session)
+    assembled.delete(session)
+  }
   if (event?.type !== "user/message" || event.data?.source?.kind !== "runtime-context") return
   const made = assembled.get(session)
   const texts = new Map((event.data.source.sections ?? []).map((s) => [s.name, made?.get(s.name)?.shown === s.text ? made.get(s.name) : { shown: s.text, full: s.text }]))
+  // A delta can be empty when a different section changes. DSH leaves
+  // empty sections out, but the previously committed references still hold.
+  const facts = made?.get("kriya:premises")
+  if (facts && !facts.shown) texts.set("kriya:premises", facts)
   committed.set(session, { texts, seqs: new Set(committed.get(session)?.seqs).add(event.seq) })
 }
 
@@ -41,6 +57,16 @@ function assemble(entries, context) {
   const shown = (t) => {
     if (!before) return t.full
     if (!moved) return before.get(t.name)?.shown ?? ""
+    if (t.name === "kriya:premises") {
+      const old = new Set((before.get(t.name)?.full || "").split("\n"))
+      const current = new Set(t.full.split("\n"))
+      const delta = [...current].filter(s => s && !old.has(s))
+      for (const line of old) {
+        const id = /^\[([a-f0-9-]+)\]/.exec(line)?.[1]
+        if (id && !current.has(line)) delta.unshift(`Withdraw [${id}]`)
+      }
+      return delta.join("\n")
+    }
     if (changed(t) || t.full.length <= LONG || t.full === t.always) return t.full
     return t.always ? `${t.always}\n\n${pointer(t.full.replace(t.always, ""))}` : pointer(t.full)
   }
@@ -72,7 +98,7 @@ export function lateText(ctx, { always, ...entry }, env = process.env) {
       if (!scope?.session) return entry.text(context)
       let pass = passes.get(scope)
       // A text asked for a second time begins the next assembly
-      if (!pass || pass.asked.has(entry.name)) {
+      if (!pass || pass.made !== assembled.get(scope.session) || pass.asked.has(entry.name)) {
         pass = { asked: new Set(), made: assemble(entries, context) }
         passes.set(scope, pass)
         queueMicrotask(() => passes.get(scope) === pass && passes.delete(scope))

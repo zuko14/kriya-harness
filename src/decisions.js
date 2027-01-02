@@ -1,6 +1,8 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
+import { createHash } from "node:crypto"
+import { causalCheck, followsFailure } from "./failure.js"
 import { redactLine } from "./critic.js"
 import { kriyaHome, writeAtomic } from "./paths.js"
 import { outlineText } from "./recon.js"
@@ -46,7 +48,7 @@ export function dropNotes(session, home = kriyaHome()) {
 
 /** The notes as saved; none yet, or a file that can't be read, is an empty set */
 export function readNotes(file, onDamage) {
-  const empty = { v: 1, next: 1, lastRun: "", entries: [], files: {} }
+  const empty = { v: 1, next: 1, processed: [], entries: [], files: {} }
   try {
     const saved = JSON.parse(readFileSync(file, "utf8"))
     if (Array.isArray(saved?.entries) && saved.files && typeof saved.files === "object" && Number.isInteger(saved.next)) return { ...empty, ...saved }
@@ -114,12 +116,29 @@ const firstLine = (text) => String(text ?? "").split("\n").find((l) => l.trim())
  * them: the same one again counts up, another one follows from it, a pass names the files changed in between.
  */
 export function learnRuns(notes, runs, { seq = 0 } = {}) {
+  notes.processed ??= []
+  const seen = new Set(notes.processed)
+  const occurrences = new Map()
+  delete notes.lastRun
   for (const run of runs) {
-    if (typeof run?.at !== "string" || run.at <= notes.lastRun) continue
-    notes.lastRun = run.at
-    const open = notes.entries.findLast((e) => e.kind === "failure" && e.step === line(run.step, 100) && !e.fixed && !e.then)
+    if (typeof run?.at !== "string") continue
+    // Legacy ledgers have no IDs. Mutable excerpts and stall flags aren't identity.
+    const key = run.runId ?? createHash("sha256").update(JSON.stringify([run.at, run.step, run.command, run.status, run.sig])).digest("hex")
+    const index = occurrences.get(key) ?? 0
+    occurrences.set(key, index + 1)
+    const idKey = run.runId ?? key + ":" + index
+    if (seen.has(idKey)) continue
+    seen.add(idKey)
+    notes.processed.push(idKey)
+    let open = notes.entries.findLast((e) => e.kind === "failure" && e.step === line(run.step, 100) && !e.fixed && !e.then && !e.inconclusive)
+    const eligible = causalCheck(run)
+    if (!eligible || (open && (open.command !== line(run.command, 100) || (run.status === "pass" && !followsFailure(open, run))))) {
+      if (open) open.inconclusive = true
+      if (!eligible || run.status === "pass") continue
+      open = undefined
+    }
     if (run.status === "pass") {
-      if (open) open.fixed = Object.entries(notes.files).filter(([, f]) => f.at >= open.at).map(([path]) => path).slice(-6)
+      if (open) open.fixed = Object.entries(notes.files).filter(([, f]) => f.at >= open.at && f.at <= run.at).map(([path]) => path).slice(-6)
       continue
     }
     const said = line(firstLine(run.excerpt) || (run.timedOut ? "timed out" : `exit ${run.exitCode ?? "none"}`), SHORT)
@@ -128,7 +147,7 @@ export function learnRuns(notes, runs, { seq = 0 } = {}) {
       open.count++
       continue
     }
-    const id = add(notes, "F", { kind: "failure", at: run.at, seq, step: line(run.step, 100), command: line(run.command, 100), ...(run.kind && { failure: line(run.kind, 40) }), said, sig, count: 1, ...(open && { after: open.id }) })
+    const id = add(notes, "F", { kind: "failure", at: run.at, ...(run.receipt && { receipt: run.receipt }), seq, step: line(run.step, 100), command: line(run.command, 100), ...(run.kind && { failure: line(run.kind, 40) }), said, sig, count: 1, ...(open && { after: open.id }) })
     if (open) open.then = id
   }
 }
@@ -164,7 +183,7 @@ const times = (n) => (n === 1 ? "failed" : n === 2 ? "failed twice" : `failed ${
 const show = (e) => {
   if (e.kind === "decision") return `${e.id}${e.replaces ? ` (replaces ${e.replaces})` : ""}: ${e.what}. Why: ${e.why}.${e.rejected.length ? ` Not chosen: ${e.rejected.join("; ")}.` : ""}${e.files.length ? ` (${e.files.join(", ")})` : ""}`
   if (e.kind === "rejected") return `${e.id}, step ${e.step}: ${e.what}.`
-  const came = e.then ? `Then ${e.then}.` : !e.fixed ? "Still failing." : e.fixed.length ? `Passed after changes to ${e.fixed.join(", ")}.` : "Passed later."
+  const came = e.inconclusive ? "No verified fix attributed." : e.then ? `Then ${e.then}.` : !e.fixed ? "Still failing." : e.fixed.length ? `Passed after changes to ${e.fixed.join(", ")}.` : "Passed later."
   return `${e.id}${e.after ? ` (after ${e.after})` : ""}, step ${e.step}: \`${e.command}\` ${times(e.count)}${e.failure ? ` (${e.failure})` : ""}: ${e.said}. ${came}`
 }
 
@@ -176,7 +195,7 @@ const HEAD = "Notes on this work, kept word for word from before the conversatio
  * @param {{ since?: number }} options since: the session position of the last /clear; older notes stay out
  */
 export function notesText(notes, { since = 0 } = {}) {
-  const live = notes.entries.filter((e) => e.seq >= since && !e.replacedBy)
+  const live = notes.entries.filter((e) => e.seq >= since && !e.replacedBy && !e.bound && !e.withdrawn)
   const files = Object.entries(notes.files).filter(([, f]) => f.seq >= since).map(([path, f]) => ({ kind: "file", text: `${path}${f.symbols.length ? ` (${f.symbols.join(", ")})` : ""}` }))
   if (!live.length && !files.length) return ""
   const rank = (e) => (e.kind === "decision" ? 0 : e.kind === "failure" && !e.fixed && !e.then ? 1 : e.kind === "rejected" ? 2 : e.kind === "file" ? 3 : 4)

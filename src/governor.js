@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { digest, snapshot, transaction, requireLocal } from "./local-transaction.js"
+import { mkdirSync, readFileSync, writeFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 
 import { kriyaHome } from "./paths.js"
@@ -206,3 +207,109 @@ export function saveGovernorSettings(patch, home = kriyaHome()) {
 
 /** Where a running host's relay writes its state for `kriya governor` (no content, counts only) */
 export const governorStateFile = (home = kriyaHome()) => join(home, "governor-state.json")
+
+// The host supplies its currently configured destinations. The only payload
+// this offline review can return is a short list of opaque content digests.
+const money = (value) => typeof value === "string" && /^(0|[1-9]\d{0,39})$/.test(value)
+function transferPlan(task, pause, { endpoint, tools, tokens, privacy, references }, configured) {
+  const route = Object.hasOwn(configured, endpoint) && configured[endpoint]
+  if (
+    !pause ||
+    pause.transferred ||
+    !route ||
+    !route.version ||
+    !route.unit ||
+    !Array.isArray(tools) ||
+    !Array.isArray(route.tools) ||
+    !tools.every((t) => typeof t === "string" && route.tools.includes(t)) ||
+    !Number.isSafeInteger(tokens) ||
+    tokens < 1 ||
+    !Number.isSafeInteger(route.context) ||
+    tokens > route.context ||
+    !Array.isArray(route.privacy) ||
+    !privacy ||
+    !route.privacy.includes(privacy) ||
+    !Array.isArray(references) ||
+    references.length > 16 ||
+    !references.every((r) => typeof r === "string" && /^[a-f0-9]{64}$/.test(r)) ||
+    !money(route.remaining) ||
+    !money(route.bound) ||
+    BigInt(route.bound) > BigInt(route.remaining)
+  )
+    throw Error("Transfer denied")
+  const hash = digest([task, pause, endpoint, tools, tokens, privacy, references, route])
+  return { endpoint, references, unit: route.unit, maximum: route.bound, hash }
+}
+
+// Independent of deletable replay captures. No request bodies or account keys.
+export function outage(home = kriyaHome(), task) {
+  return storedOutage(home, digest(task), task)
+}
+
+export function outageCommand(args, home = kriyaHome()) {
+  const [choice = "list", id, revision, flag] = args
+  const dir = join(home, "task-outages")
+  requireLocal(dir)
+  if (choice === "list" && args.length <= 1) {
+    let files
+    try { files = readdirSync(dir) } catch (e) { if (e.code === "ENOENT") return []; throw e }
+    return files.filter(f => /^[a-f0-9]{64}[.]json$/.test(f)).flatMap(f => {
+      const key = f.slice(0, -5)
+      const pause = storedOutage(home, key).read()
+      return pause ? [{ id: key, revision: digest(pause), pause }] : []
+    })
+  }
+  if (!/^[a-f0-9]{64}$/.test(id) || !/^[a-f0-9]{64}$/.test(revision) ||
+      !(choice === "wait" && args.length === 3 || choice === "retry" && args.length === 4 && flag === "--reconciled"))
+    throw Error("Use kriya outage list, wait <id> <revision> or retry <id> <revision> --reconciled")
+  const gate = storedOutage(home, id)
+  if (!gate.read()) throw Error("No such pause")
+  const pause = gate.resume({ choice, confirmed: true, reconciled: flag === "--reconciled", revision })
+  return { id, pause: pause ?? null }
+}
+
+function storedOutage(home, id, task) {
+  const file = join(home, "task-outages", id + ".json")
+  const read = () => snapshot(file, { pause: null }).pause
+  return {
+    read,
+    id,
+    qualify: () => requireLocal(join(home, "task-outages")),
+    preview: (request, configured) => transferPlan(task, read(), request, configured),
+    pause(record) {
+      return transaction(file, { pause: null }, (state) => {
+        if (!Number.isSafeInteger(record.attempts) || record.attempts < 0 || !Number.isSafeInteger(record.backoff) || record.backoff < 0)
+          throw Error("Invalid outage record")
+        if (!state.pause) {
+          state.generation = (state.generation ?? 0) + 1
+          state.pause = {
+            generation: state.generation,
+            attempts: record.attempts,
+            backoff: record.backoff,
+            interrupted: Boolean(record.interrupted),
+            spend: money(record.spend) ? record.spend : null,
+            at: Date.now(),
+          }
+        } else if (record.interrupted) state.pause.interrupted = true
+        return state.pause
+      })
+    },
+    resume(request, configured = {}) {
+      const { choice, confirmed, reconciled, approval } = request
+      return transaction(file, { pause: null }, (state) => {
+        if (!state.pause || confirmed !== true) throw Error("Explicit choice required")
+        if (request.revision && request.revision !== digest(state.pause)) throw Error("Pause changed. Review again.")
+        if (choice === "wait") return state.pause
+        if (state.pause.interrupted && reconciled !== true) throw Error("Reconcile interrupted effects first")
+        if (choice === "transfer") {
+          const plan = transferPlan(task, state.pause, request, configured)
+          if (approval !== plan.hash) throw Error("Transfer denied")
+          state.pause.transferred = approval
+          return plan
+        }
+        if (choice !== "retry" || state.pause.transferred) throw Error("Retry unavailable")
+        state.pause = null
+      })
+    },
+  }
+}

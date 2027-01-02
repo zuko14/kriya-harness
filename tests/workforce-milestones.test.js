@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, utimesSync, writeFileSync, unlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -72,7 +72,7 @@ test("WT-MS-01: the ledger holds 1 to 12 milestones, outside the project, writte
   assert.equal(readMilestones(fresh), undefined)
 })
 
-test("WT-MS-02: a second writer waits, then is told; a stale lock is taken over", async () => {
+test("WT-MS-02: a second writer waits, then is told; age cannot authorize takeover", async () => {
   freshHome()
   const dir = project()
   await saveMilestones(dir, MS.slice(0, 1))
@@ -82,6 +82,9 @@ test("WT-MS-02: a second writer waits, then is told; a stale lock is taken over"
   // A crashed session's lock, older than the stale timeout
   const old = (Date.now() - LOCK_STALE_MS - 1000) / 1000
   utimesSync(lock, old, old)
+  await assert.rejects(updateMilestones(dir, assert.fail, { waitMs: 100 }), /reconcile/)
+  assert.equal(readFileSync(lock, "utf8"), "")
+  unlinkSync(lock)
   const after = await updateMilestones(dir, (l) => ({ ...l, touched: true }), { waitMs: 100 })
   assert.equal(after.touched, true)
   assert.equal(existsSync(lock), false)

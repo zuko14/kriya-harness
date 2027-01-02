@@ -14,8 +14,10 @@ import { fileURLToPath } from "node:url"
  */
 export function writeAtomic(file, data, mode = 0o600, { rename = renameSync, platform = process.platform } = {}) {
   const temp = `${file}.${process.pid}.${randomUUID()}.tmp`
+  let created = false
   try {
-    writeFileSync(temp, data, { mode })
+    writeFileSync(temp, data, { mode, flag: "wx" })
+    created = true
     for (let wait = 10; ; wait *= 2)
       try {
         rename(temp, file)
@@ -26,7 +28,7 @@ export function writeAtomic(file, data, mode = 0o600, { rename = renameSync, pla
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait)
       }
   } catch (error) {
-    rmSync(temp, { force: true })
+    if (created) rmSync(temp, { force: true })
     throw error
   }
 }

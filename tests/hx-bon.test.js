@@ -1,3 +1,4 @@
+import { worktreeHome } from "../src/worktree-home.js"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
@@ -84,7 +85,7 @@ test("HXT-BON-05: sequential by default: stops at the first candidate that passe
   assert.equal(result.applied, true)
   assert.equal(readFileSync(join(root, "app.js"), "utf8"), "export const x = 2\n")
   assert.equal(worktrees(root), 1)
-  assert.ok(!existsSync(join(home, "bon")) || readdirSync(join(home, "bon"), { recursive: true, withFileTypes: true }).every((e) => !e.isFile()))
+  assert.ok(!existsSync(join(worktreeHome(home), "bon")) || readdirSync(join(worktreeHome(home), "bon"), { recursive: true, withFileTypes: true }).every((e) => !e.isFile()))
   assert.match(bestOfNReport(result), /kept candidate 1/)
 })
 
@@ -126,7 +127,7 @@ test("HXT-BON-04: a crash mid-candidate still removes every worktree (finally)",
   const home = tmp()
   await assert.rejects(runBestOfN({ root, session: "s", step: 5, prompt: "P", n: 2, home, run: fake({ 1: { code: 1 }, 2: { throws: true } }) }), /crashed/)
   assert.equal(worktrees(root), 1)
-  assert.ok(!existsSync(join(home, "bon", "5")))
+  assert.ok(!existsSync(join(worktreeHome(home), "bon", "5")))
 })
 
 test("HXT-BON-08: outside git, or on untracked files, it is skipped and says why", async () => {

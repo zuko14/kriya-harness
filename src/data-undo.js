@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { chmodSync, closeSync, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, closeSync, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, relative, resolve } from "node:path"
 
 import { redact } from "../plugins/repo/repo.js"
@@ -114,7 +114,14 @@ const PAIRS = /^(?:pnpm (?:exec|dlx)|yarn (?:exec|dlx)|npm exec|bun x|bundle exe
 function program(list) {
   let rest = list.map((w, i) => (i ? w : w.replace(/^[({!]+/, "")))
   for (;;) {
-    if (rest.length && (!rest[0] || WRAPPERS.test(rest[0]))) rest = rest.slice(1)
+    if (/^(?:env|xargs|sudo|timeout|nice)$/.test(rest[0])) {
+      const wrapper = rest.shift()
+      if (wrapper === "env" && rest.some(w => /^(-C|--chdir)/.test(w))) throw new DataError("Cannot establish the wrapper folder.")
+      while (rest[0]?.startsWith("-")) {
+        if (/^(-u|-n|-P|-I|-s|--user|--unset)$/.test(rest.shift())) rest.shift()
+      }
+      if (wrapper === "timeout") rest.shift()
+    } else if (rest.length && (!rest[0] || WRAPPERS.test(rest[0]))) rest = rest.slice(1)
     else if (rest.length > 1 && PAIRS.test(`${rest[0]} ${rest[1]}`)) rest = rest.slice(2)
     else break
   }
@@ -184,10 +191,15 @@ export function dataAtRisk(command, { cwd, root = projectRoot(cwd), depth = 0, f
 
   /** The databases at a path a command names: the file, a folder that holds some, a pattern */
   const at = (word) => {
-    if (!word || word.startsWith("-") || word.includes("$")) return
+    if (!word || word.startsWith("-")) return
+    if (word.includes("$")) {
+      if (SQLITE.test(word) || all.length) throw new DataError("Cannot resolve a variable data path.")
+      return
+    }
     const path = slashes(word).replace(SIDECAR, "")
     const glob = /[*?]/.test(path)
     const full = slashes(glob ? resolve(base, path) : canonicalPath(resolve(base, path)))
+    if (SQLITE.test(full) && !full.startsWith(slashes(root) + "/")) throw new DataError("Database outside the snapshot scope.")
     const pattern = glob && new RegExp(`^${full.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*+/g, "[^/]*").replace(/\?/g, "[^/]")}$`)
     for (const f of all) {
       const file = slashes(join(root, f))
@@ -202,16 +214,31 @@ export function dataAtRisk(command, { cwd, root = projectRoot(cwd), depth = 0, f
     if (!more) return
     more.files.forEach((f) => found.files.add(f))
     for (const key of ["postgres", "any", "volumes"]) found[key] ||= more[key]
+    if (["host", "port", "db"].some(k => more.target[k] && found.target[k] && more.target[k] !== found.target[k])) found.target.ambiguous = true
     found.target = { ...found.target, ...more.target, urls: [...found.target.urls, ...more.target.urls] }
   }
 
+  for (const m of raw.matchAll(/\$\(([^()]*)\)|\x60([^\x60]+)\x60/g)) inner(m[1] ?? m[2], base)
   const parts = segments(raw)
-  for (const [i, part] of parts.entries()) {
-    const { name, path, args } = program(words(part.raw))
+  const scopes = []
+  let pipeline = ""
+  let closing = 0
+  for (const part of parts) {
+    while (closing > 0) {
+      base = scopes.pop() ?? base
+      closing--
+    }
+    for (const _ of part.shell.match(/^\s*(\(+)/)?.[1] ?? "") scopes.push(base)
+    closing = part.shell.match(/(\)+)\s*$/)?.[1]?.length ?? 0
+    pipeline = part.piped ? pipeline + " " + part.raw : part.raw
+    const line = part.raw.trim().replace(/^[({]+|[)}]+$/g, "")
+    const { name, path, args } = program(words(line))
     for (const m of part.shell.matchAll(/(?:^|[^>])>\|?\s*([^\s>&]+)/g)) at(words(part.raw.slice(m.index + m[0].length - m[1].length))[0])
     if (!name || /\s--(?:help|dry-run)\b/.test(part.shell)) continue
     if (/^(?:cd|pushd|set-location)$/.test(name)) {
-      if (args[0] && !args[0].includes("$")) base = canonicalPath(resolve(base, args[0]))
+      if (!args[0] || args[0].includes("$")) throw new DataError("Cannot resolve the data folder.")
+      base = realpathSync(resolve(base, args[0]))
+      if (base !== root && !slashes(base).startsWith(slashes(root) + "/")) throw new DataError("Folder outside the snapshot scope.")
       continue
     }
     if (name === "git") {
@@ -242,8 +269,8 @@ export function dataAtRisk(command, { cwd, root = projectRoot(cwd), depth = 0, f
     if (/^(?:bash|sh|zsh|dash|pwsh|powershell|cmd|eval)$/.test(name)) for (const m of part.raw.matchAll(/'([^']*)'|"((?:[^"\\]|\\.)*)"/g)) inner((m[1] ?? m[2]).replace(/\\(["\\$`])/g, "$1"), base)
 
     // SQL, typed here, piped in, or in a file the command names
-    const typed = `${part.piped ? parts[i - 1].raw : ""}\n${part.raw}`
-    const client = SQL_CLIENT.test(part.shell)
+    const typed = pipeline
+    const client = SQL_CLIENT.test(" " + shellOf(line))
     const sql = client ? `${typed}\n${words(typed).map((w) => w.replace(/^<|^--file=/, "")).filter((w) => /\.sql$/i.test(w)).map((w) => text(resolve(base, w))).join("\n")}` : ""
     if (client && SQL_WIPES.test(sql)) {
       if (/\b(?:sqlite3?|litecli|wrangler)\b/i.test(part.shell)) {
@@ -255,7 +282,7 @@ export function dataAtRisk(command, { cwd, root = projectRoot(cwd), depth = 0, f
       found.target.db ??= /\bdrop\s+database\s+(?:if\s+exists\s+)?"?([\w-]+)/i.exec(sql)?.[1]
     } else if (INLINE.test(name) && (/\s(?:-e|-c|-r|-p|--eval|--print|eval)\b/.test(part.shell) || /<</.test(part.raw)) && SQL_WIPES.test(typed)) found.any = true
 
-    const engine = RESETS.find(([re]) => re.test(` ${part.shell}`))?.[1]
+    const engine = RESETS.find(([re]) => re.test(" " + shellOf(line)))?.[1]
     if (engine) found[engine] = true
     if (engine === "volumes") found.postgres = true
 
@@ -278,10 +305,15 @@ export function dataAtRisk(command, { cwd, root = projectRoot(cwd), depth = 0, f
         const k = args.findIndex((a) => a === short || a === long)
         return k >= 0 ? args[k + 1] : args.find((a) => a.startsWith(`${long}=`))?.slice(long.length + 1)
       }
-      found.target.host ??= value("-h", "--host")
-      found.target.port ??= value("-p", "--port")
+      for (const [key, flag] of [["host", "-h"], ["port", "-p"]]) {
+        const v = value(flag, "--" + key)
+        if (v && found.target[key] && found.target[key] !== v) found.target.ambiguous = true
+        found.target[key] ??= v
+      }
       const positional = args.find((a, k) => !a.startsWith("-") && !/^-[UhpcfdvPFRTonLj]$|^--(?:username|host|port|command|file|dbname|set|variable)$/.test(args[k - 1] ?? "") && !/^<|\.(?:sql|dump)$|:\/\//.test(a))
-      found.target.db ??= [value("-d", "--dbname"), positional].find((d) => d && !d.includes("://"))
+      const db = [value("-d", "--dbname"), positional].find((d) => d && !d.includes("://"))
+      if (db && found.target.db && db !== found.target.db) found.target.ambiguous = true
+      found.target.db ??= db
     }
   }
   if (found.any) every()
@@ -299,6 +331,7 @@ const partsOf = (url) => {
 
 /** Why the confirmed database isn't, or can't be shown to be, the one a command would destroy; undefined when it is */
 function notThatOne(target, confirmed, root) {
+  if (target.ambiguous) return "more than one database is targeted"
   const inEnv = target.urls.length || target.supabase || target.db || target.host ? [] : databasesInEnv(root)
   if (target.linked || target.urls.some((u) => !isLocalDatabase(u)) || (target.host && !target.host.startsWith("/") && !isLocalDatabase(`postgres://${target.host}/x`)))
     return "that database isn't on this computer, and Kriya never copies or restores a hosted one"
@@ -308,7 +341,7 @@ function notThatOne(target, confirmed, root) {
   const mine = partsOf(confirmed)
   const other = "it isn't the database you confirmed with kriya stack use --db"
   const urls = target.urls.length ? target.urls : inEnv.map((e) => e.url)
-  if (urls.length) return urls.map(partsOf).some((u) => u.port === mine.port && u.db === mine.db) ? undefined : other
+  if (urls.length) return urls.map(partsOf).every((u) => u.port === mine.port && u.db === mine.db) ? undefined : other
   if (target.supabase && !target.db) return mine.port === (/^\[db\][^[]*?^\s*port\s*=\s*(\d+)/ms.exec(text(join(root, "supabase", "config.toml")))?.[1] ?? "54322") ? undefined : other
   return (target.db && target.db !== mine.db) || (target.port && target.port !== mine.port) ? other : undefined
 }
@@ -485,7 +518,10 @@ export function pruneData(now = new Date()) {
 
 /** Copies databases into one entry: { entry?, missing: [{ name, why }] } */
 async function keep({ root, files, db, about, tools, maxBytes, now }) {
-  const at = now()
+  // A second undo must select the state saved by the first, even on a clock tick tie.
+  const previous = Date.parse(listData(root)[0]?.at)
+  const time = now()
+  const at = previous >= time.getTime() ? new Date(previous + 1) : time
   const id = `${at.toISOString().replace(/[-:.]/g, "")}-${randomUUID().slice(0, 8)}`
   const folder = join(projectFolder(root), id)
   mkdirSync(folder, { recursive: true, mode: 0o700 })
@@ -537,9 +573,9 @@ export async function saveData({ cwd, sessionId, command, ref, tree, tools = run
   const confirmed = readStack(root).db
   const inEnv = risk.target.urls.length > 0 || databasesInEnv(root).length > 0
   // A tool that works on either: Postgres unless all that's here is SQLite. A volume may hold anything
-  const postgres = risk.volumes ? Boolean(confirmed || inEnv) : risk.postgres || (risk.any && Boolean(confirmed || inEnv || !sqliteFiles(root).length))
+  const postgres = risk.volumes || risk.postgres || (risk.any && Boolean(confirmed || inEnv || !sqliteFiles(root).length))
   if (!files.length && !postgres) return undefined
-  const why = postgres ? notThatOne(risk.target, confirmed, root) : undefined
+  const why = risk.volumes ? "database backups do not cover Docker volumes" : postgres ? notThatOne(risk.target, confirmed, root) : undefined
   const about = { kind: "before", session: String(sessionId), command: shownCommand(command), ...(ref && { checkpoint: ref }), ...(tree && { tree }) }
   const done = files.length || !why ? await keep({ root, files, db: postgres && !why ? confirmed : undefined, about, tools, maxBytes, now }) : { missing: [] }
   if (why) done.missing.push({ name: "the local database", why })
@@ -614,35 +650,47 @@ async function putBack(root, item, from, db, tools) {
 
 /**
  * The tools/pre-execute hook, after the checkpoint: saves the data, or says there is no snapshot before anything runs.
- * In Ask the person decides about running without one; where nobody is asked, the call is refused once with the reason.
+ * In Ask the person decides about running without one; where nobody is asked, the call is refused with the reason.
  * @param {{ cwd: (exec: any) => Promise<string>, taken: (exec: any) => { ref?: string, tree?: string } | undefined, approval: () => any, agents: () => any, warn: (text: string) => void, saved?: (exec: any, entry: any) => void, save?: typeof saveData }} host
  */
 export function dataGuard(host) {
-  const told = new Set()
   return async (exec, next) => {
     const command = exec.arguments?.command ?? exec.arguments?.text
     if (!/^(?:bash|pwsh|terminal_send)$/.test(exec.name) || !exec.agent || typeof command !== "string") return next()
+    const args = JSON.stringify(exec.arguments)
     let cwd
     try {
-      cwd = resolve(await host.cwd(exec), exec.arguments.workdir ?? ".")
+      const folder = await host.cwd(exec)
+      if (!folder) throw Error("missing folder")
+      cwd = realpathSync(resolve(folder, exec.arguments.workdir ?? "."))
+      if (!statSync(cwd).isDirectory()) throw Error("invalid folder")
     } catch (error) {
       host.warn(`the command's folder isn't known, so local data wasn't looked at: ${error?.message ?? error}`)
-      return next()
+      return { kind: "deny", reason: "Cannot resolve the command folder. Nothing ran." }
     }
     const taken = host.taken(exec)
-    const done = await (host.save ?? saveData)({ cwd, sessionId: String(exec.agent.id), command, ref: taken?.ref, tree: taken?.tree }).catch((error) => ({ missing: [{ name: "local data", why: `saving it failed (${error?.message ?? error})` }] }))
+    const done = await (host.save ?? saveData)({ cwd, sessionId: String(exec.agent.id), command, ref: taken?.ref, tree: taken?.tree }).catch((error) => ({ unresolved: true, missing: [{ name: "local data", why: `saving it failed (${error?.message ?? error})` }] }))
     if (done?.entry) host.saved?.(exec, done.entry)
     if (!done?.missing.length) return next()
     const none = `No snapshot of ${done.missing.map((m) => `${m.name}: ${m.why}`).join("; ")}. kriya undo couldn't bring that data back.`
     const lead = topAgent(exec.agent, host.agents())
     const approval = host.approval()
-    if (lead === exec.agent && approval?.effectivePolicy(lead.session) === "ask") {
-      const answer = await approval.request({ agent: exec.agent, toolName: exec.name, callId: exec.callId, reason: `${none}\nRun it anyway?\n${command}`, signal: exec.signal })
-      return answer === "allowed-once" ? next() : { kind: "deny", reason: `${none} The person didn't approve running it without one, so nothing ran. Don't do it another way.` }
+    if (!done.unresolved && lead === exec.agent && approval?.effectivePolicy(lead.session) === "ask") {
+      const scope = () => {
+        const root = projectRoot(cwd)
+        const risk = dataAtRisk(command, { cwd, root })
+        return JSON.stringify([root, risk, readStack(root).db, databasesInEnv(root)])
+      }
+      const target = scope()
+      const answer = await approval.request({ agent: exec.agent, toolName: exec.name, callId: exec.callId, reason: `${none}\nRun once in ${cwd} for the target above?\n${command}`, signal: exec.signal })
+      let matches = false
+      try {
+        matches = args === JSON.stringify(exec.arguments) && cwd === realpathSync(resolve(await host.cwd(exec), exec.arguments.workdir ?? ".")) && target === scope()
+      } catch {
+        // A disappearing scope cannot be the one approved.
+      }
+      return matches && answer === "allowed-once" ? next() : { kind: "deny", reason: `${none} The person didn't approve running it without one, so nothing ran. Don't do it another way.` }
     }
-    const key = `${lead?.id ?? exec.agent.id}\n${none}`
-    if (told.has(key)) return next()
-    told.add(key)
-    return { kind: "deny", reason: `${none} Nothing ran. If the person asked for exactly this, tell them there is no snapshot and run the same command again. If not, ask them first.` }
+    return { kind: "deny", reason: none + " Nothing ran. Arrange a snapshot or ask the person for one-time approval." }
   }
 }

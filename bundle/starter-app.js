@@ -5,7 +5,12 @@ import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { errorLine } from "./failure.js"
+// Self-contained so the sandbox can keep the Harness source tree private.
+const ERROR = /^\W*(?:Uncaught )?(?:[\w$]+\.)*[\w$]*(?:Error|Exception)\b[^:]{0,80}:/
+function errorLine(text) {
+  const lines = String(text ?? "").split("\n").map((l) => l.trim()).filter((l) => l && !/^Node\.js v\d/.test(l))
+  return lines.findLast((l) => ERROR.test(l)) ?? lines.findLast((l) => /error/i.test(l) && !/^at /.test(l)) ?? lines.at(-1) ?? ""
+}
 
 // Starts an app, asks it for some paths on this computer, prints what it answered and stops it. src/starter.js runs
 // this as one command, inside the session's own sandbox, so an app never runs with more than the agent's shell has.

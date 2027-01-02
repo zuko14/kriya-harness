@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto"
 import { readFileSync, statSync } from "node:fs"
+import { RULES_DIR } from "../../src/rules.js"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { beginWriter, confinedExecution, endWriter, executionProof, readAllowed } from "../../src/execution-proof.js"
 import { createLedger, shareLedger } from "../../src/egress.js"
 import { isNever, NEVER_NOTE, neverGuard, neverSource, readNever, wallAround } from "../../src/never-send.js"
 import { KEPT, keepsJob } from "../../src/long-jobs.js"
@@ -9,7 +12,11 @@ import { kriyaHome } from "../../src/paths.js"
 import { HIDDEN, hideDeep, namedFiles, NOTE, projectSecrets } from "../../src/project-secrets.js"
 import { passedSecrets } from "../../src/ready.js"
 import { HIDDEN_SESSION, hidesSession } from "../../src/session-shell.js"
-import { safeRealpath } from "../../src/skill-switches.js"
+import { askedModel, taskStream } from "../../src/activity-ledger.js"
+import { sessionStops } from "../../src/continue.js"
+import { dailyCap, spendGuard } from "../../src/spend.js"
+import { projectKey } from "../../src/runrecord.js"
+import { budgetRoot, safeRealpath } from "../../src/skill-switches.js"
 
 // Own models (Kriya-Tavi docs/kriya-harness/OWN_MODELS.md): the person's API
 // keys never reach a model. DSH's sandbox limits writes, not reads, so a tool
@@ -167,16 +174,26 @@ export function fileGuard(exec, home = kriyaHome(), platform = process.platform)
 // Harness 4.0 (add-only, H4-14, H4-20): the project journal, which only the person writes, and the count of paid calls
 // Harness 4.x (add-only, H4-40): the activity ledger, which names every project on this computer
 // Harness 4.x (add-only, H4-42): Video's styles, notes and sessions, which only the person confirms
-export const PROTECTED_DIRS = Object.freeze(["memory", "trust", "side", "web-browse", "egress", "journal", "connectors", "linked", "jobs", "scenarios", "activity", "campaigns", "video", "expectations", "data"])
+export const PROTECTED_DIRS = Object.freeze([RULES_DIR, "memory", "trust", "side", "web-browse", "egress", "journal", "connectors", "linked", "jobs", "scenarios", "activity", "campaigns", "video", "expectations", "data", "progress", "ran", "verify.json", "decision-replay", "video-rights", "premises", "decisions", "video-index", "connector-intents", "task-outages", "video-kits", "video-packs", "budgets.json", "own-spend.json"])
 const STORE = new RegExp(`\\.kriya(?:\\\\|/)+(?:${PROTECTED_DIRS.join("|")})(?![\\w.-])`)
 const STORE_ANY_CASE = new RegExp(STORE.source, "i")
+
+const privateRoots = home => [...new Set([home, join(homedir(), ".kriya"), join(import.meta.dirname, "../../src")].map(safeRealpath))]
 
 /** A tool call that names one of Kriya's stores under ~/.kriya: refused */
 export function storeGuard(exec, home = kriyaHome(), platform = process.platform) {
   const fold = foldsCase(platform) ? (s) => s.toLowerCase() : (s) => s
   const raw = JSON.stringify(exec?.arguments ?? "")
   const args = fold(raw)
+  if (/^(?:bash|pwsh)$/.test(exec.name) && /\bverify\s+expectations\s+approve\b/.test(exec.arguments?.command ?? ""))
+    return "From inside a Kriya session, approving expectations is yours alone. Use your own terminal."
+  if (/\b(?:budgets|own-spend)\.json\b|kriya\.(?:settings|models|cockpit)\b|x-kriya-budget/i.test(raw))
+    return "Only the person can access budget settings and paid-model controls."
   const named = (foldsCase(platform) ? STORE_ANY_CASE : STORE).test(raw) || homesOf(home, fold).some((at) => PROTECTED_DIRS.some((d) => args.includes(`${at}/${d}`) || args.includes(`${at}\\\\${d}`)))
+  const cwd = exec?.agent?.session?.header?.cwd ?? tmpdir()
+  const owned = privateRoots(home)
+  if (!named && (neverGuard(exec, cwd, [...owned, join(cwd, ".kriya", RULES_DIR)]) || /(?:^|["\\/\s])kriya-harness[\\/]+src(?![\w.-])|(?:~|\$HOME)[\\/]+\.kriya(?:[\\/]|")/i.test(raw)))
+    return "Harness internals and owner stores are private."
   return named ? "Kriya keeps its memory, hook trust, side answers, web browser profile, project journal, linked repositories, kept jobs, replayed scenarios, campaigns, Video library and records of what was sent and spent out of the agent's reach: no tool reads or changes them." : undefined
 }
 
@@ -246,16 +263,64 @@ export function apply(ctx) {
     /** @returns {Promise<{ type: string, text?: string }[]>} the result's content with nothing hidden left in it */
     clean: async (exec, result) => (await held.results(exec, result, () => project.results(exec, result, () => keys(exec, result, async () => ({ kind: "accept" }))))).content ?? result.content,
   })
-  ctx.tools.guard((exec) => neverGuard(exec, exec?.agent?.session?.header?.cwd ?? process.cwd(), readNever()))
+  let wallInstalled = () => false
+  ctx.tools.guard((exec) => {
+    const root = exec?.agent?.session?.header?.cwd ?? process.cwd()
+    const list = readNever()
+    const denied = neverGuard(exec, root, list)
+    if (denied) return denied
+    const shell = /^(bash|pwsh|terminal|terminal_send|run_code|workflow)$/.test(exec.name)
+    if (list.length && /^(read|read_file)$/.test(exec.name)) {
+      const path = exec.arguments?.path ?? exec.arguments?.file_path
+      if (typeof path !== "string" || exec.arguments?.workdir) return "Read a single relative project file."
+      try {
+        readAllowed({ root }, path)
+      } catch (error) {
+        return "Cannot safely read this file (" + (error.code ?? error.message) + ")."
+      }
+    } else if (list.length && !(wallInstalled() && /^(bash|pwsh)$/.test(exec.name)) && !/^(kriya_plan|todo|ask_user|subagent)$/.test(exec.name)) {
+      const proof = executionProof({ root, operationClass: shell ? "shell" : "external" })
+      if (proof.state !== "pass") return proof.reason
+    }
+    if (shell || /^(write|edit|apply_patch|mcp_)/.test(exec.name)) beginWriter(exec, root)
+    return undefined
+  })
+  ctx.on("tools/post-execute", (exec, result, next) => {
+    endWriter(exec)
+    return next()
+  })
   ctx.inject?.(["sandbox"], ({ sandbox }) => {
     const { confine } = sandbox
-    sandbox.confine = async (...args) => wallAround(await confine.apply(sandbox, args), readNever())
+    if (typeof confine !== "function") return
+    const guarded = async (...args) => {
+      const launch = await confine.apply(sandbox, args)
+      const checked = confinedExecution(launch, { root: launch?.cwd ?? args[0]?.cwd ?? process.cwd(), operationClass: "shell" })
+      return wallAround(checked, privateRoots(kriyaHome()))
+    }
+    sandbox.confine = guarded
+    wallInstalled = () => sandbox.confine === guarded
   })
   // The record of what goes out: after both cleanings (they are first in line), so it sees what is really sent
   const ledger = createLedger({ headerOf: (id) => ctx.get?.("sessions")?.get(id)?.header, skip: (path) => isNever(path, readNever()) })
   shareLedger(ledger)
   ctx.on("llm/stream", (options, next) => {
+    // Per-project ceilings apply before a session sends a paid call, even with
+    // --no-budget. The relay independently checks the global ceiling.
+    if (options?.sessionId && askedModel(options.model).where === "own") {
+      const session = ctx.get?.("sessions")?.get(options.sessionId)
+      const cwd = session?.header?.cwd
+      if (cwd) {
+        const cap = dailyCap({ project: projectKey(budgetRoot(cwd)) })
+        if (cap.microUsd !== null) {
+          const refusal = spendGuard({ file: join(kriyaHome(), "own-spend.json"), cap: () => cap }).refusal()
+          if (refusal) {
+            sessionStops.set(session, "daily spend cap")
+            throw new Error(refusal)
+          }
+        }
+      }
+    }
     ledger.request(options)
-    return next()
+    return taskStream(options?.sessionId, next)
   })
 }

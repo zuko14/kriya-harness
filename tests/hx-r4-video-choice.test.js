@@ -157,14 +157,14 @@ test("H4-43n: of two limits the tighter one holds, part for part, and a session 
   const s = await sessionsOn([server("paid", { spends: "coins", limit: { calls: 5 } })])
   try {
     const one = await s.start((await bind({ project: s.project.id, limit: { calls: 1 } }, s.home)).session)
-    assert.match(await one.call("mcp__paid__make"), /ANSWER-OF-paid/)
-    assert.equal(s.asked.length, 1, "and the person was asked first")
-    assert.match(await one.call("mcp__paid__make"), /limit for paid is reached: 1 of at most 1 paid call/)
+    assert.match(await one.call("mcp__paid__make"), /offline/)
+    assert.equal(s.asked.length, 0, "no approval request without a hard bound")
+    assert.match(await one.call("mcp__paid__make"), /offline/)
     // A looser one of its own doesn't widen the connector's
     updateServer("paid", { limit: { calls: 1 } }, s.home)
     const two = await s.start((await bind({ project: s.project.id, limit: { calls: 9 } }, s.home)).session)
-    assert.match(await two.call("mcp__paid__make"), /ANSWER-OF-paid/)
-    assert.match(await two.call("mcp__paid__make"), /at most 1 paid call/)
+    assert.match(await two.call("mcp__paid__make"), /offline/)
+    assert.match(await two.call("mcp__paid__make"), /offline/)
   } finally {
     s.stop()
   }

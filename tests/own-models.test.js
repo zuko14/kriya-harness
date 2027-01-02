@@ -193,7 +193,8 @@ test("OM-07: usage figures from JSON, SSE and Groq's x_groq; none when absent", 
   assert.deepEqual(usageOf('{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":4}}'), { inputTokens: 3, outputTokens: 4 })
   assert.deepEqual(usageOf('data: {"x_groq":{"usage":{"prompt_tokens":9,"completion_tokens":1}}}\n\ndata: [DONE]\n'), { inputTokens: 9, outputTokens: 1 })
   assert.equal(usageOf("data: {\"choices\":[]}\n\ndata: [DONE]\n"), null)
-  assert.deepEqual(usageOf('data: {"usage":{"prompt_tokens":-5,"completion_tokens":"x","cost":-1}}\n'), { inputTokens: 0, outputTokens: 0 })
+  assert.equal(usageOf('data: {"usage":{"prompt_tokens":-5,"completion_tokens":"x","cost":-1}}\n'), null)
+  assert.deepEqual(usageOf('{"usage":{"prompt_tokens":0,"completion_tokens":0}}'), { inputTokens: 0, outputTokens: 0 })
 })
 
 test("OM-08: the reporter batches counts, keeps them on a network error, stops on 404", async () => {

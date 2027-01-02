@@ -1,5 +1,5 @@
 import { fitWords } from "./auto-safety.js"
-import { ANSWER_RULE, diffExcerpt, fenced, redactText, reviewEntry, ROOT_CAUSE_STANDARDS } from "./critic.js"
+import { ANSWER_RULE, incompleteDiff, diffExcerpt, fenced, redactText, reviewEntry, ROOT_CAUSE_STANDARDS } from "./critic.js"
 
 // The blind review (Session 1A, switch blind-review): when a turn changed several files outside a plan step,
 // a fresh reader that saw none of the conversation judges the change before the turn ends. A plan's steps have
@@ -79,7 +79,7 @@ export function blindReviewer(host) {
   // One turn: the stretches of direct edits (from the files before the first edit to the files before a plan step), and what tools printed
   const turns = new WeakMap()
   return {
-    begin: (agent) => turns.set(agent, { ranges: [], evidence: [], reviews: 0 }),
+    begin: (agent) => turns.set(agent, { ranges: [], evidence: [], reviews: 0, attempts: 0 }),
     /** The checkpoint taken before an edit of the lead's */
     saved(agent, tree) {
       const t = turns.get(agent)
@@ -100,7 +100,7 @@ export function blindReviewer(host) {
     /** agent/turn-stopping, after the re-check: at most MAX_REVIEWS a turn, never twice on the same files */
     async stopping({ agent, signal }) {
       const t = turns.get(agent)
-      if (!t?.ranges.length || t.reviews >= MAX_REVIEWS || !host.wanted(agent)) return
+      if (!t?.ranges.length || t.attempts >= MAX_REVIEWS * 2 || t.reviews >= MAX_REVIEWS || !host.wanted(agent)) return
       const cwd = await host.cwd({ agent, signal })
       const now = await host.verdict(cwd, String(agent.id))
       // A failing check already says the work isn't done
@@ -109,17 +109,31 @@ export function blindReviewer(host) {
         t.waited = true
         return
       }
-      const tree = await host.snapshot(cwd, agent)
-      if (!tree || tree === t.reviewed) return
+      const unavailable = tree => {
+        t.attempts++
+        host.keep(agent, cwd, reviewEntry("outside the plan", undefined, { blind: true, tree, files: 0, attempt: t.attempts, completed: t.reviews }))
+      }
+      const tree = await Promise.resolve().then(() => host.snapshot(cwd, agent)).catch(() => undefined)
+      if (!tree) return unavailable(tree)
+      if (tree === t.reviewed) return
       const ranges = t.ranges.map((r) => ({ from: r.from, to: r.to ?? tree })).filter((r) => r.from !== r.to)
-      const files = (await host.changes(cwd, ranges)).filter((f) => !GENERATED.test(f.path))
+      let files
+      try {
+        files = (await host.changes(cwd, ranges)).filter((f) => !GENERATED.test(f.path))
+      } catch {
+        return unavailable(tree)
+      }
       const changed = [...new Set(files.map((f) => f.path))]
       if (changed.length < MIN_FILES) return
-      t.reviewed = tree
-      t.reviews++
-      const defects = await host.ask(agent, blindPrompt({ words: host.words(agent), changed, diff: diffExcerpt(files), evidence: t.evidence }), signal).catch(() => undefined)
+      t.attempts++
+      const diff = diffExcerpt(files)
+      const defects = await host.ask(agent, blindPrompt({ words: host.words(agent), changed, diff, evidence: t.evidence }), signal).catch(() => undefined)
       if (signal?.aborted) return
-      host.keep(agent, cwd, reviewEntry("outside the plan", defects, { blind: true, tree, files: changed.length }))
+      if (defects) {
+        t.reviewed = tree
+        t.reviews++
+      }
+      host.keep(agent, cwd, reviewEntry("outside the plan", defects, { blind: true, tree, files: changed.length, ...(t.attempts !== t.reviews && { attempt: t.attempts, completed: t.reviews }), ...(incompleteDiff(diff) && { incomplete: true }) }))
       const major = (defects ?? []).filter((d) => d.severity === "major")
       if (major.length) host.steer(agent, notice(major, t.reviews === MAX_REVIEWS))
     },

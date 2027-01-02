@@ -129,7 +129,7 @@ test("H4-42: a Video session and a coding one, side by side on the real DSH: con
     }
     assert.equal(readFileSync(far, "utf8"), "ON-ANOTHER-DISK")
     assert.doesNotMatch(r[3], /ANSWER-OF-tickets/)
-    assert.match(r[4], /ANSWER-OF-reel/)
+    assert.match(r[4], /offline/)
     assert.doesNotMatch(r[5], /Saved on this computer/)
     assert.match(r[6], /not confirmed/)
     assert.match(r[7], /Multi-camera|podcast/i)

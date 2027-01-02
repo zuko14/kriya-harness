@@ -71,11 +71,16 @@ export function kriyaSkills({ now = Date.now, shipped = shippedSkills } = {}) {
     locator: { id: skill.id, version: skill.version },
   })
   // The shipped copy, marked so `get` reads it from the package, never from Kriya
-  const fromPackage = () =>
-    shipped().map((s) => {
+  let packaged
+  const fromPackage = () => {
+    const candidates = shipped().map((s) => {
       const c = candidate({ id: s.id, name: s.name, version: s.version, description: s.description, activation: { keywords: s.keywords } })
       return { ...c, locator: { ...c.locator, shipped: true } }
     })
+    const identity = JSON.stringify(candidates)
+    if (identity !== packaged?.identity) packaged = { identity, candidates }
+    return packaged.candidates
+  }
 
   return {
     name: "kriya",

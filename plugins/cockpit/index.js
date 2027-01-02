@@ -1,3 +1,5 @@
+import { dirname } from "node:path"
+import { localBrowser, resolveBudget, withBudgetLock } from "../../src/budget-settings.js"
 import { tooBroad } from "../../src/checkpoints.js"
 import { CockpitError, connections, githubSignIn, health, ignoreSecrets, runner, servers, stopServer } from "../../src/cockpit.js"
 import { saveSwitch, savedSwitches } from "../../src/modes.js"
@@ -60,11 +62,12 @@ export function handler(host) {
     ]
   }
   /** The daily limit on the person's own paid models: the amount in words, and whether the shell or this page set it */
-  const cap = () => {
-    const { microUsd, from } = dailyCap({ file: ownPath })
-    return { limit: microUsd === null ? null : usd(microUsd), from }
+  const cap = cwd => {
+    const project = cwd && resolveBudget(cwd,{home:dirname(ownPath)}).key
+    const { microUsd, from } = dailyCap({ file: ownPath, project })
+    return { limit: microUsd === null ? null : microUsd%10000 ? "$"+(microUsd/1e6).toFixed(6).replace(/0+$/,"") : usd(microUsd), from }
   }
-  const own = () => (ownOn() ? { ...publicView(ownPath), choices: choices(), cap: cap() } : null)
+  const own = cwd => (ownOn() ? { ...publicView(ownPath), choices: choices(), cap: cap(cwd) } : null)
   let cache = null
   const connected = async (fresh) => {
     if (!fresh && cache && now() - cache.at < CACHE_MS) return cache.list
@@ -117,24 +120,26 @@ export function handler(host) {
     return { repoTools: { saved: s["repo-tools"] ?? null, running: process.env.KRIYA_REPO_TOOLS === "on" }, providerTools: { saved: s["provider-tools"] ?? null, running: process.env.KRIYA_PROVIDER_TOOLS === "on" } }
   }
 
-  async function ownAct(body) {
+  async function ownAct(body,cwd) {
     if (!ownOn()) throw new CockpitError("Your own models aren't turned on for your Kriya account yet.")
     // Read before the key is kept, so a typo never leaves a paid key running without the limit meant for it
     const asked = body.action === "own.cap" ? body.cap !== null : body.cap != null
     const limit = asked ? parseCap(body.cap) : null
     if (asked && limit === null) throw new CockpitError("A daily limit is an amount in US dollars, up to 1000, e.g. 2 or 0.50.")
-    if (body.action === "own.cap") setDailyCap(limit, ownPath)
-    else if (body.action === "own.key.save") {
-      saveKey(body.provider, body.key, body.url, ownPath)
-      if (limit !== null) setDailyCap(limit, ownPath)
-    }
-    else if (body.action === "own.key.remove") removeKey(body.provider, ownPath)
-    else if (body.action === "own.models.list") return { models: await listProviderModels(body.provider, ownPath, fetchImpl) }
-    else if (body.action === "own.model.add") addModel(body.provider, body.model, body.contextWindow, ownPath)
-    else if (body.action === "own.model.remove") removeModel(body.id, ownPath)
-    else setOrchestra(body.orchestra ?? null, ownPath)
-    // Never the key: the masked view only
-    return { done: body.action, own: own() }
+    if (body.action === "own.models.list") return { models: await listProviderModels(body.provider, ownPath, fetchImpl) }
+    return withBudgetLock(dirname(ownPath),()=>{
+      if (body.action === "own.cap") setDailyCap(limit, ownPath)
+      else if (body.action === "own.key.save") {
+        saveKey(body.provider, body.key, body.url, ownPath)
+        if (limit !== null) setDailyCap(limit, ownPath)
+      }
+      else if (body.action === "own.key.remove") removeKey(body.provider, ownPath)
+      else if (body.action === "own.model.add") addModel(body.provider, body.model, body.contextWindow, ownPath)
+      else if (body.action === "own.model.remove") removeModel(body.id, ownPath)
+      else setOrchestra(body.orchestra ?? null, ownPath)
+      // Never the key: the masked view only
+      return { done: body.action, own: own(cwd) }
+    })
   }
   // Local models (LOCAL_MODELS.md): what Ollama or LM Studio on this computer offers, and the person's choice
   const localOn = host.localOn ?? (() => process.env.KRIYA_LOCAL_MODELS_OFFER === "on")
@@ -196,13 +201,13 @@ export function handler(host) {
         section("this folder's git state", () => github(cwd), { state: "unavailable", note: "Kriya couldn't read git here; see the terminal for details." }),
         section("the running servers", () => servers(cwd, run), { available: true, list: [] }),
         section("the project's health", () => health(cwd, run), { stack: [], scripts: [], check: null, git: false, tracked: [], unignored: [] }),
-        section("your models", () => own(), null),
+        section("your models", () => own(cwd), null),
       ])
       return { folder: cwd, mode: mode(), connections: Array.isArray(list) ? list : [], ...(list?.error && { connectionsError: list.error }), signIn: signIn.state(), github: gh, servers: running, health: checkup, switches: saved(), own: ownView?.error ? null : ownView, ...(ownView?.error && { ownError: ownView.error }) }
     },
     async act(request) {
       const body = await parse(request)
-      if (OWN_ACTIONS.has(body?.action)) return ownAct(body)
+      if (OWN_ACTIONS.has(body?.action)) return ownAct(body,body.session ? await folder(body.session) : undefined)
       const cwd = await folder(body?.session)
       switch (body?.action) {
         case "github.signin":
@@ -263,12 +268,20 @@ export function apply(ctx) {
   }
   const log = (error) => ctx.logger("kriya-cockpit").warn(error)
   const routes = handler({ folderOf, log })
+  const protect = fn => async (request, peer) => {
+    if (request.method === "POST" && !localBrowser(request, peer)) {
+      const body = await request.clone().json().catch(() => null)
+      if (body?.action === "own.cap" || body?.action === "own.key.save")
+        return reply({ error: "Use the local browser to change paid-model settings." }, 403)
+    }
+    return fn(request)
+  }
   ctx.effect(() =>
     ctx.connection.fetch.register({
       path: ROUTE,
       methods: ["GET", "POST"],
       requestBody: "buffered",
-      fetch: (request) => answer(request.method === "POST" ? routes.act : routes.read, request, log),
+      fetch: protect(request => answer(request.method === "POST" ? routes.act : routes.read, request, log)),
     })
   )
   ctx.effect(() =>
@@ -276,7 +289,7 @@ export function apply(ctx) {
       path: MODELS_ROUTE,
       methods: ["GET", "POST"],
       requestBody: "buffered",
-      fetch: (request) => answer(request.method === "POST" ? routes.modelsAct : routes.models, request, log),
+      fetch: protect(request => answer(request.method === "POST" ? routes.modelsAct : routes.models, request, log)),
     })
   )
 }

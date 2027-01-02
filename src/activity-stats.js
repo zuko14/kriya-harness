@@ -3,7 +3,9 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, rea
 import { basename, join } from "node:path"
 import { setImmediate as breathe } from "node:timers/promises"
 
-import { activityDir, HISTORY, LEDGER_VERSION, ledgerLine } from "./activity-ledger.js"
+import { lineage, activityDir, HISTORY, LEDGER_VERSION, ledgerLine } from "./activity-ledger.js"
+import { cohort } from "./route-policy.js"
+import { digest } from "./local-transaction.js"
 import { PROVIDERS } from "./own-models.js"
 import { kriyaHome, writeAtomic } from "./paths.js"
 import { readRecord, runsDir } from "./runrecord.js"
@@ -28,7 +30,9 @@ const maybe = (v, ok) => v === undefined || ok(v)
 
 const SHAPES = {
   request: (e) => text(e.session) && text(e.role) && text(e.where) && text(e.model) && ["input", "output", "read", "write", "estimate", "turn"].every((k) => maybe(e[k], int)) && ["helper", "project", "name", "mode", "id", "ended", "phase"].every((k) => maybe(e[k], text)) && (e.input === undefined) === (e.output === undefined),
-  answer: (e) => text(e.provider) && text(e.model) && int(e.input) && int(e.output) && ["read", "write", "thinking", "cost"].every((k) => maybe(e[k], int)) && maybe(e.id, text),
+  answer: (e) => text(e.provider) && text(e.model) &&
+    ((int(e.input) && int(e.output)) || (["uncounted", "failed", "aborted"].includes(e.outcome) &&
+      ["input", "output", "read", "write", "thinking", "cost"].every(k => e[k] === undefined))) && ["read", "write", "thinking", "cost"].every((k) => maybe(e[k], int)) && maybe(e.id, text),
   turn: (e) => text(e.session) && int(e.turn) && text(e.how) && maybe(e.ms, int) && ["project", "name", "mode", "phase"].every((k) => maybe(e[k], text)) && maybe(e.checks, (c) => Array.isArray(c) && c.every((r) => Array.isArray(r) && int(r[0]) && (r[1] === 0 || r[1] === 1) && int(r[2]))),
 }
 
@@ -42,13 +46,14 @@ export function readLine(line) {
   }
   if (!e || typeof e !== "object" || !int(e.t) || !Number.isSafeInteger(e.z) || Math.abs(e.z) > 24 * 60 || typeof e.kind !== "string" || !int(e.v)) return "bad"
   if (e.v > LEDGER_VERSION || !Object.hasOwn(SHAPES, e.kind)) return "newer"
-  return SHAPES[e.kind](e) ? e : "bad"
+  return maybe(e.requestId,text) && SHAPES[e.kind](e) ? e : "bad"
 }
 
 const NEWLINE = 10
 const LEDGER_FILE = /^\d{4}-\d\d\.jsonl$/
 const positions = new WeakMap()
 const askPositions = new WeakMap()
+const evidence = new WeakMap()
 const fresh = () => ({ size: 0, mtime: 0, ino: 0, at: 0, mark: "", events: [], bad: 0, newer: 0, torn: false })
 const markOf = (buffer) => createHash("sha256").update(buffer).digest("hex")
 
@@ -194,7 +199,7 @@ export const dayNumber = (value) => {
 
 /**
  * The two halves of each request joined: DSH's line (whose, which task, tokens) and the relay's (the provider's cost).
- * By the provider's answer id, the nearest in time, each half once; without an id, by equal counts within a minute.
+ * Match local identities first. Legacy records fall back to provider IDs or unique model and count evidence.
  */
 export function joinRequests(events) {
   const byId = new Map()
@@ -222,22 +227,62 @@ export function joinRequests(events) {
   const asks = []
   const requests = events.filter((e) => e.kind === "request")
   const pairs = new Map()
-  for (const r of requests) {
-    const hit = r.id && byId.has(r.id) ? nearest(byId.get(r.id), r.t, PAIR_MS) : undefined
-    if (hit) (hit.used = true), pairs.set(r, hit.e)
+  const unique = (items,key) => {
+    const found=new Map()
+    for (const item of items) {
+      const id=key(item)
+      if (id) found.set(id,found.has(id) ? null : item)
+    }
+    return found
+  }
+  const byRequest = unique(answers, a => a.e.requestId)
+  for (const [id, r] of unique(requests, r => r.requestId)) {
+    const a = byRequest.get(id)
+    if (!a || !r || (a.e.id && r.id && a.e.id!==r.id)) continue
+    a.used = true
+    pairs.set(r, a.e)
   }
   for (const r of requests) {
-    if (pairs.has(r) || r.id || r.where === "kriya" || r.input === undefined || r.old) continue
-    const prompt = r.input + (r.read ?? 0) + (r.write ?? 0)
-    const hit = nearest(around(r.t), r.t, PAIR_BY_COUNT_MS, (a) => a.input === prompt && a.output === r.output)
+    if (r.requestId) continue
+    const hit = r.id && byId.has(r.id) ? nearest(byId.get(r.id), r.t, PAIR_MS,a=>!a.requestId) : undefined
     if (hit) (hit.used = true), pairs.set(r, hit.e)
+  }
+  // Old records without a relay identity need a unique match in both
+  // directions. A stop carries no usage, so never transfer price by time.
+  const candidates = new Map()
+  const contenders = new Map()
+  for (const r of requests) {
+    if (r.id || r.requestId || r.where==="kriya" || r.old) continue
+    const prompt = r.input + (r.read ?? 0) + (r.write ?? 0)
+    const matches = around(r.t).filter(hit => {
+      const a = hit.e
+      if (hit.used || a.requestId) return false
+      const brand = PROVIDERS.find(p => p.id === a.provider)?.name
+      if ((r.where === "local") !== (a.provider === "local")) return false
+      const local = r.where === "local" && r.model?.endsWith(" · " + a.model)
+      if (!local && r.model !== a.model && r.model !== brand + " · " + a.model) return false
+      if (r.input!==undefined) return a.input===prompt && a.output===r.output
+      return r.where==="own" && r.ended==="stopped" && a.outcome==="aborted" &&
+        a.input===undefined && a.output===undefined && a.cost===undefined && a.t<=r.t && r.t-a.t<=5
+    })
+    for (const a of matches) contenders.set(a,(contenders.get(a)??0)+1)
+    if (matches.length===1) candidates.set(r,matches[0])
+  }
+  for (const [r,a] of candidates) if (contenders.get(a)===1) {
+    a.used = true
+    pairs.set(r, a.e)
   }
   for (const r of requests) {
     const ask = one(r, pairs.get(r))
+    evidence.set(ask, { request:r, answer:pairs.get(r), candidates:r.requestId ? undefined : byId.get(r.id)?.filter(hit=>!hit.e.requestId) })
     if (positions.has(r)) askPositions.set(ask, positions.get(r))
     asks.push(ask)
   }
-  for (const a of answers) if (!a.used) asks.push(one(undefined, a.e))
+  for (const a of answers) if (!a.used) {
+    const ask = one(undefined, a.e)
+    evidence.set(ask, { answer:a.e })
+    asks.push(ask)
+  }
   return asks.sort((a, b) => a.t - b.t)
 }
 
@@ -249,14 +294,16 @@ function one(r, a) {
   const [, brand, plain] = (!a && where !== "kriya" && /^(.+?) · (.+)$/.exec(r.model)) || []
   const by = where === "local" ? provider.local : a ? a.provider : (PROVIDERS.find((p) => p.name === brand || (p.id === "custom" && brand === "Custom"))?.id ?? provider[where])
   const model = a?.model ?? plain ?? r.model
-  const counted = Boolean(a) || r.input !== undefined
+  const counted = a?.input !== undefined || r?.input !== undefined
   // DSH leaves a zero cache count out; the provider's own answer, or Kriya's gateway, says which it is
   const read = a?.read ?? r?.read ?? (where === "kriya" && counted ? 0 : undefined)
   const write = a?.write ?? r?.write ?? 0
-  const prompt = a ? a.input : (r.input ?? 0) + (r.read ?? 0) + (r.write ?? 0)
+  const prompt = a?.input ?? ((r?.input ?? 0) + (r?.read ?? 0) + (r?.write ?? 0))
   const kind = !counted ? "uncounted" : where === "local" ? "local" : a?.cost !== undefined ? "reported" : r?.estimate !== undefined && !a ? "estimated" : "unpriced"
   return {
     t: from.t,
+    ...(a?.transport && {transport:a.transport,providerOutcome:a.providerOutcome}),
+    billing: a?.billing ?? (kind==="uncounted" ? "unpriced" : kind),
     ...localTime(from.t, from.z),
     session: r?.session,
     turn: r?.turn,
@@ -380,8 +427,8 @@ export function phaseUse(asks) {
  * later still join.
  * @returns {{ kind: "reported" | "estimated" | "local" | "unpriced", microUsd?: number } | undefined}
  */
-export function builderSpend(asks, { session, from, to, fromMark, toMark }) {
-  const mine = asks.filter((a) => {
+function builders(asks, { session, from, to, fromMark, toMark }) {
+  return asks.filter((a) => {
     if (a.role !== "builder" || a.session !== session) return false
     if (fromMark && toMark) {
       const pos = askPositions.get(a)
@@ -389,8 +436,74 @@ export function builderSpend(asks, { session, from, to, fromMark, toMark }) {
     }
     return a.t >= from && a.t <= to
   })
+}
+
+function attribution(ask, context) {
+  const { request, answer, candidates } = evidence.get(ask) ?? {}
+  if (!candidates?.length) return [lineage(request, answer, context)]
+  // Multiple possible providers cannot be disambiguated by timestamp.
+  if (new Set(candidates.map(a => a.e.provider)).size > 1) return [lineage(request, null, context)]
+  return candidates.map(a => lineage(request, a.e, context))
+}
+
+export function builderLineage(asks, window, context) {
+  return builders(asks, window).flatMap(ask => attribution(ask, context))
+}
+
+// Rebuild the full shadow report from existing records after a restart. A turn
+// includes the lead, builders and all other helpers, including failed calls.
+// Unattributed answers can only be ignored if they duplicate a scoped reply.
+export function taskReport({ asks, turns, health = {} }) {
+  const rows = []
+  const seen = new Set(), replies = new Set()
+  let partial = Boolean(health.bad?.length || health.newer || health.unreadable?.length || health.ahead)
+  for (const ask of asks) {
+    const { request, candidates } = evidence.get(ask) ?? {}
+    if (!request) continue
+    for (const a of candidates ?? []) replies.add(a.e)
+    const key = request.session + "\n" + request.turn
+    const turn = turns.get(key)
+    if (!turn || request.old || !Number.isSafeInteger(request.turn)) partial = true
+    seen.add(key)
+    const task = digest([request.session,request.turn])
+    const parent = request.helper ? digest([task,request.session]) : null
+    const attempt = digest([task,request.helper ?? request.session])
+    const verified = turn?.how === "done" && ["passed","retried"].includes(outcomeOf(turn))
+    const verdictHash = verified ? digest([task,turn.checks]) : null
+    rows.push(...attribution(ask,{task,attempt,parent,verdictHash}))
+  }
+  for (const ask of asks) {
+    const e = evidence.get(ask)
+    if (!e?.request && !replies.has(e?.answer)) partial = true
+  }
+  if ([...turns.keys()].some(key => !seen.has(key))) partial = true
+  const report = cohort(rows)
+  return { ...report, rows, ratio:partial ? null : report.ratio }
+}
+
+export function builderSpend(asks, window) {
+  const mine = builders(asks,window)
   if (!mine.length) return undefined
-  const kind = mine.every((a) => a.kind === mine[0].kind) ? mine[0].kind : "unpriced"
+  // Equal legacy charges may be added within one exclusive byte range
+  // without inventing any individual request identities. Never include
+  // another session, a stopped request or a reply outside those marks.
+  if (window.fromMark && window.toMark && mine.every(a => a.kind === "unpriced" && a.counted && a.where === "own")) {
+    const within = event => {
+      const pos = positions.get(event)
+      return pos && pos.start >= (window.fromMark[pos.file] ?? 0) && pos.end <= (window.toMark[pos.file] ?? 0)
+    }
+    const batch = asks.map(a => evidence.get(a)).filter(e => e && within(e.request ?? e.answer))
+    const requests = batch.filter(e => e.request).map(e => e.request)
+    const replies = batch.filter(e => !e.request).map(e => e.answer)
+    const first = requests[0]
+    if (mine.length > 1 && requests.length === mine.length && replies.length === mine.length &&
+        requests.every(r => !r.id && !r.requestId && !r.ended && r.helper === first.helper && r.model === first.model &&
+          r.input === first.input && r.output === first.output && !r.read && !r.write && r.t === first.t) &&
+        replies.every(a => !a.id && !a.requestId && !a.byok && a.provider === replies[0].provider && a.model === first.model &&
+          a.input === first.input && a.output === first.output && a.t === first.t && Number.isSafeInteger(a.cost) && a.cost === replies[0].cost))
+      return { kind: "reported", microUsd: replies.reduce((total, a) => total + a.cost, 0) }
+  }
+  const kind = mine.every((a) => !a.byok && a.kind === mine[0].kind) ? mine[0].kind : "unpriced"
   if (kind === "reported" || kind === "estimated") return { kind, microUsd: mine.reduce((n, a) => n + a.money, 0) }
   return { kind: kind === "local" ? "local" : "unpriced" }
 }
@@ -730,3 +843,6 @@ export function rowText(by, row) {
   if (by === "session") return `${row.project ?? "?"}, session ${shortOf(row.key)}`
   return `${row.project ?? "?"}, session ${shortOf(row.session)}, task ${row.turn}`
 }
+
+// Process-local only. Never join line fingerprints or inferred token costs to the ledger.
+export { overlapTotals } from "./result-overlap.js"
