@@ -1,5 +1,42 @@
 # Kriya Harness release notes
 
+## 4.1.1
+
+Core reliability patch release on top of 4.1.0 (PR #56, `213d922`) fixing five
+bugs surfaced in a live paid-model session (`bd7caf33`) — zero new runtime
+modules, zero new switches (**67** unique), zero DSH edits, zero dependency
+changes, Editing Studio untouched.
+
+### What changed
+
+- **Gateway `402` fail-fast & clean reporting (`src/gateway-proxy.js`):**
+  Parses OpenRouter `402` JSON structurally so `in_flight_budget_exhausted`
+  inside `previous_errors` no longer triggers retries on `weight_exceeds_budget`
+  or credit refusals; bounds true settling retries to 4 per key/minute with a
+  4 s maximum wait (avoiding ~122–130 s sleeps that expired prompt KV caches);
+  emits one terminal `report()` per `402` while preserving `pause()` behavior.
+- **Monorepo `onOriginals` intact packages & `pnpm` symlinks (`src/verify.js`):**
+  Validates paths before scanning packages, preserves untracked workspace
+  packages intact (including sibling `tsconfig.json`/configs and valid internal
+  `pnpm` symlinks via `realpathSync.native` checked against `safeRealpath`),
+  and drops broken or escaping links.
+- **Safe temporary `cd`/copy handling (`src/data-undo.js`):**
+  Allows harmless `/tmp` copies (e.g. `cd /tmp && mkdir -p ... && cp ...`) and
+  safe `mktemp` cleanup when no project SQLite DB exists, while keeping
+  destructive SQLite and outside-scope protections intact.
+- **Honest builder interruption reporting (`src/loop.js`):**
+  Uses real step/token/cost activity and `402`/credit refusal detection so a
+  builder that ran steps or spent money is never reported as stopping before
+  changing any file.
+- **Decision-replay tool boundary closure (`plugins/loop/index.js`):**
+  Calls `step("final", status)` on every tool boundary exit (`ok`, `reject`,
+  `block`, `error`, `abort`, and cancelled `grant` as `"stopped"`).
+- **Full harness-root confinement & short sandbox helper (`plugins/keyguard/index.js`, `src/starter.js`, `src/scenario.js`):**
+  Guards the harness package root (excluding `node_modules`) while keeping
+  ordinary user workspaces readable, and replaces the ~7.4 KB base64 command
+  line with an exclusive SHA-256-verified temporary workspace helper (`558`
+  chars for typical args) removed in `finally`.
+
 ## 4.1.0
 
 Hardening, integrity, accounting, evidence, Video Agent delivery, rollout
