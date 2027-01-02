@@ -3,7 +3,6 @@ import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, sta
 import { createServer } from "node:http"
 import { builtinModules } from "node:module"
 import { extname, join } from "node:path"
-import { fileURLToPath } from "node:url"
 
 import { errorLine } from "./failure.js"
 import { kriyaHome, writeAtomic } from "./paths.js"
@@ -85,7 +84,12 @@ export const plain = (output, root) => {
 }
 
 const quoted = (path) => (process.platform === "win32" ? `& "${path}"` : `'${path.replaceAll("'", "'\\''")}'`)
-export const appCommand = (app) => `${quoted(process.execPath)} ${quoted(fileURLToPath(new URL("../bundle/starter-app.js", import.meta.url))).replace(/^& /, "")} ${Buffer.from(JSON.stringify({ seconds: APP_SECONDS, ...app })).toString("base64url")}`
+// The sandbox cannot read the harness package. Load the self-contained helper before entering it.
+export const appCommand = (app) => {
+  const helper = readFileSync(new URL("../bundle/starter-app.js", import.meta.url), "base64")
+  const args = Buffer.from(JSON.stringify({ seconds: APP_SECONDS, ...app })).toString("base64url")
+  return `${quoted(process.execPath)} --import "data:text/javascript;base64,${helper}" -e 0 starter-app ${args}`
+}
 
 /** What bundle/starter-app.js said about an app */
 export function toldBy(r, root) {

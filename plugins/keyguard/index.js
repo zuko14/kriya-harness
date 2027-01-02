@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { readFileSync, statSync } from "node:fs"
+import { readdirSync, readFileSync, statSync } from "node:fs"
 import { RULES_DIR } from "../../src/rules.js"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
@@ -178,7 +178,8 @@ export const PROTECTED_DIRS = Object.freeze([RULES_DIR, "memory", "trust", "side
 const STORE = new RegExp(`\\.kriya(?:\\\\|/)+(?:${PROTECTED_DIRS.join("|")})(?![\\w.-])`)
 const STORE_ANY_CASE = new RegExp(STORE.source, "i")
 
-const privateRoots = home => [...new Set([home, join(homedir(), ".kriya"), join(import.meta.dirname, "../../src")].map(safeRealpath))]
+const harness = safeRealpath(join(import.meta.dirname, "../.."))
+const privateRoots = home => [...new Set([home, join(homedir(), ".kriya"), harness].map(safeRealpath))]
 
 /** A tool call that names one of Kriya's stores under ~/.kriya: refused */
 export function storeGuard(exec, home = kriyaHome(), platform = process.platform) {
@@ -191,8 +192,12 @@ export function storeGuard(exec, home = kriyaHome(), platform = process.platform
     return "Only the person can access budget settings and paid-model controls."
   const named = (foldsCase(platform) ? STORE_ANY_CASE : STORE).test(raw) || homesOf(home, fold).some((at) => PROTECTED_DIRS.some((d) => args.includes(`${at}/${d}`) || args.includes(`${at}\\\\${d}`)))
   const cwd = exec?.agent?.session?.header?.cwd ?? tmpdir()
+  // An approved CLI invocation executes the entry point. Still check every argument after it.
+  const cli = `"${process.execPath}" "${join(harness, "bin", "kriya.js")}" mcp add `
+  if (exec.name === "bash" && exec.arguments?.sandbox_permissions === "danger-full-access" && exec.arguments.command?.startsWith(cli))
+    exec = { ...exec, arguments: { ...exec.arguments, command: exec.arguments.command.slice(cli.length) } }
   const owned = privateRoots(home)
-  if (!named && (neverGuard(exec, cwd, [...owned, join(cwd, ".kriya", RULES_DIR)]) || /(?:^|["\\/\s])kriya-harness[\\/]+src(?![\w.-])|(?:~|\$HOME)[\\/]+\.kriya(?:[\\/]|")/i.test(raw)))
+  if (!named && (neverGuard(exec, cwd, [...owned, join(cwd, ".kriya", RULES_DIR)]) || /(?:^|["\s])(?:\.\.[\\/]+)+kriya-harness(?=[\\/"\s]|$)|(?:~|\$HOME)[\\/]+\.kriya(?:[\\/]|")/i.test(raw)))
     return "Harness internals and owner stores are private."
   return named ? "Kriya keeps its memory, hook trust, side answers, web browser profile, project journal, linked repositories, kept jobs, replayed scenarios, campaigns, Video library and records of what was sent and spent out of the agent's reach: no tool reads or changes them." : undefined
 }
@@ -247,7 +252,7 @@ export function apply(ctx) {
   // H4-15: here, not in plugins/long-jobs, so it holds with that switch off too
   // HXR-161: nor is the shell's marker taken away, which would make the person's commands the agent's
   const shellGuard = ({ name, arguments: given }) => (!["bash", "pwsh"].includes(name) ? undefined : keepsJob(given?.command) ? KEPT : hidesSession(given?.command) ? HIDDEN_SESSION : undefined)
-  ctx.tools.guard((exec) => fileGuard(exec) ?? storeGuard(exec) ?? shellGuard(exec) ?? project.guard(exec))
+  ctx.tools.guard((exec) => fileGuard(exec) ?? shellGuard(exec) ?? storeGuard(exec) ?? project.guard(exec))
 
   // Harness 4.0 H4-07. The never-send list: refused by name, closed to the shell, taken out of results and requests.
   // With an empty list none of the three changes anything
@@ -295,7 +300,10 @@ export function apply(ctx) {
     const guarded = async (...args) => {
       const launch = await confine.apply(sandbox, args)
       const checked = confinedExecution(launch, { root: launch?.cwd ?? args[0]?.cwd ?? process.cwd(), operationClass: "shell" })
-      return wallAround(checked, privateRoots(kriyaHome()))
+      // Keep the installed DSH code runner executable. Hide every package entry beside dependencies.
+      const roots = privateRoots(kriyaHome()).filter(path => path !== harness)
+      const entries = readdirSync(harness).filter(name => name !== "node_modules")
+      return wallAround(checked, [...roots, ...entries.map(name => join(harness, name))])
     }
     sandbox.confine = guarded
     wallInstalled = () => sandbox.confine === guarded

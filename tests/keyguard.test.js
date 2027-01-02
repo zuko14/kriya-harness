@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 
-import { fileGuard, REDACTED, redactHook, redactKeys, secretHashes } from "../plugins/keyguard/index.js"
+import { storeGuard, fileGuard, REDACTED, redactHook, redactKeys, secretHashes } from "../plugins/keyguard/index.js"
 
 // KG-*: every secret Kriya keeps in its home stays out of the model's reach, not only own-model keys
 
@@ -41,4 +41,14 @@ test("KG-03: an empty Kriya home redacts nothing and costs nothing", () => {
   const home = mkdtempSync(join(tmpdir(), "kriya-kg-"))
   const hashes = secretHashes(home)()
   assert.equal(hashes.size, 0)
+})
+
+test("the harness package is private while similar project paths remain readable", () => {
+  const cwd = join(tmpdir(), "kriya-harness-demo")
+  const denied = path => storeGuard({ name: "read", agent: { session: { header: { cwd } } }, arguments: { path } })
+  for (const path of ["plugins/loop/index.js", "bin/kriya.js", "tests/keyguard.test.js", "scripts/check.js", "bundle/index.js", "package.json"])
+    assert.ok(denied(join(import.meta.dirname, "..", path)), path)
+  assert.ok(denied("..\\kriya-harness\\plugins\\loop\\index.js"))
+  for (const path of ["src/index.js", "plugins/loop/index.js", "package.json", "../kriya-harness-app/src/index.js", "kriya-harness/src/index.js"])
+    assert.equal(denied(path), undefined, path)
 })
