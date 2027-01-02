@@ -1,8 +1,5 @@
 import { createServer } from "node:http"
-import { join } from "node:path"
-import { pathToFileURL } from "node:url"
-
-import { ROOT } from "../helpers.js"
+import { readFileSync } from "node:fs"
 
 // A provider of the person's own, on this machine: scripted answers, one cost for each, and which builder asked. A
 // preload sends the custom provider's https address to it, so no certificate tool is needed and it works on Windows too.
@@ -35,5 +32,8 @@ export async function fakeProvider(script, cost = 0) {
   return { seen, url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((done) => server.close(done)) }
 }
 
+// Sandboxed child processes cannot read the harness package, including this fixture.
+const preload = readFileSync(new URL("./to-provider.mjs", import.meta.url), "base64")
+
 /** Sends the custom provider's https address to the loopback fake, in `kriya` and what it starts */
-export const toFake = (provider) => ({ NODE_OPTIONS: `--import=${pathToFileURL(join(ROOT, "tests", "fixtures", "to-provider.mjs")).href}`, KRIYA_TEST_PROVIDER: `${HOST} ${provider.url}` })
+export const toFake = (provider) => ({ NODE_OPTIONS: `--import=data:text/javascript;base64,${preload}`, KRIYA_TEST_PROVIDER: `${HOST} ${provider.url}` })

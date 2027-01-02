@@ -256,3 +256,19 @@ test("LG-SW-02: local environment guidance is on by default and says to start Do
   }
   assert.match(devenvGuidance("darwin"), /`open -g -a Docker`/)
 })
+
+test("unchanged files do not erase builder work or turn a credit refusal into a retry", async () => {
+  freshHome()
+  const cwd = project()
+  for (const [sessionId, details] of [["work", {}], ["paid", { cost: 0.0854 }], ["credit", { error: "HTTP 402" }]]) {
+    savePlan(cwd, sessionId, PLAN)
+    const spawn = async (_, label, live) => {
+      if (sessionId === "work") live.entered = 53
+      return { stopReason: "error", output: [], ...details }
+    }
+    const result = await runStep({ cwd, sessionId, n: 1, spawn, guard: { snapshot: async () => "same" },
+      verify: checker(cwd, sessionId, { exitCode: 0, timedOut: false, output: "" }) })
+    assert.equal(result.status, sessionId === "credit" ? "blocked" : "pass")
+    assert.doesNotMatch(result.note ?? "", /before changing any file/)
+  }
+})

@@ -241,3 +241,29 @@ test("Audit H41-06 a reused call ID from a secret read never counts as public hi
   assert.equal(row.historyBytes, 0)
   assert.equal(row.coverage, "partial")
 })
+
+test("tool replay records one final status on each exit", async t => {
+  const { waveDEngines } = await import("../plugins/loop/index.js")
+  const { readCapture, replay } = await import("../src/decision-replay.js")
+  const home = mkdtempSync(join(tmpdir(), "tool-replay-"))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const hooks = {}
+  const env = { KRIYA_RUN_RECORD: "on" }
+  waveDEngines({ on: (name, fn) => { hooks[name] = fn } }, { home, env })
+  for (const kind of ["ok", "reject", "block", "error", "abort"]) {
+    const session = { id: kind, header: { cwd: process.cwd() } }
+    const controller = new AbortController()
+    const call = hooks["tools/pre-execute"]({ agent: { session }, signal: controller.signal }, async () => {
+      if (kind === "error") throw Error("failed")
+      if (kind === "abort") controller.abort()
+      return { kind }
+    })
+    if (kind === "error") await assert.rejects(call, /failed/)
+    else assert.equal((await call).kind, kind === "abort" ? "reject" : kind)
+    const rows = readCapture({ home, env, session: kind, cwd: session.header.cwd })
+    if (kind === "abort") assert.deepEqual([rows.at(-2).event, rows.at(-2).expectedTransition, rows.at(-1).status], ["grant", "ignored", "stopped"])
+    assert.equal(rows.at(-1).event, "final")
+    assert.deepEqual(rows.filter(r => r.event === "final").map(r => r.status), [kind === "ok" || kind === "error" ? kind : "stopped"])
+    assert.equal(replay(rows).historyDivergence, null)
+  }
+})

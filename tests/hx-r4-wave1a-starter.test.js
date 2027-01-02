@@ -9,7 +9,7 @@ import { browserTarget } from "../src/browser.js"
 import { receiptFrom, receiptMarkdown } from "../src/receipts.js"
 import { stepsProof } from "../src/proof.js"
 import { safeRealpath } from "../src/skill-switches.js"
-import { addStarter, describe, dropStarter, findingsNow, personRun, proposeStarter, readDraft, runStarter, STARTER_COMMAND, toldBy, useStarter } from "../src/starter.js"
+import { appCommand, runApp, addStarter, describe, dropStarter, findingsNow, personRun, proposeStarter, readDraft, runStarter, STARTER_COMMAND, toldBy, useStarter } from "../src/starter.js"
 import { confirmedCheck, currentVerdict, progressFiles, readProgress, sessionReport, verdict, verdictText, verifyStep } from "../src/verify.js"
 import { planTool, starterOffer, verifyTool } from "../plugins/loop/index.js"
 import { snapshot } from "../src/checkpoints.js"
@@ -365,4 +365,19 @@ test("H4-01k: an app's runner that crashed is told by its error", () => {
   assert.deepEqual(toldBy({ output: "\nError: spawn EPERM\n    at x (node:internal/y:1:1)\n\nNode.js v24.9.0\n" }), { error: "Error: spawn EPERM" })
   assert.deepEqual(toldBy({ output: "Node.js v24.9.0" }), { error: "no answer" })
   assert.deepEqual(toldBy({ output: 'x\nkriya-starter:{"answers":{}}\n' }), { answers: {} })
+})
+
+test("starter commands stay short and reject a replaced workspace helper", async () => {
+  const app = { start: "node server.js", paths: ["/", "/hi", "/health"] }
+  assert.ok(appCommand(app).length < 1024)
+  const workdir = project("server")
+  let path
+  const result = await runApp((command, options) => {
+    assert.ok(command.length < 1024)
+    path = join(workdir, command.match(/\.kriya-starter-[a-f0-9-]+/)[0])
+    writeFileSync(path, "process.exit(0)")
+    return personRun(command, options)
+  }, app, { workdir })
+  assert.match(result.output, /Starter helper changed/)
+  assert.equal(existsSync(path), false)
 })

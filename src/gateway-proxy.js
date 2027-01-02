@@ -41,8 +41,7 @@ export const RECHECK_MS = 60_000
 export const RETRY_MS = 2_000
 // A provider's "in-flight budget" refusal (OpenRouter 402): how many more times, and the longest wait between
 export const IN_FLIGHT_TRIES = 4
-// OpenRouter has asked for 120 s; past 3 minutes, the person is better told
-const IN_FLIGHT_MAX_WAIT_MS = 180_000
+const IN_FLIGHT_MAX_WAIT_MS = 4_000
 // Only non-generation reads can wait out a network outage.
 export const OUTAGE_MS = 4 * 60_000
 const OUTAGE_WAIT_MS = 15_000
@@ -240,6 +239,7 @@ export async function startGatewayProxy({ replayContext = { cwd: process.cwd(), 
   // Standalone Mode: no Kriya behind the relay; only routed models answer, anything else gets `offline`
   const origin = target ? new URL(target).origin : null
   if (!origin && !offline) throw new Error("The relay needs a Kriya address, or an offline answer")
+  const settling = new Map() // shared retry allowance per key in this relay
   const support = { on: Boolean(encode), checked: now(), pending: null }
   // Routed models: the person's own (with their key) and S-1's local model (without one)
   const table = { ...(routes ?? {}), ...(local && { [LOCAL_MODEL]: { ...local, provider: "local" } }) }
@@ -417,7 +417,8 @@ export async function startGatewayProxy({ replayContext = { cwd: process.cwd(), 
               if (!error?.paused) report(null, upstream.signal.aborted ? "aborted" : "failed")
               throw error
             }
-            if (!response.ok) report(null, "failed", response.status)
+            // Payload fallbacks are distinct attempts. Only settling retries share a failure row.
+            if (!response.ok && response.status !== 402) report(null, "failed", response.status)
             return response
           }
           try {
@@ -439,23 +440,24 @@ export async function startGatewayProxy({ replayContext = { cwd: process.cwd(), 
               payload = Buffer.from(JSON.stringify(value))
               answer = await send(payload)
             }
-            // OpenRouter's 402 in_flight_budget_exhausted: the key's credit is held by requests still running, so this
-            // one was refused before generating anything, and it settles in seconds (a real run's turn ended on it).
-            // Waits and asks again a few times; any other 402 (no credit) is passed on as it came
+            const scope = route.key || route.url
             for (let tries = 0; !local && answer.status === 402 && tries < IN_FLIGHT_TRIES; tries++) {
-              const status = answer.status
-              const text = await answer.text().catch(() => "")
-              const after = Number(answer.headers.get("retry-after"))
-              // The provider's own headers kept (retry-after, x-ratelimit-*, request ids); only the body's framing is new
-              const kept = new Headers(answer.headers)
-              kept.delete("content-length")
-              kept.delete("content-encoding")
-              if (!kept.has("content-type")) kept.set("content-type", "application/json")
-              answer = new Response(text, { status, headers: kept })
-              if (status === 402 && !/in_flight_budget_exhausted/.test(text)) break
-              const wait = Math.min(Number.isFinite(after) && after > 0 ? after * 1000 : retryMs * 2 ** tries, IN_FLIGHT_MAX_WAIT_MS)
+              const error = (await answer.clone().json().catch(() => null))?.error
+              const reason = error?.metadata?.reason ?? error?.reason ?? (typeof error?.code === "string" && error.code !== "402" ? error.code : error?.message)
+              if (typeof reason !== "string" || !/^in_flight_budget_exhausted(?::|$)/.test(reason)) break
+              const time = now()
+              let budget = settling.get(scope)
+              if (!budget || time >= budget.until) {
+                budget = { until: time + 60_000, left: IN_FLIGHT_TRIES }
+                settling.set(scope, budget)
+              }
+              const after = Number(answer.headers.get("retry-after")) * 1000
+              if (!budget.left || after > IN_FLIGHT_MAX_WAIT_MS) break
+              budget.left--
+              const wait = after > 0 ? after : Math.min(retryMs * 2 ** tries, IN_FLIGHT_MAX_WAIT_MS)
+              await answer.body?.cancel()
               log(`relay: ${route.provider} is still settling this key's other requests. Waiting ${wait} ms`)
-              await sleep(wait, undefined, { signal: upstream.signal })
+              if (wait) await sleep(wait, undefined, { signal: upstream.signal })
               answer = await send(payload)
             }
           } catch (e) {
@@ -465,6 +467,7 @@ export async function startGatewayProxy({ replayContext = { cwd: process.cwd(), 
             if (chat) return pause(null,routed.id)
             return error(502, local ? `Your local model server at ${route.url} isn't answering; start it again, or restart kriya without --local-model.` : `${new URL(route.url).host} isn't answering; try again, or choose another model.`)
           }
+          if (answer.status === 402) report(null, "failed", answer.status)
           if (chat && (answer.status === 408 || answer.status === 429 || answer.status >= 500)) return pause(answer,routed.id)
           const out = {}
           answer.headers.forEach((value, name) => {

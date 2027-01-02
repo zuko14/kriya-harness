@@ -1,6 +1,6 @@
 import { tmpdir } from "node:os"
 import { createHash, randomUUID } from "node:crypto"
-import { cpSync, mkdtempSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync, readdirSync } from "node:fs"
+import { cpSync, mkdtempSync, existsSync, lstatSync, realpathSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync, readdirSync } from "node:fs"
 import { isAbsolute, dirname, join, relative, sep } from "node:path"
 
 import { approveRuntime, missingManager, runBound, runtimeCurrent } from "./check-runtime.js"
@@ -13,7 +13,7 @@ import { passingTests } from "./test-shape.js"
 import { noteFailure } from "./rules.js"
 import { blastRadius, importGraph, targetedTests } from "./recon.js"
 import { hasBoundaryTest, newSurface, reviewDiff, sentinel } from "./sentinel.js"
-import { canonicalPath, projectRoot } from "./skill-switches.js"
+import { canonicalPath, projectRoot, safeRealpath } from "./skill-switches.js"
 import { isSource, ladder, saysNothing, silencers, weakenedTest } from "./strict.js"
 import { isTest, COLLECTS, testLines } from "./test-files.js"
 import { projectKey } from "./runrecord.js"
@@ -382,20 +382,48 @@ export async function onOriginals(cwd, paths, run, base = "HEAD") {
   liveCopies.add(copy)
   try {
     try {
-      cpSync(root, copy, { recursive: true, verbatimSymlinks: true, filter: path => path !== join(root, ".git") })
       for (const rel of paths) {
         if (isAbsolute(rel) || rel.split(/[\\/]/).some(part => !part || part === "." || part === "..")) return undefined
+      }
+      const realRoot = safeRealpath(root)
+      // Decide before restoring anything: configs and sources can precede their manifest.
+      const packages = []
+      for (const rel of paths) {
+        if (!rel.endsWith("/package.json")) continue
+        const entry = await git(root, ["--literal-pathspecs", "ls-tree", "-z", tree, "--", rel])
+        if (entry === null) return undefined
+        if (!entry) packages.push(rel.slice(0, -"package.json".length))
+      }
+      const inPackage = rel => packages.some(prefix => rel.startsWith(prefix))
+      cpSync(root, copy, { recursive: true, verbatimSymlinks: true, filter: path => {
+        if (path === join(root, ".git")) return false
+        if (!inPackage(relative(root, path).split(sep).join("/"))) return true
+        const stat = lstatSync(path, { throwIfNoEntry: false })
+        if (!stat) return false
+        if (stat.isSymbolicLink()) {
+          // pnpm links point back into the workspace. Reject broken links and escapes.
+          try {
+            const target = relative(realRoot, realpathSync.native(path))
+            return !!target && !isAbsolute(target) && target !== ".." && !target.startsWith(".." + sep)
+          } catch {
+            return false
+          }
+        }
+        return stat.isFile() || stat.isDirectory()
+      } })
+      for (const rel of paths) {
         let file = copy
         for (const part of rel.split("/")) {
           file = join(file, part)
           const stat = lstatSync(file, { throwIfNoEntry: false })
+          if (stat?.isSymbolicLink() && file === join(copy, rel) && inPackage(rel)) break
           if (stat && (stat.isSymbolicLink() || (file === join(copy, rel) ? !stat.isFile() : !stat.isDirectory()))) return undefined
         }
         const entry = await git(root, ["--literal-pathspecs", "ls-tree", "-z", tree, "--", rel])
         if (entry === null) return undefined
+        if (packages.length && (inPackage(rel) || rel === "pnpm-lock.yaml" || rel === "pnpm-workspace.yaml")) continue
         if (!entry) {
-          // Preserve new workspace package identities for dependency resolution.
-          if (!/\/package\.json$/.test(rel)) rmSync(file, { force: true })
+          rmSync(file, { force: true })
           continue
         }
         if (!/^100(?:644|755) blob /.test(entry)) return undefined

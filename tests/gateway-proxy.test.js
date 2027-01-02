@@ -198,3 +198,46 @@ test("an unencoded block with nothing new from Kriya waits, sends once more, the
   await relay.close()
   await up.close()
 })
+
+test("only current in-flight refusals share a bounded retry allowance and one terminal report", async t => {
+  const busy = "in_flight_budget_exhausted"
+  let body, status = 402, after = 0, time = Date.now(), recover = false
+  const rows = [], waits = []
+  const up = await upstream((_, res) => {
+    res.writeHead(status, { "content-type": "application/json", "retry-after": String(after) }).end(body)
+    if (recover) status = 200
+  })
+  const relay = await startGatewayProxy({ offline: "offline", retryMs: 0, now: () => time,
+    routes: { "own-1": { provider: "openrouter", model: "m", url: up.url } },
+    onAnswer: row => rows.push(row), log: line => { if (line.includes("Waiting")) waits.push(line) } })
+  t.after(async () => { await relay.close(); await up.close() })
+  const send = async (expected, count) => {
+    const before = up.seen.length
+    const res = await fetch(relay.url + "/api/harness/v1/chat/completions", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "own-1", messages: [] }) })
+    assert.equal(res.status, expected)
+    await res.text()
+    assert.equal(up.seen.length - before, count)
+    assert.equal(rows.length, 1)
+    rows.length = 0
+  }
+  for (body of [JSON.stringify({ error: { message: "weight_exceeds_budget", previous_errors: ["x".repeat(5000), busy] } }),
+    JSON.stringify({ error: { message: "Insufficient credits" } }), '{"error":{"message":"' + busy + '"']) await send(402, 1)
+  body = JSON.stringify({ error: { message: busy } })
+  after = 122
+  await send(402, 1)
+  assert.equal(waits.length, 0)
+  after = 0
+  recover = true
+  await send(200, 2)
+  recover = false
+  status = 402
+  time += 61000
+  await send(402, 5)
+  await send(402, 1)
+  assert.equal(waits.length, 5)
+  for (status of [400, 422, 429, 500]) {
+    await send(status >= 429 ? 400 : status, 1)
+    if (status >= 429) relay.outage.resume({ choice: "retry", confirmed: true })
+  }
+})

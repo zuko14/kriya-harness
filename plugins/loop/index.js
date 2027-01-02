@@ -1944,19 +1944,30 @@ export function waveDEngines(ctx, { host, folders, builders, readOnly, levels, r
   if (env.KRIYA_DIAGNOSTICS === "on") need("diagnostics", "on", "shell", "shellEnv")
   if (recordOn) ctx.on("tools/pre-execute", async (exec, next) => {
     const step = boundary({ cwd: exec.agent?.session?.header?.cwd, session: exec.agent?.session?.id, env, home }, "tool")
-    const cancel = () => step("cancel", "stopped")
+    let status = "ok"
+    const cancel = () => {
+      if (status !== "stopped") step("cancel", "stopped")
+      status = "stopped"
+    }
     exec.signal?.addEventListener("abort", cancel, { once: true })
     try {
       const result = await next()
       if (exec.signal?.aborted) cancel()
-      if (result?.kind === "reject" || result?.kind === "block") step("deny")
-      else if (step("grant") !== "dispatch") return { kind: "reject", reason: "Cancelled" }
+      if (result?.kind === "reject" || result?.kind === "block") {
+        status = "stopped"
+        step("deny", status)
+      } else if (step("grant") !== "dispatch") {
+        status = "stopped"
+        return { kind: "reject", reason: "Cancelled" }
+      }
       return result
     } catch (error) {
-      step("deny", "error")
+      status = exec.signal?.aborted ? "stopped" : "error"
+      step("deny", status)
       throw error
     } finally {
       exec.signal?.removeEventListener("abort", cancel)
+      step("final", status)
     }
   })
   if (contextOn) {

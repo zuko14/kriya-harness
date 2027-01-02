@@ -466,3 +466,30 @@ test("H4-06h: Postgres, a real server of the test's own: rows, a reset with a ne
   await assert.rejects(restoreData(dir, 1), DataError)
   assert.equal(sql("select md5(string_agg(u::text, '|')) from users u"), before)
 })
+
+test("temporary directory changes are harmless until a command can alter data", t => {
+  const cwd = project()
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  rows(join(cwd, "dev.db")).close()
+  for (const command of ["cd /tmp && mkdir -p scratch", "mkdir -p .tmp-tsc-check && cd .tmp-tsc-check", 'd=$(mktemp -d); cd "$d"', 'pushd "$d"; pwd', "set-location /tmp; ls"])
+    assert.equal(dataAtRisk(command, { cwd }), undefined, command)
+  assert.deepEqual(dataAtRisk('sqlite3 dev.db "DELETE FROM notes"', { cwd }).files, ["dev.db"])
+  for (const command of ['cd "$d"; rm dev.db', "cd /tmp && rm away.db", "rm ../away.db", 'cd "$d"; echo x > dev.db'])
+    assert.throws(() => dataAtRisk(command, { cwd }), DataError, command)
+})
+
+test("temp copies resolve their destination and unresolved removals stay conservative around SQLite", t => {
+  const cwd = project()
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const copy = "cd /tmp && mkdir -p tsctest-k && cp tsconfig.json tsctest-k"
+  const remove = 'd=$(mktemp -d); cd "$d"; rm -rf foo'
+  assert.equal(dataAtRisk(copy, { cwd }), undefined)
+  assert.equal(dataAtRisk(remove, { cwd }), undefined)
+  for (const command of [remove.replace("foo", "dev.db"), remove.replace("foo", "../foo"), 'cd "$d"; rm dev.db', 'cd "$d"; rm dev.db-wal', "cd /tmp && cp seed away.db", "cd /tmp && rm away.db", 'cd "$d"; sqlite3 dev.db "DROP TABLE notes"'])
+    assert.throws(() => dataAtRisk(command, { cwd }), DataError, command)
+  rows(join(cwd, "dev.db")).close()
+  assert.equal(dataAtRisk(copy, { cwd }), undefined)
+  assert.throws(() => dataAtRisk(remove, { cwd }), DataError)
+  for (const command of ["rm dev.db", "echo x > dev.db", 'sqlite3 dev.db "DROP TABLE notes"', `cd /tmp && cp seed "${join(cwd, "dev.db").replaceAll("\\", "/")}"`])
+    assert.deepEqual(dataAtRisk(command, { cwd }).files, ["dev.db"], command)
+})
