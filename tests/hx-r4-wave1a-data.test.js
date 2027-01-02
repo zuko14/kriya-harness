@@ -466,3 +466,14 @@ test("H4-06h: Postgres, a real server of the test's own: rows, a reset with a ne
   await assert.rejects(restoreData(dir, 1), DataError)
   assert.equal(sql("select md5(string_agg(u::text, '|')) from users u"), before)
 })
+
+test("temporary directory changes are harmless until a command can alter data", t => {
+  const cwd = project()
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  rows(join(cwd, "dev.db")).close()
+  for (const command of ["cd /tmp && mkdir -p scratch", "mkdir -p .tmp-tsc-check && cd .tmp-tsc-check", 'd=$(mktemp -d); cd "$d"', 'pushd "$d"; pwd', "set-location /tmp; ls"])
+    assert.equal(dataAtRisk(command, { cwd }), undefined, command)
+  assert.deepEqual(dataAtRisk('sqlite3 dev.db "DELETE FROM notes"', { cwd }).files, ["dev.db"])
+  for (const command of ['cd "$d"; rm dev.db', "cd /tmp && rm away.db", "rm ../away.db", 'cd "$d"; echo x > dev.db'])
+    assert.throws(() => dataAtRisk(command, { cwd }), DataError, command)
+})

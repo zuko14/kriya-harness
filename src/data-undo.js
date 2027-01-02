@@ -188,10 +188,15 @@ export function dataAtRisk(command, { cwd, root = projectRoot(cwd), depth = 0, f
   const all = files ?? sqliteFiles(root)
   const every = () => all.forEach((f) => found.files.add(f))
   let base = canonicalPath(cwd)
+  const requireScope = () => {
+    if (!base) throw new DataError("Cannot resolve the data folder.")
+    if (base !== root && !slashes(base).startsWith(slashes(root) + "/")) throw new DataError("Folder outside the snapshot scope.")
+  }
 
   /** The databases at a path a command names: the file, a folder that holds some, a pattern */
   const at = (word) => {
     if (!word || word.startsWith("-")) return
+    requireScope()
     if (word.includes("$")) {
       if (SQLITE.test(word) || all.length) throw new DataError("Cannot resolve a variable data path.")
       return
@@ -225,7 +230,7 @@ export function dataAtRisk(command, { cwd, root = projectRoot(cwd), depth = 0, f
   let closing = 0
   for (const part of parts) {
     while (closing > 0) {
-      base = scopes.pop() ?? base
+      if (scopes.length) base = scopes.pop()
       closing--
     }
     for (const _ of part.shell.match(/^\s*(\(+)/)?.[1] ?? "") scopes.push(base)
@@ -236,9 +241,8 @@ export function dataAtRisk(command, { cwd, root = projectRoot(cwd), depth = 0, f
     for (const m of part.shell.matchAll(/(?:^|[^>])>\|?\s*([^\s>&]+)/g)) at(words(part.raw.slice(m.index + m[0].length - m[1].length))[0])
     if (!name || /\s--(?:help|dry-run)\b/.test(part.shell)) continue
     if (/^(?:cd|pushd|set-location)$/.test(name)) {
-      if (!args[0] || args[0].includes("$")) throw new DataError("Cannot resolve the data folder.")
-      base = realpathSync(resolve(base, args[0]))
-      if (base !== root && !slashes(base).startsWith(slashes(root) + "/")) throw new DataError("Folder outside the snapshot scope.")
+      // Resolve only as far as possible. A folder matters when a later command can alter data.
+      base = base && args[0] && !args[0].includes("$") ? canonicalPath(resolve(base, args[0])) : null
       continue
     }
     if (name === "git") {
@@ -247,7 +251,8 @@ export function dataAtRisk(command, { cwd, root = projectRoot(cwd), depth = 0, f
       if (args.includes("clean") && has("f", "--force") && (has("x") || has("X")) && !has("n")) at(".")
       continue
     }
-    if (READS.test(name)) continue
+    if (READS.test(name) || name === "pwd") continue
+    requireScope()
     const named = args.filter((a) => !a.startsWith("-"))
     if (REMOVES.test(name)) {
       if (named.length) named.forEach(at)
